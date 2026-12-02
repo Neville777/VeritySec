@@ -212,6 +212,7 @@ type ToolExecution struct {
 	PartialOutputUpdatedAt *time.Time `json:"partialOutputUpdatedAt,omitempty"`
 	// ConversationID is for API display only (in-progress Agent tasks); it is not written to the tool_executions table.
 	ConversationID string `json:"conversationId,omitempty"`
+	RunID          string `json:"runId,omitempty"`
 	OwnerUserID    string `json:"-"`
 }
 

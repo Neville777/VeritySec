@@ -42,7 +42,8 @@ func TestToolExecutionValidation(t *testing.T) {
 	}
 	bad := map[string]string{
 		"runtime": "tool_execution:\n  container_runtime: podman\n",
-		"network": "tool_execution:\n  network: bridge\n",
+		"network":        "tool_execution:\n  network: vpn\n",
+		"bridge_network": "tool_execution:\n  bridge_network: \"-bad\"\n",
 		"pids0":   "tool_execution:\n  pids_limit: 0\n",
 		"image":   "tool_execution:\n  docker_image: \"-x\"\n",
 		"cap":     "tool_execution:\n  cap_add: [net_raw]\n",

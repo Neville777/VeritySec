@@ -21,7 +21,7 @@ func registerWebTools(mcpServer *mcp.Server, store *websearch.Store) {
 
 	searchTool := mcp.Tool{
 		Name:             "web_search",
-		Description:      "Search the web for current information. Providers are tried in the order set in Settings → Web search; if one fails, the next is used. Results include dates where the provider gives them. Use this for anything recent (news, new CVEs, current versions) and check dates against today's date.",
+		Description:      "Search the web for current information. Use it whenever the answer depends on anything after your training cutoff: newest CVE/advisory/KEV entries, breach and incident news, current release versions, deprecations, pricing, or whether a tool/package still exists. Leave dates out of the query unless the user named one, and compare every result date with today's date. Providers are tried in the order set in Settings → Web search; if one fails, the next is used. Do not answer recent questions from memory without at least one search; cite the URL you used." + "\n" + "Prefer search_cves for CVEs in the last 30 days, then web_fetch the advisory that matters. For version-sensitive commands, verify the latest version before running it.",
 		ShortDescription: "Search the web",
 		InputSchema: map[string]interface{}{
 			"type": "object",

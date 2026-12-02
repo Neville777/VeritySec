@@ -33,6 +33,33 @@ Change the initial `admin` password from the Web UI after first login. Use HTTPS
 
 Valid Chromium `chrome-extension://<32-character-extension-id>` origins are recognized automatically. The extension must still obtain host permission and authenticate with a password and Bearer token. `server.cors_allowed_origins` remains available as an exact allowlist for other trusted Web integrations; wildcards are not accepted, and changing it requires a restart.
 
+## Tool Sandbox And Images
+
+```yaml
+tool_execution:
+  container_runtime: docker      # none (host shell available) or docker
+  docker_image: veritysec-tools:latest
+  # network: host               # host | none | bridge
+
+vision:                           # lets the agent read uploaded screenshots/captchas
+  enabled: true
+  model: glm-5.3-flash-uncensored
+  base_url: https://api.silkcompute.com/v1
+  api_key: ${SILK_API_KEY}
+```
+
+With `container_runtime: docker` every recipe runs in the image; `exec`/`execute` are refused, and
+`install_tool` installs into `data/sandbox-tools` (mounted at `/opt/tools/local`, first on `PATH`),
+so agent-installed tools persist and shadow the baked ones. apt-only tools need an image rebuild:
+`docker build -t veritysec-tools:latest docker/tools` (add `--build-arg WITH_HEAVY=true` for
+metasploit and Ghidra).
+
+`vision` is a separate vision model: chat attachments are saved under `chat_uploads`, the path is
+shown to the agent, and it calls `analyze_image` to describe the picture. The chat model itself does
+not need to be multimodal. Only models that accept image input work here (on Silk:
+`glm-5.3-flash-uncensored`, `kimi-k3.1-pro-uncensored`, `hy4-uncensored`, the DeepSeek flashes;
+`glm-5.3-uncensored` is text-only).
+
 ## AI Channels
 
 `ai` is the recommended model configuration entry. In the Web UI, use **System Settings → Basic Settings → AI Channel Configuration**. Saving that form writes `ai.default_channel` and `ai.channels`. The legacy `openai` field remains as a backward-compatible runtime field; on load, VeritySec ensures a default channel exists and synchronizes the resolved `ai.default_channel` into runtime `openai`.
@@ -68,12 +95,26 @@ ai:
 | `ai.channels.<id>` | Channel config. IDs are normalized to lowercase letters, digits, and hyphens. |
 | `name` | Display name in the Web UI; falls back to the ID. |
 | `provider` | `openai_compatible` or `claude`. OpenAI-compatible channels map to runtime `openai`; Claude channels use Eino's native Anthropic Messages API component. |
-| `base_url/api_key/model` | Required. Base URL usually includes a version path such as `/v1`. |
+| `base_url/api_key/model` | Required. Base URL usually includes a version path such as `/v1`. All three accept `${ENV_VAR}` / `${ENV_VAR:-default}` references; the placeholder stays in the file, so a secret read from the environment is never written back when settings are saved. |
 | `max_total_tokens` | Shared context budget for compression, attack-chain generation, multi-agent summaries, and similar paths. |
 | `max_completion_tokens` | Per-response output cap; default is used when empty. |
 | `reasoning` | Default reasoning fields for the channel. Gateway support varies; try `mode: off` first when a provider rejects requests. |
 
 The chat page reads saved channels into the “AI Channel” selector. A non-empty request `aiChannelId` selects a channel for that run/session without sending API credentials through the prompt path. Empty `aiChannelId` follows `ai.default_channel`.
+
+### Environment-backed credentials and per-user keys
+
+```yaml
+ai:
+  channels:
+    silkcompute:
+      provider: silkcompute
+      base_url: https://api.silkcompute.com/v1
+      api_key: ${SILK_API_KEY}
+      model: deepseek-v4.1-flash-1017-uncensored
+```
+
+Per-user BYOK keys are stored encrypted and applied per provider (`openai`, `openrouter`, `anthropic`, `google`, `deepseek`, `custom`, `silkcompute`). Because a key is looked up by provider and not by channel, two channels that use the same provider share the user's key, and a stored key takes precedence over the channel's configured credential. Give a distinct provider value to a channel when it must not inherit a user's key for that protocol; `claude` is stored as `anthropic`, and an empty or `openai_compatible` provider is stored as `openai`.
 
 ### Disabling reasoning by provider and model
 

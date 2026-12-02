@@ -6993,8 +6993,23 @@ function addTimelineItem(timeline, type, options) {
             ? formatTimelineStreamBody(options.message, options.data)
             : options.message;
         content += `<div class="timeline-item-content timeline-stream-plain">${formatTimelinePlainTextHtml(streamBody)}</div>`;
-    } else if (type === 'eino_usage_summary' && options.message) {
-        content += `<div class="timeline-item-content timeline-stream-plain timeline-usage-summary">${formatTimelinePlainTextHtml(options.message)}</div>`;
+    } else if (type === 'eino_usage_summary') {
+        const ud = options.data || {};
+        const fmtTk = function (v) { var n = Number(v || 0); if (n >= 1000000) return (n/1e6).toFixed(1).replace(/\.0$/,'')+'M'; if (n >= 1000) return (n/1000).toFixed(1).replace(/\.0$/,'')+'K'; return String(n); };
+        const fmtN = function (v) { return Number(v || 0).toLocaleString(); };
+        let usageRows = '';
+        const addRow = function (label, val) { if (Number(val || 0) > 0) usageRows += '<div class="tu-row"><span class="tu-label">' + escapeHtml(label) + '</span><span class="tu-value">' + escapeHtml(fmtN(val)) + '</span></div>'; };
+        addRow('Model calls', ud.modelCalls);
+        addRow('Prompt tokens', ud.promptTokens);
+        addRow('Completion tokens', ud.completionTokens);
+        addRow('Total tokens', ud.totalTokens);
+        addRow('Cached tokens', ud.cachedTokens);
+        addRow('Cache write tokens', ud.cacheWriteTokens);
+        addRow('Reasoning tokens', ud.reasoningTokens);
+        content += `<div class="timeline-item-content timeline-usage-card">
+            <div class="tu-header"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg><span class="tu-total">${escapeHtml(fmtTk(ud.totalTokens))}</span></div>
+            <div class="tu-rows">${usageRows}</div>
+        </div>`;
     } else if (type === 'progress' && options.message) {
         content += `<div class="timeline-item-content timeline-eino-trace"><pre class="tool-result">${escapeHtml(options.message)}</pre></div>`;
     } else if (type === 'user_interrupt_continue' && options.message) {
@@ -9763,9 +9778,26 @@ function refreshProgressAndTimelineI18n() {
                 reasoningTokens: item.dataset.reasoningTokens
             };
             titleSpan.textContent = formatEinoUsageSummaryTitle(usageData);
-            const contentEl = item.querySelector('.timeline-usage-summary');
+            const contentEl = item.querySelector('.timeline-usage-card');
             if (contentEl) {
-                setTimelineItemContentStreamPlain(contentEl, formatEinoUsageSummaryMessage(usageData));
+                const fmtTk = function (v) { var n = Number(v || 0); if (n >= 1e6) return (n/1e6).toFixed(1).replace(/\.0$/,'')+'M'; if (n >= 1e3) return (n/1e3).toFixed(1).replace(/\.0$/,'')+'K'; return String(n); };
+                const fmtN = function (v) { return Number(v || 0).toLocaleString(); };
+                const totalEl = contentEl.querySelector('.tu-total');
+                if (totalEl) totalEl.textContent = fmtTk(usageData.totalTokens);
+                let rowsHtml = '';
+                const addR = function (l, v) { if (Number(v || 0) > 0) rowsHtml += '<div class="tu-row"><span class="tu-label">' + escapeHtml(l) + '</span><span class="tu-value">' + escapeHtml(fmtN(v)) + '</span></div>'; };
+                addR('Model calls', usageData.modelCalls);
+                addR('Prompt tokens', usageData.promptTokens);
+                addR('Completion tokens', usageData.completionTokens);
+                addR('Total tokens', usageData.totalTokens);
+                addR('Cached tokens', usageData.cachedTokens);
+                addR('Cache write tokens', usageData.cacheWriteTokens);
+                addR('Reasoning tokens', usageData.reasoningTokens);
+                const rowsEl = contentEl.querySelector('.tu-rows');
+                if (rowsEl) rowsEl.innerHTML = rowsHtml;
+            } else {
+                const oldEl = item.querySelector('.timeline-usage-summary');
+                if (oldEl) setTimelineItemContentStreamPlain(oldEl, formatEinoUsageSummaryMessage(usageData));
             }
         } else if (type === 'cancelled') {
             titleSpan.textContent = '\u26D4 ' + _t('chat.taskCancelled');

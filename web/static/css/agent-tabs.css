@@ -1,0 +1,229 @@
+/* ═══════════════════════════════════════════════════════════════════
+   agent-tabs.css — Multi-agent tab bar for CyberStrike AI chat
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* ── Tab bar container ─────────────────────────────────────────── */
+
+.agent-tab-bar {
+    display: none;
+    gap: 4px;
+    padding: 6px 12px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: nowrap;
+    border-bottom: 1px solid var(--vs-glass-border, rgba(255,255,255,0.08));
+    background: var(--vs-glass-bg, rgba(15,15,20,0.6));
+    backdrop-filter: blur(var(--vs-glass-blur, 12px));
+    -webkit-backdrop-filter: blur(var(--vs-glass-blur, 12px));
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.15) transparent;
+    flex-shrink: 0;
+    z-index: 10;
+}
+
+.agent-tab-bar--visible {
+    display: flex;
+}
+
+.agent-tab-bar::-webkit-scrollbar {
+    height: 3px;
+}
+.agent-tab-bar::-webkit-scrollbar-track {
+    background: transparent;
+}
+.agent-tab-bar::-webkit-scrollbar-thumb {
+    background: rgba(255,255,255,0.15);
+    border-radius: 3px;
+}
+
+/* ── Individual tab ────────────────────────────────────────────── */
+
+.agent-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border: 1px solid rgba(255,255,255,0.06);
+    border-radius: 8px;
+    background: rgba(255,255,255,0.03);
+    color: var(--vs-text-secondary, rgba(255,255,255,0.55));
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    white-space: nowrap;
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.agent-tab:hover {
+    background: rgba(255,255,255,0.06);
+    border-color: rgba(255,255,255,0.12);
+    color: var(--vs-text-primary, rgba(255,255,255,0.9));
+}
+
+.agent-tab--active {
+    background: rgba(var(--vs-accent-rgb, 0,229,160), 0.1);
+    border-color: var(--agent-color, var(--vs-accent, #00e5a0));
+    color: var(--vs-text-primary, rgba(255,255,255,0.95));
+    box-shadow: 0 0 8px rgba(var(--vs-accent-rgb, 0,229,160), 0.15);
+}
+
+/* ── Tab icon ──────────────────────────────────────────────────── */
+
+.agent-tab-icon {
+    font-size: 14px;
+    line-height: 1;
+    flex-shrink: 0;
+}
+
+.agent-tab-name {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ── Unread badge ──────────────────────────────────────────────── */
+
+.agent-tab-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--vs-danger, #ef4444);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    flex-shrink: 0;
+}
+
+/* ── Active pulse (agent is currently producing events) ────────── */
+
+.agent-tab-pulse {
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    bottom: -1px;
+    left: -1px;
+    border-radius: 8px;
+    pointer-events: none;
+    opacity: 0;
+    border: 1.5px solid var(--agent-color, var(--vs-accent, #00e5a0));
+    transition: opacity 0.3s ease;
+}
+
+.agent-tab--active-pulse .agent-tab-pulse {
+    opacity: 1;
+    animation: agentTabPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes agentTabPulse {
+    0%, 100% {
+        box-shadow: 0 0 4px var(--agent-color, var(--vs-accent, #00e5a0));
+        opacity: 0.6;
+    }
+    50% {
+        box-shadow: 0 0 14px var(--agent-color, var(--vs-accent, #00e5a0));
+        opacity: 1;
+    }
+}
+
+/* ── Hide messages when filtered ───────────────────────────────── */
+
+.agent-tab-hidden {
+    display: none !important;
+}
+
+/* ── Cyber mode overrides ──────────────────────────────────────── */
+
+body.cyber-mode .agent-tab-bar {
+    background: rgba(5, 5, 15, 0.85);
+    border-bottom-color: rgba(0, 229, 160, 0.15);
+    box-shadow: 0 1px 20px rgba(0, 229, 160, 0.05);
+}
+
+body.cyber-mode .agent-tab {
+    border-color: rgba(0, 229, 160, 0.08);
+    text-shadow: 0 0 6px rgba(0, 229, 160, 0.2);
+}
+
+body.cyber-mode .agent-tab--active {
+    background: rgba(0, 229, 160, 0.08);
+    border-color: var(--agent-color, #00e5a0);
+    box-shadow:
+        0 0 10px rgba(0, 229, 160, 0.2),
+        inset 0 0 10px rgba(0, 229, 160, 0.05);
+    text-shadow: 0 0 8px var(--agent-color, #00e5a0);
+}
+
+body.cyber-mode .agent-tab-badge {
+    background: #ff2d55;
+    box-shadow: 0 0 8px rgba(255, 45, 85, 0.5);
+}
+
+body.cyber-mode .agent-tab--active-pulse .agent-tab-pulse {
+    animation: agentTabPulseCyber 1.2s ease-in-out infinite;
+}
+
+@keyframes agentTabPulseCyber {
+    0%, 100% {
+        box-shadow: 0 0 6px var(--agent-color, #00e5a0);
+        opacity: 0.5;
+    }
+    50% {
+        box-shadow:
+            0 0 20px var(--agent-color, #00e5a0),
+            0 0 40px rgba(0, 229, 160, 0.15);
+        opacity: 1;
+    }
+}
+
+/* ── Light theme ───────────────────────────────────────────────── */
+
+:root:not([data-theme="dark"]) .agent-tab-bar,
+html[data-theme="light"] .agent-tab-bar {
+    background: rgba(255,255,255,0.8);
+    border-bottom-color: rgba(0,0,0,0.08);
+}
+
+:root:not([data-theme="dark"]) .agent-tab,
+html[data-theme="light"] .agent-tab {
+    background: rgba(0,0,0,0.03);
+    border-color: rgba(0,0,0,0.06);
+    color: rgba(0,0,0,0.55);
+}
+
+:root:not([data-theme="dark"]) .agent-tab:hover,
+html[data-theme="light"] .agent-tab:hover {
+    background: rgba(0,0,0,0.06);
+    color: rgba(0,0,0,0.85);
+}
+
+:root:not([data-theme="dark"]) .agent-tab--active,
+html[data-theme="light"] .agent-tab--active {
+    background: rgba(0,180,120,0.08);
+    border-color: var(--agent-color, #00b478);
+    color: rgba(0,0,0,0.9);
+}
+
+/* ── Responsive ────────────────────────────────────────────────── */
+
+@media (max-width: 768px) {
+    .agent-tab-bar {
+        padding: 4px 8px;
+        gap: 3px;
+    }
+    .agent-tab {
+        padding: 5px 10px;
+        font-size: 11px;
+    }
+    .agent-tab-name {
+        max-width: 80px;
+    }
+}

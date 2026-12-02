@@ -345,6 +345,137 @@ func scanKnowledgeItemIDs(rows *sql.Rows) ([]string, error) {
 }
 
 func (idx *Indexer) indexItemIDs(ctx context.Context, itemIDs []string, doneMessage string) error {
+	workers := 1
+	if idx.indexingCfg != nil && idx.indexingCfg.ConcurrentWorkers > 1 {
+		workers = idx.indexingCfg.ConcurrentWorkers
+	}
+	if workers > len(itemIDs) {
+		workers = len(itemIDs)
+	}
+
+	if workers <= 1 {
+		return idx.indexItemIDsSequential(ctx, itemIDs, doneMessage)
+	}
+	return idx.indexItemIDsConcurrent(ctx, itemIDs, doneMessage, workers)
+}
+
+type indexResult struct {
+	index  int
+	itemID string
+	err    error
+}
+
+func (idx *Indexer) indexItemIDsConcurrent(ctx context.Context, itemIDs []string, doneMessage string, workers int) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	jobs := make(chan int, workers)
+	results := make(chan indexResult, workers)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				err := idx.IndexItem(ctx, itemIDs[i])
+				results <- indexResult{index: i, itemID: itemIDs[i], err: err}
+			}
+		}()
+	}
+
+	go func() {
+		for i := range itemIDs {
+			select {
+			case jobs <- i:
+			case <-ctx.Done():
+				break
+			}
+		}
+		close(jobs)
+		wg.Wait()
+		close(results)
+	}()
+
+	failedCount := 0
+	consecutiveFailures := 0
+	maxConsecutiveFailures := 5
+	firstFailureItemID := ""
+	var firstFailureError error
+	processed := 0
+
+	for r := range results {
+		processed++
+		if r.err != nil {
+			failedCount++
+			consecutiveFailures++
+
+			if consecutiveFailures == 1 {
+				firstFailureItemID = r.itemID
+				firstFailureError = r.err
+				idx.logger.Warn("failed to index knowledge item",
+					zap.String("itemId", r.itemID),
+					zap.Int("totalItems", len(itemIDs)),
+					zap.Error(r.err),
+				)
+			}
+
+			if consecutiveFailures >= maxConsecutiveFailures {
+				errorMsg := fmt.Sprintf("%d consecutive knowledge items failed to index; there may be a configuration problem (e.g. wrong embedding model config, invalid API key, insufficient balance). First failed item: %s, error: %v", consecutiveFailures, firstFailureItemID, firstFailureError)
+				idx.mu.Lock()
+				idx.lastError = errorMsg
+				idx.lastErrorTime = time.Now()
+				idx.mu.Unlock()
+
+				idx.logger.Error("too many consecutive indexing failures; stopping indexing immediately",
+					zap.Int("consecutiveFailures", consecutiveFailures),
+					zap.Int("totalItems", len(itemIDs)),
+					zap.Int("processedItems", processed),
+					zap.String("firstFailureItemId", firstFailureItemID),
+					zap.Error(firstFailureError),
+				)
+				cancel()
+				return fmt.Errorf("too many consecutive indexing failures: %v", firstFailureError)
+			}
+
+			if failedCount > len(itemIDs)*3/10 && failedCount == len(itemIDs)*3/10+1 {
+				errorMsg := fmt.Sprintf("too many knowledge items failed to index (%d/%d); there may be a configuration problem. First failed item: %s, error: %v", failedCount, len(itemIDs), firstFailureItemID, firstFailureError)
+				idx.mu.Lock()
+				idx.lastError = errorMsg
+				idx.lastErrorTime = time.Now()
+				idx.mu.Unlock()
+
+				idx.logger.Error("too many knowledge items failed to index; there may be a configuration problem",
+					zap.Int("failedCount", failedCount),
+					zap.Int("totalItems", len(itemIDs)),
+					zap.String("firstFailureItemId", firstFailureItemID),
+					zap.Error(firstFailureError),
+				)
+			}
+			continue
+		}
+
+		if consecutiveFailures > 0 {
+			consecutiveFailures = 0
+			firstFailureItemID = ""
+			firstFailureError = nil
+		}
+
+		idx.rebuildMu.Lock()
+		idx.rebuildCurrent = processed
+		idx.rebuildFailed = failedCount
+		idx.rebuildMu.Unlock()
+
+		if processed%10 == 0 {
+			idx.logger.Info("indexing progress", zap.Int("current", processed), zap.Int("total", len(itemIDs)), zap.Int("failed", failedCount))
+		}
+	}
+
+	idx.logger.Info(doneMessage, zap.Int("totalItems", len(itemIDs)), zap.Int("failedCount", failedCount))
+	return nil
+}
+
+func (idx *Indexer) indexItemIDsSequential(ctx context.Context, itemIDs []string, doneMessage string) error {
 	failedCount := 0
 	consecutiveFailures := 0
 	maxConsecutiveFailures := 5

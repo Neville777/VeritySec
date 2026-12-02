@@ -1122,7 +1122,13 @@ func (db *DB) UpdateRBACUserPassword(userID, passwordHash string) error {
 }
 
 func (db *DB) UpdateRBACAdminPassword(passwordHash string) error {
-	return db.UpdateRBACUserPassword("admin", passwordHash)
+	passwordHash = strings.TrimSpace(passwordHash)
+	if passwordHash == "" {
+		return errors.New("password_hash is required")
+	}
+	// The admin's primary key is a UUID, so match on the username.
+	_, err := db.Exec(`UPDATE rbac_users SET password_hash = ?, updated_at = ? WHERE username = 'admin'`, passwordHash, time.Now())
+	return err
 }
 
 func (db *DB) CreateRBACUser(username, displayName, passwordHash string, enabled bool, roleIDs []string) (*RBACUser, error) {
@@ -1202,8 +1208,14 @@ func (db *DB) DeleteRBACUser(userID string) error {
 	if userID == "" || userID == "admin" {
 		return errors.New("cannot delete this user")
 	}
-	_, err := db.Exec(`DELETE FROM rbac_users WHERE id = ? AND is_builtin = 0`, userID)
-	return err
+	res, err := db.Exec(`DELETE FROM rbac_users WHERE id = ? AND is_builtin = 0`, userID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return errors.New("cannot delete this user")
+	}
+	return nil
 }
 
 func (db *DB) ListRBACUserRoleIDs(userID string) ([]string, error) {

@@ -1,8 +1,10 @@
 package database
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -53,9 +55,9 @@ func (db *DB) SaveToolExecution(exec *mcp.ToolExecution) error {
 	}
 
 	query := `
-		INSERT OR REPLACE INTO tool_executions 
-		(id, tool_name, arguments, status, result, error, start_time, end_time, duration_ms, partial_output, partial_output_bytes, partial_output_truncated, partial_output_updated_at, owner_user_id, conversation_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT OR REPLACE INTO tool_executions
+		(id, tool_name, arguments, status, result, error, start_time, end_time, duration_ms, partial_output, partial_output_bytes, partial_output_truncated, partial_output_updated_at, owner_user_id, conversation_id, run_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	_, err = db.Exec(query,
@@ -74,6 +76,7 @@ func (db *DB) SaveToolExecution(exec *mcp.ToolExecution) error {
 		partialUpdatedAt,
 		strings.TrimSpace(exec.OwnerUserID),
 		strings.TrimSpace(exec.ConversationID),
+		sqlNullString(exec.RunID),
 		time.Now(),
 	)
 
@@ -595,6 +598,76 @@ func (db *DB) GetToolExecution(id string) (*mcp.ToolExecution, error) {
 	return &exec, nil
 }
 
+// ListRecentExecutionsForEngagement returns the most recent tool executions
+// across all conversations attached to an engagement.
+func (db *DB) ListRecentExecutionsForEngagement(engagementID string, limit int) ([]*mcp.ToolExecution, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	query := `
+		SELECT te.id, te.tool_name, te.arguments, te.status, te.result, te.error,
+		       te.start_time, te.end_time, te.duration_ms,
+		       COALESCE(te.partial_output, ''), COALESCE(te.partial_output_bytes, 0),
+		       COALESCE(te.partial_output_truncated, 0), te.partial_output_updated_at,
+		       COALESCE(te.owner_user_id, ''), COALESCE(te.conversation_id, '')
+		FROM tool_executions te
+		JOIN conversations c ON c.id = te.conversation_id
+		WHERE c.engagement_id = ?
+		ORDER BY te.start_time DESC
+		LIMIT ?
+	`
+	rows, err := db.Query(query, engagementID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*mcp.ToolExecution
+	for rows.Next() {
+		var exec mcp.ToolExecution
+		var argsJSON string
+		var resultJSON sql.NullString
+		var errorText sql.NullString
+		var endTime sql.NullTime
+		var durationMs sql.NullInt64
+		var partialTruncated int
+		var partialUpdatedAt sql.NullTime
+
+		if err := rows.Scan(
+			&exec.ID, &exec.ToolName, &argsJSON, &exec.Status, &resultJSON, &errorText,
+			&exec.StartTime, &endTime, &durationMs,
+			&exec.PartialOutput, &exec.PartialOutputBytes, &partialTruncated, &partialUpdatedAt,
+			&exec.OwnerUserID, &exec.ConversationID,
+		); err != nil {
+			continue
+		}
+		if err := json.Unmarshal([]byte(argsJSON), &exec.Arguments); err != nil {
+			exec.Arguments = make(map[string]interface{})
+		}
+		if resultJSON.Valid && resultJSON.String != "" {
+			var result mcp.ToolResult
+			if err := json.Unmarshal([]byte(resultJSON.String), &result); err == nil {
+				exec.Result = &result
+			}
+		}
+		if errorText.Valid {
+			exec.Error = errorText.String
+		}
+		if endTime.Valid {
+			exec.EndTime = &endTime.Time
+		}
+		if durationMs.Valid {
+			exec.Duration = time.Duration(durationMs.Int64) * time.Millisecond
+		}
+		exec.PartialOutputTruncated = partialTruncated != 0
+		if partialUpdatedAt.Valid {
+			exec.PartialOutputUpdatedAt = &partialUpdatedAt.Time
+		}
+		out = append(out, &exec)
+	}
+	return out, nil
+}
+
 // UserCanAccessToolExecution enforces ownership for monitor detail and mutation
 // endpoints. Legacy records without an owner or conversation fail closed for
 // non-global users.
@@ -703,6 +776,147 @@ func (db *DB) FinalizeStaleRunningToolExecutions(endTime time.Time, minAge time.
 		affected += n
 	}
 	return affected, nil
+}
+
+// HasCompletedExecutionInRun checks whether a tool with the same name and argument hash
+// already has a reservation in the given run. Returns the existing execution ID if found.
+func (db *DB) HasCompletedExecutionInRun(runID, toolName, argsHash string) (string, bool) {
+	if runID == "" || toolName == "" || argsHash == "" {
+		return "", false
+	}
+	var existingID string
+	err := db.QueryRow(`
+		SELECT execution_id FROM execution_reservations
+		WHERE run_id = ? AND tool_name = ? AND args_hash = ?`,
+		runID, toolName, argsHash).Scan(&existingID)
+	if err != nil {
+		return "", false
+	}
+	return existingID, true
+}
+
+// ReserveExecution atomically claims a reservation for executing a tool with given args in a run.
+// Returns ("", true, nil) if the reservation succeeds.
+// Returns (existingExecID, false, nil) if another execution already holds the reservation.
+// Returns ("", false, err) on database error.
+func (db *DB) ReserveExecution(runID, toolName, argsHash, executionID string) (string, bool, error) {
+	if runID == "" || toolName == "" || argsHash == "" || executionID == "" {
+		return "", false, fmt.Errorf("all reservation fields are required")
+	}
+
+	_, err := db.Exec(`
+		INSERT INTO execution_reservations (run_id, tool_name, args_hash, execution_id, status, reserved_at)
+		VALUES (?, ?, ?, ?, 'reserved', ?)`,
+		runID, toolName, argsHash, executionID, time.Now().UTC())
+	if err != nil {
+		var existingID, existingStatus string
+		scanErr := db.QueryRow(`
+			SELECT execution_id, status FROM execution_reservations
+			WHERE run_id = ? AND tool_name = ? AND args_hash = ?`,
+			runID, toolName, argsHash).Scan(&existingID, &existingStatus)
+		if scanErr != nil {
+			return "", false, fmt.Errorf("reservation conflict but cannot read existing: %w", scanErr)
+		}
+		return existingID, false, nil
+	}
+	return "", true, nil
+}
+
+// UpdateReservationStatus updates a reservation's status after execution completes.
+func (db *DB) UpdateReservationStatus(runID, toolName, argsHash, status string) error {
+	now := time.Now().UTC()
+	_, err := db.Exec(`
+		UPDATE execution_reservations
+		SET status = ?, completed_at = ?
+		WHERE run_id = ? AND tool_name = ? AND args_hash = ?`,
+		status, now, runID, toolName, argsHash)
+	return err
+}
+
+// OverrideReservation archives an existing reservation into the override history table
+// and removes it so a fresh reservation can be created for re-execution.
+// The original execution_id and reason are preserved for audit.
+func (db *DB) OverrideReservation(runID, toolName, argsHash, reason string) error {
+	if reason == "" {
+		return fmt.Errorf("override reason is required for re-execution")
+	}
+	now := time.Now().UTC()
+	_, err := db.Exec(`INSERT INTO execution_reservation_overrides
+		(run_id, tool_name, args_hash, original_execution_id, override_reason, overridden_at)
+		SELECT run_id, tool_name, args_hash, execution_id, ?, ?
+		FROM execution_reservations
+		WHERE run_id = ? AND tool_name = ? AND args_hash = ?`,
+		reason, now, runID, toolName, argsHash)
+	if err != nil {
+		return fmt.Errorf("failed to archive reservation override: %w", err)
+	}
+	_, err = db.Exec(`DELETE FROM execution_reservations
+		WHERE run_id = ? AND tool_name = ? AND args_hash = ?`,
+		runID, toolName, argsHash)
+	return err
+}
+
+// ReconcileStaleReservations finds reservations in 'reserved' or 'running' status whose
+// corresponding tool_execution is not actively running in-memory, and updates their status
+// to match the durable execution record. Reservations with no execution record (or one
+// that is also stale) are marked 'reconciled'.
+func (db *DB) ReconcileStaleReservations(activeIDs map[string]struct{}) (int64, error) {
+	rows, err := db.Query(`
+		SELECT er.run_id, er.tool_name, er.args_hash, er.execution_id, er.status,
+		       COALESCE(te.status, '') as exec_status
+		FROM execution_reservations er
+		LEFT JOIN tool_executions te ON te.id = er.execution_id
+		WHERE er.status IN ('reserved', 'running')`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	type staleRow struct {
+		runID, toolName, argsHash, execID, resStatus, execStatus string
+	}
+	var stale []staleRow
+	for rows.Next() {
+		var r staleRow
+		if err := rows.Scan(&r.runID, &r.toolName, &r.argsHash, &r.execID, &r.resStatus, &r.execStatus); err != nil {
+			return 0, err
+		}
+		if _, active := activeIDs[r.execID]; active {
+			continue
+		}
+		stale = append(stale, r)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	now := time.Now().UTC()
+	var count int64
+	for _, r := range stale {
+		var newStatus string
+		switch r.execStatus {
+		case "completed":
+			newStatus = "completed"
+		case "failed", "hard_timeout":
+			newStatus = "failed"
+		case "cancelled", "orphaned":
+			newStatus = "interrupted"
+		default:
+			newStatus = "reconciled"
+		}
+		_, err := db.Exec(`UPDATE execution_reservations SET status = ?, completed_at = ?
+			WHERE run_id = ? AND tool_name = ? AND args_hash = ?`,
+			newStatus, now, r.runID, r.toolName, r.argsHash)
+		if err == nil {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func hashArgs(argsJSON string) string {
+	h := sha256.Sum256([]byte(argsJSON))
+	return fmt.Sprintf("%x", h[:8])
 }
 
 // DeleteToolExecution deletes a tool execution record

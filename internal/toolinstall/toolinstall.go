@@ -8,7 +8,6 @@ package toolinstall
 import (
 	"bytes"
 	"crypto/rand"
-	"veritysec/internal/events"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"veritysec/internal/events"
 )
 
 // Method is how a tool is installed.
@@ -149,7 +149,13 @@ func findSpec(command string) (Spec, bool) {
 }
 
 // Inventory lists every tool in the install table with its install state.
+// In container mode the state is resolved inside the sandbox image.
 func Inventory() []Info {
+	if r := currentRuntime(); r != nil && r.Container {
+		if rows, err := inventoryInContainer(r); err == nil {
+			return rows
+		}
+	}
 	rows := make([]Info, 0, len(specs))
 	for _, s := range specs {
 		path, err := exec.LookPath(s.Command)
@@ -165,8 +171,12 @@ func Inventory() []Info {
 		}
 		rows = append(rows, info)
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Command < rows[j].Command })
+	sortRows(rows)
 	return rows
+}
+
+func sortRows(rows []Info) {
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Command < rows[j].Command })
 }
 
 // Start runs an install or uninstall in the background and returns the job.
@@ -180,6 +190,17 @@ func Start(command, action string) (*Job, error) {
 	}
 	if spec.Method == MethodManual {
 		return nil, fmt.Errorf("%s is installed with the system package manager (needs root); run it in a terminal: sudo apt install %s", command, spec.Package)
+	}
+	if r := currentRuntime(); r != nil && r.Container {
+		job := &Job{ID: newID(), Command: command, Action: action, Status: "running", Started: time.Now()}
+		if err := startInContainer(r, spec, action, job); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		jobs[job.ID] = job
+		mu.Unlock()
+		publish("tools.install.started", *job)
+		return job, nil
 	}
 	argv, err := commandFor(spec, action)
 	if err != nil {

@@ -4,6 +4,10 @@
 
 ### Added
 
+- AI channel `api_key`, `base_url`, and `model` accept `${ENV_VAR}` / `${ENV_VAR:-default}` placeholders, resolved when a channel is turned into a runtime model config, so an environment-held secret is never written back into `config.yaml` by saving settings. Vision and HITL audit credentials, connection tests, and model-list probes expand the same syntax.
+
+- Added a `silkcompute` provider and channel example for Silk Compute (OpenAI-compatible, `/v1` base URL, `reasoning_effort` pass-through); it is also selectable as a per-user BYOK provider.
+
 - AI channels now support custom HTTP request headers, environment variable and session ID placeholders; saved authentication headers can be safely used for connection testing, with independent audit identity isolation from the main channel request headers, and custom headers do not follow cross-origin redirects.
 
 - Support configuring single-agent, multi-agent, workflow, and async task execution timeout via `agent.task_timeout_minutes`: unconfigured defaults to 600 minutes, `0` means no limit, negative values reject loading; resumed runs restart the timer, individual tool timeouts remain independent.
@@ -15,6 +19,22 @@
 - At startup, automatically check all project management tables using the unified latest SQLite definitions: create missing tables, add missing columns, no need to maintain per-column migration lists; preserves existing data and extra tables/columns, rolls back and blocks startup on structure completion failure. HITL and notification tables are included in unified initialization; historical vulnerability foreign key migration preserves extra columns, indexes, triggers, and dependent records.
 
 ### Fixed
+
+- The Docker tool sandbox image (`docker/tools`) now really provides the tools the recipes
+  reference: radare2 is installed with `ldconfig` so `r2` finds its libraries, `volatility3` is
+  exposed under its recipe name (the console script is `vol`), and HashPump is built from the
+  maintained fork (`hashpump`; the original repo is gone). Dropping the recursive `chmod` layer
+  shrank the image from 8.0 GB to 5.4 GB.
+- `install_tool` ran on the host while recipes ran in the container, so agent-installed tools
+  never reached the sandbox. Installs now execute inside the image (`pipx`, `go`, `gem`) into
+  `data/sandbox-tools`, which every run mounts read-write at `/opt/tools/local` and puts first on
+  `PATH`; `list_tool_installs` resolves state in the image too. apt-only tools still need a rebuild.
+
+- On startup with `container_runtime: docker`, the missing-tool check inspects the configured
+  image once and logs a single line (or one actionable "image is missing, build it with ...")
+  instead of ~30 false "command not installed" warnings for host binaries.
+
+- Fixed per-user BYOK keys for Anthropic never being applied: channels report the provider as `claude` while the UI stores the key as `anthropic`, so the lookup now normalizes provider aliases (`claude`/`anthropic`, empty/`openai_compatible`/`openai`) on both save and resolve.
 
 - Fixed WebShell batch liveness check getting stuck in “checking” due to request construction errors; use the connection's own ID to read saved credentials and restore the button after probe failure, continuing to process other connections.
 

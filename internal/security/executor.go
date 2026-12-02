@@ -17,7 +17,9 @@ import (
 	"veritysec/internal/config"
 	"veritysec/internal/mcp"
 	"veritysec/internal/project"
+	"veritysec/internal/projectprompt"
 	"veritysec/internal/sandbox"
+	"veritysec/internal/toolinstall"
 	"veritysec/internal/tooloutput"
 
 	"github.com/creack/pty"
@@ -55,7 +57,37 @@ var commandBuilder = exec.CommandContext
 func (e *Executor) SetToolExecution(cfg config.ToolExecutionConfig, dataDir string) {
 	e.toolExec = cfg
 	e.sandboxBaseDir = dataDir
-	hostExecRefusedInDocker.Store(cfg.ContainerRuntimeEffective() == "docker")
+	dockerRuntime := cfg.ContainerRuntimeEffective() == "docker"
+	hostExecRefusedInDocker.Store(dockerRuntime)
+	projectprompt.SetShellExecUnavailable(dockerRuntime)
+	toolinstall.Configure(sandboxInstallerRuntime(cfg, dataDir, dockerRuntime))
+}
+
+// sandboxInstallerRuntime maps the tool-execution config onto the installer
+// runtime, so install_tool puts tools where the sandbox can see them.
+func sandboxInstallerRuntime(cfg config.ToolExecutionConfig, dataDir string, docker bool) *toolinstall.Runtime {
+	if !docker {
+		return nil
+	}
+	toolsDir, err := sandboxToolsDir(dataDir)
+	if err != nil {
+		return nil
+	}
+	network := cfg.Network
+	if network == "" {
+		network = "host"
+	}
+	return &toolinstall.Runtime{
+		Container:     true,
+		Image:         cfg.DockerImage,
+		Network:       network,
+		BridgeNetwork: cfg.BridgeNetwork,
+		Memory:        cfg.Memory,
+		PidsLimit:     cfg.PidsLimit,
+		CapAdd:        cfg.CapAdd,
+		ToolsDir:      toolsDir,
+		WorkDir:       filepath.Join(dataDir, "sandbox-runs", "tool-install"),
+	}
 }
 
 // newToolCommand builds the process for a tool recipe. With runtime "none" it is
@@ -102,9 +134,15 @@ func (e *Executor) newToolCommand(ctx context.Context, name string, args []strin
 		}
 		sharedDir, sharedRoot = absDir, absRoot
 	}
+	toolsDir, terr := sandboxToolsDir(e.sandboxBaseDir)
+	if terr != nil {
+		cleanup()
+		return nil, ctx, noop, terr
+	}
 	dargs, err := sandbox.BuildRunArgs(sandbox.Options{
 		SharedDir:     sharedDir,
 		SharedRoot:    sharedRoot,
+		ToolsDir:      toolsDir,
 		Image:         e.toolExec.DockerImage,
 		Network:       e.toolExec.Network,
 		BridgeNetwork: e.toolExec.BridgeNetwork,
@@ -125,6 +163,27 @@ func (e *Executor) newToolCommand(ctx context.Context, name string, args []strin
 		cancel = c
 	}
 	return commandBuilder(ctx, "docker", dargs...), ctx, func() { cancel(); cleanup() }, nil
+}
+
+// ToolsDir returns the shared, writable tool directory mounted into the sandbox
+// so tools installed by the agent survive between runs. It creates the layout.
+var ErrNoDataDir = fmt.Errorf("sandbox: data directory not configured")
+
+func sandboxToolsDir(base string) (string, error) {
+	if base == "" {
+		return "", ErrNoDataDir
+	}
+	dir := filepath.Join(base, "sandbox-tools")
+	for _, sub := range []string{dir, filepath.Join(dir, "bin"), filepath.Join(dir, "pipx"), filepath.Join(dir, "gems")} {
+		if err := os.MkdirAll(sub, 0o700); err != nil {
+			return "", fmt.Errorf("sandbox: create tools dir: %w", err)
+		}
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("sandbox: resolve tools dir: %w", err)
+	}
+	return abs, nil
 }
 
 // sandboxArgv0 maps a path-style recipe command (for example /usr/bin/nmap) to
@@ -307,8 +366,13 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 	// Execute command
 	cmd, ctx, cleanupCmd, cmdErr := e.newToolCommand(ctx, toolConfig.Command, cmdArgs)
 	if cmdErr != nil {
+		errText := fmt.Sprintf("tool %s not run: %v", toolName, cmdErr)
+		if isInfrastructureError(0, errText) {
+			errText = "INFRASTRUCTURE FAILURE — DO NOT RETRY.\n" + errText +
+				"\n\nThis is an infrastructure error. Retrying will produce the same failure. Report this error to the user with the exit tool and stop."
+		}
 		return &mcp.ToolResult{
-			Content: []mcp.Content{{Type: "text", Text: fmt.Sprintf("tool %s not run: %v", toolName, cmdErr)}},
+			Content: []mcp.Content{{Type: "text", Text: errText}},
 			IsError: true,
 		}, nil
 	}
@@ -396,17 +460,24 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 			}
 		}
 
+		exitCodeVal := getExitCodeValue(err)
 		e.logger.Error("tool execution failed",
 			zap.String("tool", toolName),
 			zap.Error(err),
-			zap.Int("exitCode", getExitCodeValue(err)),
+			zap.Int("exitCode", exitCodeVal),
 			zap.String("output", string(output)),
 		)
+		errMsg := fmt.Sprintf("tool execution failed: %v\nOutput: %s", err, string(output))
+		if isInfrastructureError(exitCodeVal, errMsg) {
+			errMsg = "INFRASTRUCTURE FAILURE — DO NOT RETRY.\n" + errMsg +
+				"\n\nThis is an infrastructure error (Docker image missing, permission denied, or sandbox misconfigured). " +
+				"Retrying will produce the same failure. Report this error to the user with the exit tool and stop."
+		}
 		return &mcp.ToolResult{
 			Content: []mcp.Content{
 				{
 					Type: "text",
-					Text: fmt.Sprintf("tool execution failed: %v\nOutput: %s", err, string(output)),
+					Text: errMsg,
 				},
 			},
 			IsError: true,
@@ -427,6 +498,23 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 		},
 		IsError: false,
 	}, nil
+}
+
+func isInfrastructureError(exitCode int, msg string) bool {
+	if exitCode == 125 {
+		return true
+	}
+	lower := strings.ToLower(msg)
+	for _, pattern := range []string{
+		"no such image", "image not found", "pull access denied",
+		"cannot connect to the docker daemon", "docker daemon is not running",
+		"permission denied", "sandbox: data directory not configured",
+	} {
+		if strings.Contains(lower, pattern) {
+			return true
+		}
+	}
+	return false
 }
 
 // RegisterTools registers tools with the MCP server

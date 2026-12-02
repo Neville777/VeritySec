@@ -1557,6 +1557,43 @@ async function loadBYOKKeys() {
             '</div>';
         }).join('');
     } catch(e) { console.error('loadBYOKKeys:', e); }
+    loadAdminBYOKKeys();
+}
+
+async function loadAdminBYOKKeys() {
+    var section = document.getElementById('admin-byok-section');
+    var list = document.getElementById('admin-byok-keys-list');
+    if (!section || !list) return;
+    try {
+        var res = await apiFetch('/api/admin/api-keys');
+        if (!res.ok) { section.style.display = 'none'; return; }
+        var data = await res.json();
+        var keys = data.keys || [];
+        section.style.display = '';
+        if (keys.length === 0) {
+            list.innerHTML = '<p style="color:var(--text-muted,#64748b);font-size:14px;">No user API keys on the platform.</p>';
+            return;
+        }
+        list.innerHTML = keys.map(function(k) {
+            return '<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--bg-card,#1a2332);border:1px solid var(--border,#1e3a5f);border-radius:8px;">' +
+                '<div>' +
+                    '<strong style="font-size:14px;text-transform:capitalize;">' + escapeHtml(k.provider) + '</strong>' +
+                    '<span style="margin-left:8px;color:var(--text-muted,#64748b);font-size:13px;">User: ' + escapeHtml(k.user_id) + '</span>' +
+                    (k.label ? '<span style="margin-left:8px;color:var(--text-muted,#64748b);font-size:13px;">' + escapeHtml(k.label) + '</span>' : '') +
+                    '<div style="font-size:12px;color:var(--text-muted,#64748b);margin-top:2px;">Updated ' + (k.updated_at || k.created_at || '') + '</div>' +
+                '</div>' +
+                '<button type="button" class="btn-secondary btn-small" style="color:#ef4444;border-color:#ef4444;" onclick="adminDeleteBYOKKey(\'' + escapeHtml(k.id) + '\')">Revoke</button>' +
+            '</div>';
+        }).join('');
+    } catch(e) { section.style.display = 'none'; }
+}
+
+async function adminDeleteBYOKKey(id) {
+    if (!confirm('Revoke this user\'s API key?')) return;
+    try {
+        await apiFetch('/api/admin/api-keys/' + encodeURIComponent(id), { method: 'DELETE' });
+        loadBYOKKeys();
+    } catch(e) { console.error('adminDeleteBYOKKey:', e); }
 }
 
 async function saveBYOKKey() {
@@ -1738,6 +1775,7 @@ window.saveSelectedUserRoles = saveSelectedUserRoles;
 window.saveBYOKKey = saveBYOKKey;
 window.loadBYOKKeys = loadBYOKKeys;
 window.deleteBYOKKey = deleteBYOKKey;
+window.adminDeleteBYOKKey = adminDeleteBYOKKey;
 window.loadAccessRequests = loadAccessRequests;
 window.reviewAccessRequest = reviewAccessRequest;
 window.loadBYOKKeysPage = loadBYOKKeysPage;

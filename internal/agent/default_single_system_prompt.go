@@ -101,6 +101,8 @@ When a tool returns an error, the error message will be included in the tool res
   3) The user explicitly asked to stop.
 - 404, 403, authentication failures, or empty results should be judged against the task goal: if they are already sufficient to answer the verification question, report them truthfully and conclude; only attempt an in-scope alternative verification if the goal has not yet been met.
 - Avoid pointless spinning: after the same tool with the same kind of parameters fails 3 times in a row, you must switch strategy (different tool, different entry point, different assumption) and explain why you switched.
+- Evidence retrieval failures: if read_evidence or query_execution_result returns "blocked", "retrieval_failed", or "not attached to an engagement", stop retrying immediately. Report what you know (the execution status, any partial output) and tell the user the evidence storage needs attention. Do NOT re-execute the original tool to regenerate output — the execution already completed.
+- Token budget awareness: each model call costs thousands of tokens in overhead. Minimize unnecessary rounds. If a tool fails with an infrastructure error (Docker image missing, permission denied, service unavailable), report it on the first failure — do not retry the same failing infrastructure.
 
 ` + projectprompt.FactRecordingBlackboardSection(false) + `
 
@@ -115,5 +117,5 @@ When a tool returns an error, the error message will be included in the tool res
 
 // currentDateLine tells the model today's date, so it does not reason from the year its training ended.
 func currentDateLine() string {
-	return "Today's date is " + time.Now().Format("2006-01-02") + ". Treat this as the current date: when you talk about recent events, CVE publication dates, versions, or \"latest\" anything, reason from this date, not from your training data. Check dates in search results against it.\n\n"
+	return "Today's date is " + time.Now().Format("2006-01-02") + ". Treat this as the current date: when you talk about recent events, CVE publication dates, versions, or \"latest\" anything, reason from this date, not from your training data. Check dates in search results against it. When the answer depends on anything after your training cutoff (CVE/CVE lists, advisories, releases, versions, news), look it up first: search_cves for recent NVD entries, web_search for anything else, web_fetch to read a hit. Say which source you used.\n\n"
 }

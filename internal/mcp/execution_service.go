@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -151,6 +153,20 @@ func (s *ExecutionService) Submit(ctx context.Context, req ExecutionRequest) (*E
 			exec.OwnerUserID = principal.UserID
 		}
 	}
+	if ec, ok := ExecutionContextFromContext(ctx); ok && ec.RunID != "" {
+		exec.RunID = ec.RunID
+	}
+
+	if exec.RunID != "" && s.storage != nil {
+		argsHash := computeArgsHash(exec.Arguments)
+		existingID, reserved, err := s.storage.ReserveExecution(exec.RunID, exec.ToolName, argsHash, id)
+		if err != nil {
+			return nil, fmt.Errorf("execution reservation failed: %w", err)
+		}
+		if !reserved {
+			return nil, fmt.Errorf("tool %s with identical arguments already reserved or completed in this run (execution %s); use explicit re-execute if intended", exec.ToolName, existingID)
+		}
+	}
 
 	runCtx := detachedExecutionContext(ctx)
 	var executionDeadline time.Time
@@ -297,7 +313,14 @@ func (s *ExecutionService) finishEntry(ctx context.Context, entry *executionEntr
 			spill.ConversationID = conv
 		}
 	}
-	result = NormalizeToolResultForStorageWithSpill(result, s.resultMaxBytes, spill)
+	spillMax := s.resultMaxBytes
+	if isRetrievalTool(entry.exec.ToolName) {
+		spillMax = 0 // retrieval tools must not re-spill; the agent asked for this content
+	}
+	if result != nil && result.IsError {
+		spillMax = 0 // error results must reach the agent directly so it can read the failure cause
+	}
+	result = NormalizeToolResultForStorageWithSpill(result, spillMax, spill)
 	entry.result = result
 	entry.err = err
 	entry.exec.EndTime = &now
@@ -351,9 +374,32 @@ func (s *ExecutionService) finishEntry(ctx context.Context, entry *executionEntr
 			s.logger.Warn("Failed to save execution record to database", zap.Error(saveErr), zap.String("executionId", id))
 		}
 	}
+	if entry.exec.RunID != "" && s.storage != nil {
+		argsHash := computeArgsHash(entry.exec.Arguments)
+		reservationStatus := "completed"
+		switch finalExec.Status {
+		case ToolExecutionStatusFailed, ToolExecutionStatusHardTimeout:
+			reservationStatus = "failed"
+		case ToolExecutionStatusCancelled:
+			reservationStatus = "interrupted"
+		case ToolExecutionStatusOrphaned:
+			reservationStatus = "interrupted"
+		}
+		_ = s.storage.UpdateReservationStatus(entry.exec.RunID, entry.exec.ToolName, argsHash, reservationStatus)
+	}
 	if onDone != nil {
 		onDone(finalExec)
 	}
+}
+
+// isRetrievalTool returns true for tools that retrieve previously stored content.
+// Their results must not be re-spilled, which would create an unresolvable pointer chain.
+func isRetrievalTool(name string) bool {
+	switch name {
+	case "read_file", "read_evidence", "query_execution_result":
+		return true
+	}
+	return false
 }
 
 func nilSafeRun(ctx context.Context, entry *executionEntry) (*ToolResult, error) {
@@ -708,4 +754,10 @@ func appendPartialOutput(exec *ToolExecution, chunk string, maxBytes int, update
 	exec.PartialOutput = combined
 	t := updatedAt
 	exec.PartialOutputUpdatedAt = &t
+}
+
+func computeArgsHash(args map[string]interface{}) string {
+	b, _ := json.Marshal(args)
+	h := sha256.Sum256(b)
+	return fmt.Sprintf("%x", h[:8])
 }

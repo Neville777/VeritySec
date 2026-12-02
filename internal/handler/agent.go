@@ -450,10 +450,7 @@ func (h *AgentHandler) applyBYOKOverrideForUser(cfg *config.Config, userID strin
 	if h.byokHandler == nil || cfg == nil || userID == "" {
 		return
 	}
-	provider := strings.TrimSpace(strings.ToLower(cfg.OpenAI.Provider))
-	if provider == "" || provider == "openai" {
-		provider = "openai"
-	}
+	provider := normalizeBYOKProvider(cfg.OpenAI.Provider)
 	key, err := h.byokHandler.ResolveKey(userID, provider)
 	if err != nil || key == "" {
 		return

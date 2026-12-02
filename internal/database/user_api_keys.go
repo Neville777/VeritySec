@@ -73,3 +73,29 @@ func (db *DB) DeleteUserAPIKey(userID, provider string) error {
 	_, err := db.Exec(`DELETE FROM user_api_keys WHERE user_id = ? AND provider = ?`, userID, provider)
 	return err
 }
+
+func (db *DB) ListAllAPIKeys() ([]UserAPIKey, error) {
+	rows, err := db.Query(`
+		SELECT id, user_id, provider, label, created_at, updated_at
+		FROM user_api_keys ORDER BY user_id ASC, provider ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var keys []UserAPIKey
+	for rows.Next() {
+		var k UserAPIKey
+		if err := rows.Scan(&k.ID, &k.UserID, &k.Provider, &k.Label, &k.CreatedAt, &k.UpdatedAt); err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	return keys, nil
+}
+
+func (db *DB) DeleteAPIKeyByID(id string) error {
+	_, err := db.Exec(`DELETE FROM user_api_keys WHERE id = ?`, id)
+	return err
+}

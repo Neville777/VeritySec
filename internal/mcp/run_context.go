@@ -24,6 +24,7 @@ type einoExecuteRunRegistryCtxKey struct{}
 type mcpConversationIDCtxKey struct{}
 type mcpExecutionIDCtxKey struct{}
 type mcpProjectIDCtxKey struct{}
+type completedExecutionsCtxKey struct{}
 
 // WithToolRunRegistry injects the registry into ctx (Eino / native Agent task ctx).
 func WithToolRunRegistry(ctx context.Context, reg ToolRunRegistry) context.Context {
@@ -144,4 +145,44 @@ func notifyToolRunEnd(ctx context.Context, executionID string) {
 		return
 	}
 	reg.UnregisterRunningTool(conv, executionID)
+}
+
+// CompletedExecution identifies a tool call that already finished in a prior run.
+type CompletedExecution struct {
+	ExecutionID string
+	ToolName    string
+}
+
+// WithCompletedExecutions attaches the set of already-completed tool executions
+// to ctx so CallTool can hard-block re-execution instead of relying on prompt
+// instructions alone.
+func WithCompletedExecutions(ctx context.Context, completed []CompletedExecution) context.Context {
+	if ctx == nil || len(completed) == 0 {
+		return ctx
+	}
+	set := make(map[string]string, len(completed))
+	for _, c := range completed {
+		set[c.ExecutionID] = c.ToolName
+	}
+	return context.WithValue(ctx, completedExecutionsCtxKey{}, set)
+}
+
+// CompletedExecutionsFromContext returns the execution-ID→tool-name map (nil if absent).
+func CompletedExecutionsFromContext(ctx context.Context) map[string]string {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(completedExecutionsCtxKey{}).(map[string]string)
+	return v
+}
+
+// IsCompletedToolName reports whether toolName matches any completed execution.
+func IsCompletedToolName(ctx context.Context, toolName string) (executionID string, blocked bool) {
+	m := CompletedExecutionsFromContext(ctx)
+	for eid, tn := range m {
+		if tn == toolName {
+			return eid, true
+		}
+	}
+	return "", false
 }

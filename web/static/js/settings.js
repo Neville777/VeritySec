@@ -2986,7 +2986,11 @@ function updateAIChannelEditorChrome(id) {
         title.textContent = settingsT('settingsBasic.aiChannelFormContextHint', 'The channel config will be updated after the form is saved.');
     }
     if (meta) {
-        const provider = ch.provider === 'claude' ? 'Claude' : settingsT('settingsBasic.aiChannelOpenAICompat', 'OpenAI-compatible');
+        const provider = ch.provider === 'claude'
+            ? 'Claude'
+            : (ch.provider === 'silkcompute'
+                ? settingsT('settingsBasic.providerSilk', 'Silk Compute')
+                : settingsT('settingsBasic.aiChannelOpenAICompat', 'OpenAI-compatible'));
         const statusText = probe?.message || (isComplete
             ? settingsT('settingsBasic.aiChannelComplete', 'Configuration complete')
             : settingsT('settingsBasic.aiChannelDraft', 'Needs completion'));

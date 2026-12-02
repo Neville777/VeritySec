@@ -1,0 +1,240 @@
+/* ============================================================
+   Replay Mode — cinematic playback of a completed engagement
+   ============================================================ */
+
+/* ---- overlay + controls bar ---- */
+.replay-overlay {
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  z-index: 8000;
+  pointer-events: none;
+}
+.replay-overlay.active { pointer-events: auto; }
+
+.replay-badge {
+  position: fixed;
+  top: 16px; right: 16px;
+  z-index: 8010;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 6px;
+  background: rgba(255,30,30,0.15);
+  border: 1px solid rgba(255,60,60,0.4);
+  color: #ff4444;
+  font-family: 'JetBrains Mono', 'SF Mono', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: replay-badge-pulse 2s ease-in-out infinite;
+  user-select: none;
+}
+.replay-badge .replay-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: #ff4444;
+  animation: replay-dot-blink 1s ease-in-out infinite;
+}
+.replay-badge .replay-time {
+  color: rgba(255,255,255,0.7);
+  font-weight: 400;
+}
+.replay-badge .replay-speed {
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(255,60,60,0.25);
+  font-size: 11px;
+}
+
+@keyframes replay-badge-pulse {
+  0%, 100% { box-shadow: 0 0 8px rgba(255,60,60,0.2); }
+  50% { box-shadow: 0 0 16px rgba(255,60,60,0.4); }
+}
+@keyframes replay-dot-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+/* ---- control bar (bottom) ---- */
+.replay-controls {
+  position: fixed;
+  bottom: 0; left: 0; right: 0;
+  z-index: 8020;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 20px;
+  background: rgba(10,10,20,0.92);
+  border-top: 1px solid rgba(255,255,255,0.08);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-family: 'JetBrains Mono', 'SF Mono', monospace;
+  font-size: 12px;
+  color: #ccc;
+  transition: transform 0.3s ease;
+}
+.replay-controls.hidden { transform: translateY(100%); }
+
+.replay-controls button {
+  background: none;
+  border: 1px solid rgba(255,255,255,0.15);
+  color: #fff;
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: 12px;
+  font-family: inherit;
+  transition: background 0.15s, border-color 0.15s;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.replay-controls button:hover {
+  background: rgba(255,255,255,0.08);
+  border-color: rgba(255,255,255,0.3);
+}
+.replay-controls button.active {
+  background: rgba(0,229,160,0.15);
+  border-color: rgba(0,229,160,0.5);
+  color: #00e5a0;
+}
+.replay-controls button.replay-exit-btn {
+  background: rgba(255,60,60,0.12);
+  border-color: rgba(255,60,60,0.4);
+  color: #ff6666;
+  margin-left: auto;
+}
+.replay-controls button.replay-exit-btn:hover {
+  background: rgba(255,60,60,0.25);
+}
+
+/* seek bar */
+.replay-seek-container {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.replay-seek {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255,255,255,0.12);
+  outline: none;
+  cursor: pointer;
+}
+.replay-seek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px; height: 14px;
+  border-radius: 50%;
+  background: #00e5a0;
+  border: 2px solid rgba(0,0,0,0.3);
+  cursor: pointer;
+  box-shadow: 0 0 6px rgba(0,229,160,0.4);
+}
+.replay-seek::-moz-range-thumb {
+  width: 14px; height: 14px;
+  border-radius: 50%;
+  background: #00e5a0;
+  border: 2px solid rgba(0,0,0,0.3);
+  cursor: pointer;
+}
+.replay-seek-time {
+  white-space: nowrap;
+  min-width: 72px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* speed selector */
+.replay-speed-btns {
+  display: flex;
+  gap: 2px;
+}
+.replay-speed-btns button {
+  padding: 4px 8px;
+  font-size: 11px;
+  min-width: 32px;
+  justify-content: center;
+}
+
+/* event counter */
+.replay-event-counter {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255,255,255,0.5);
+  font-size: 11px;
+}
+
+/* ---- dimmed input area during replay ---- */
+body.replay-active #chat-input-container {
+  opacity: 0.3;
+  pointer-events: none;
+  filter: grayscale(0.5);
+}
+body.replay-active .conversation-header {
+  opacity: 0.5;
+}
+
+/* ---- cyber-mode VHS overlay ---- */
+body.cyber-mode.replay-active .replay-badge {
+  color: #ff0044;
+  border-color: rgba(255,0,68,0.5);
+  background: rgba(255,0,68,0.12);
+  text-shadow: 0 0 6px rgba(255,0,68,0.6);
+}
+body.cyber-mode.replay-active .replay-badge .replay-dot {
+  background: #ff0044;
+  box-shadow: 0 0 8px #ff0044;
+}
+body.cyber-mode.replay-active .replay-scanlines {
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  z-index: 7999;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0,0,0,0.04) 2px,
+    rgba(0,0,0,0.04) 4px
+  );
+  animation: replay-scanline-scroll 8s linear infinite;
+}
+@keyframes replay-scanline-scroll {
+  0% { background-position: 0 0; }
+  100% { background-position: 0 100vh; }
+}
+
+/* ---- message entrance animation during replay ---- */
+body.replay-active .message.replay-entering {
+  animation: replay-msg-enter 0.35s ease-out both;
+}
+@keyframes replay-msg-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ---- responsive ---- */
+@media (max-width: 768px) {
+  .replay-controls {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .replay-seek-container { order: 10; width: 100%; }
+  .replay-speed-btns { order: 5; }
+  .replay-badge { top: 8px; right: 8px; font-size: 11px; padding: 4px 10px; }
+}

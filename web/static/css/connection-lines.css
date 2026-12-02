@@ -1,0 +1,89 @@
+.connection-lines-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 50;
+  overflow: visible;
+}
+
+.conn-line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: opacity 0.3s ease;
+}
+
+.conn-line--running {
+  stroke: var(--vs-accent, #00e5a0);
+  animation: conn-draw 0.6s ease-out forwards, conn-pulse 1.5s ease-in-out 0.6s infinite;
+}
+
+.conn-line--success {
+  stroke: #22c55e;
+  animation: conn-draw 0.6s ease-out forwards;
+}
+
+.conn-line--fail {
+  stroke: #ef4444;
+  animation: conn-draw 0.6s ease-out forwards;
+}
+
+.conn-line--fadeout {
+  opacity: 0;
+  transition: opacity 1.5s ease-out;
+}
+
+@keyframes conn-draw {
+  from { stroke-dashoffset: var(--conn-length, 500); }
+  to   { stroke-dashoffset: 0; }
+}
+
+@keyframes conn-pulse {
+  0%, 100% { opacity: 0.7; stroke-width: 2; }
+  50%      { opacity: 1;   stroke-width: 2.8; }
+}
+
+/* Cyber-mode overrides */
+.cyber-mode .conn-line--running {
+  stroke: #00f0ff;
+  filter: url(#conn-glow);
+  stroke-width: 2.5;
+  animation: conn-draw 0.6s ease-out forwards, conn-pulse-cyber 1.2s ease-in-out 0.6s infinite;
+}
+
+.cyber-mode .conn-line--success {
+  stroke: #39ff14;
+  filter: url(#conn-glow);
+}
+
+.cyber-mode .conn-line--fail {
+  stroke: #ff003c;
+  filter: url(#conn-glow);
+}
+
+@keyframes conn-pulse-cyber {
+  0%, 100% { opacity: 0.8; stroke-width: 2.5; }
+  50%      { opacity: 1;   stroke-width: 3.5; }
+}
+
+/* Dot at each end of the line */
+.conn-dot {
+  r: 3;
+  transition: opacity 0.3s ease;
+}
+
+.conn-dot--running { fill: var(--vs-accent, #00e5a0); }
+.conn-dot--success { fill: #22c55e; }
+.conn-dot--fail    { fill: #ef4444; }
+
+.cyber-mode .conn-dot--running { fill: #00f0ff; filter: url(#conn-glow); }
+.cyber-mode .conn-dot--success { fill: #39ff14; filter: url(#conn-glow); }
+.cyber-mode .conn-dot--fail    { fill: #ff003c; filter: url(#conn-glow); }
+
+.conn-dot--fadeout {
+  opacity: 0;
+  transition: opacity 1.5s ease-out;
+}

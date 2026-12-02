@@ -131,6 +131,55 @@
             var el30 = document.getElementById('dashboard-detect-30d');
             if (el7) el7.textContent = _formatCount(count7d);
             if (el30) el30.textContent = _formatCount(count30d);
+        },
+        renderChart: function (byDay) {
+            var canvas = document.getElementById('dashboard-detection-chart');
+            if (!canvas || !canvas.getContext) return;
+            var days = [];
+            var now = new Date();
+            for (var i = 29; i >= 0; i--) {
+                var d = new Date(now);
+                d.setDate(d.getDate() - i);
+                days.push(_dateKey(d));
+            }
+            var values = days.map(function (k) {
+                if (!byDay) return 0;
+                for (var j = 0; j < byDay.length; j++) {
+                    if ((byDay[j].key || byDay[j].label) === k) {
+                        return (byDay[j].modelCalls || 0) + (byDay[j].events || 0);
+                    }
+                }
+                return 0;
+            });
+            var max = Math.max.apply(null, values) || 1;
+            var ctx = canvas.getContext('2d');
+            var dpr = window.devicePixelRatio || 1;
+            var w = canvas.parentElement.clientWidth || 300;
+            var h = 90;
+            canvas.width = w * dpr;
+            canvas.height = h * dpr;
+            canvas.style.width = w + 'px';
+            canvas.style.height = h + 'px';
+            ctx.scale(dpr, dpr);
+            ctx.clearRect(0, 0, w, h);
+            var barW = Math.max(2, (w - 40) / days.length - 2);
+            var gap = 2;
+            var accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#00d4aa';
+            var muted = getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim() || '#888';
+            ctx.fillStyle = muted;
+            ctx.font = '10px sans-serif';
+            ctx.textAlign = 'center';
+            for (var i = 0; i < days.length; i++) {
+                var x = 20 + i * (barW + gap);
+                var barH = (values[i] / max) * (h - 22);
+                if (values[i] > 0 && barH < 2) barH = 2;
+                ctx.fillStyle = accent;
+                ctx.fillRect(x, h - 14 - barH, barW, barH);
+                if (i === 0 || i === days.length - 1 || i === Math.floor(days.length / 2)) {
+                    ctx.fillStyle = muted;
+                    ctx.fillText(days[i].substring(5), x + barW / 2, h - 2);
+                }
+            }
         }
     };
 
@@ -142,14 +191,27 @@
 
     // ================================================================
     //  3. RECENT TESTS
-    //     Latest engagements. Data source: /api/engagements?limit=5
+    //     Latest engagements + conversations. Falls back to recent
+    //     conversations when no formal engagements exist.
     // ================================================================
 
     var RecentTestsWidget = {
-        render: function (engagements) {
+        render: function (engagements, conversations) {
             var body = document.getElementById('dashboard-recent-tests-body');
             if (!body) return;
-            if (!engagements || engagements.length === 0) {
+            var items = [];
+            if (engagements && engagements.length) {
+                items = engagements.slice(0, 5).map(function (e) {
+                    return { name: e.name || e.id || 'Unnamed', status: (e.status || 'draft').toLowerCase(), vulnCount: e.vulnerability_count || 0, time: e.updated_at, type: 'engagement' };
+                });
+            }
+            if (conversations && conversations.length && items.length < 5) {
+                var convItems = conversations.slice(0, 5 - items.length).map(function (c) {
+                    return { name: c.title || c.id || 'Chat', status: 'completed', vulnCount: 0, time: c.updatedAt || c.createdAt, type: 'conversation' };
+                });
+                items = items.concat(convItems);
+            }
+            if (items.length === 0) {
                 body.innerHTML =
                     '<div class="dashboard-recent-tests-empty">'
                     + '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.5"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>'
@@ -158,16 +220,14 @@
                     + '</div>';
                 return;
             }
-            body.innerHTML = engagements.slice(0, 5).map(function (e) {
-                var status = (e.status || 'draft').toLowerCase();
-                var vulnCount = e.vulnerability_count || 0;
-                var name = _escHtml(e.name || e.id || 'Unnamed');
-                var timeAgo = e.updated_at ? _relTime(e.updated_at) : '';
+            body.innerHTML = items.map(function (e) {
+                var timeAgo = e.time ? _relTime(e.time) : '';
+                var icon = e.type === 'conversation' ? '💬' : '';
                 return '<div class="dashboard-recent-test-item">'
-                    + '<span class="dashboard-recent-test-name" title="' + name + '">' + name + '</span>'
+                    + '<span class="dashboard-recent-test-name" title="' + _escHtml(e.name) + '">' + icon + _escHtml(e.name) + '</span>'
                     + '<div class="dashboard-recent-test-meta">'
-                    + (vulnCount ? '<span class="dashboard-recent-test-vulns">' + vulnCount + ' finding' + (vulnCount !== 1 ? 's' : '') + '</span>' : '')
-                    + '<span class="dashboard-recent-test-status" data-status="' + status + '">' + _escHtml(status) + '</span>'
+                    + (e.vulnCount ? '<span class="dashboard-recent-test-vulns">' + e.vulnCount + ' finding' + (e.vulnCount !== 1 ? 's' : '') + '</span>' : '')
+                    + '<span class="dashboard-recent-test-status" data-status="' + e.status + '">' + _escHtml(e.status) + '</span>'
                     + (timeAgo ? '<span style="font-size:11px;color:var(--text-muted);">' + timeAgo + '</span>' : '')
                     + '</div></div>';
             }).join('');
@@ -255,7 +315,6 @@
     async function refreshDashboardWidgets() {
         if (typeof apiFetch === 'undefined') return;
 
-        // Build heatmap grid on first call
         HeatmapWidget.build();
 
         var fetchJson = function (url) {
@@ -264,30 +323,25 @@
                 .catch(function () { return null; });
         };
 
-        // Parallel data fetch for all widgets
         var now = new Date();
         var d7 = new Date(now);
         d7.setDate(d7.getDate() - 7);
         var d30 = new Date(now);
         d30.setDate(d30.getDate() - 30);
-        var d365 = new Date(now);
-        d365.setDate(d365.getDate() - 365);
 
         var iso7 = d7.toISOString();
         var iso30 = d30.toISOString();
 
         try {
             var results = await Promise.all([
-                // 7-day vuln count
                 fetchJson('/api/vulnerabilities?limit=1&created_after=' + encodeURIComponent(iso7)),
-                // 30-day vuln count
                 fetchJson('/api/vulnerabilities?limit=1&created_after=' + encodeURIComponent(iso30)),
-                // recent engagements
                 fetchJson('/api/engagements?limit=5'),
-                // CVE cache
-                fetchJson('/api/cves?limit=8'),
-                // all vulns for heatmap (we'll count by created_at date)
+                fetchJson('/api/cves?limit=8&sort=published_at&order=desc'),
                 fetchJson('/api/vulnerabilities?limit=500&page=1'),
+                fetchJson('/api/conversations?limit=10'),
+                fetchJson('/api/usage/tokens?days=365&limit=400'),
+                fetchJson('/api/monitor/stats?top=30'),
             ]);
 
             var vulns7d = results[0];
@@ -295,33 +349,48 @@
             var engagements = results[2];
             var cves = results[3];
             var allVulns = results[4];
+            var conversations = results[5];
+            var usageData = results[6];
+            var monitorStats = results[7];
 
-            // Detection counters
+            // Detection counters: vuln counts, fall back to tool call activity
             var count7 = 0, count30 = 0;
             if (vulns7d) count7 = vulns7d.total || (vulns7d.vulnerabilities ? vulns7d.vulnerabilities.length : 0);
             if (vulns30d) count30 = vulns30d.total || (vulns30d.vulnerabilities ? vulns30d.vulnerabilities.length : 0);
+            if (count7 === 0 && count30 === 0 && monitorStats && monitorStats.summary) {
+                var totalCalls = monitorStats.summary.totalCalls || 0;
+                if (usageData && usageData.today) {
+                    count7 = usageData.today.modelCalls || usageData.today.events || 0;
+                }
+                count30 = totalCalls;
+            }
             DetectionCounters.update(count7, count30);
+            DetectionCounters.renderChart(usageData ? usageData.byDay : null);
 
-            // Recent Tests
+            // Recent Tests: engagements + conversations
             var engList = [];
             if (engagements) {
                 engList = engagements.engagements || engagements;
                 if (!Array.isArray(engList)) engList = [];
             }
-            RecentTestsWidget.render(engList);
+            var convList = [];
+            if (conversations) {
+                convList = conversations.conversations || conversations;
+                if (!Array.isArray(convList)) convList = [];
+            }
+            RecentTestsWidget.render(engList, convList);
 
             // CVE Feed
             var cveList = cves ? (cves.cves || []) : [];
             CVEFeedWidget.render(cveList);
 
-            // Heatmap: bucket vulns by created_at date
+            // Heatmap: combine vulns + engagements + usage byDay + conversations
             var dateCounts = {};
             var vulnList = [];
             if (allVulns) {
                 vulnList = allVulns.vulnerabilities || allVulns;
                 if (!Array.isArray(vulnList)) vulnList = [];
             }
-            // also count engagements by date
             for (var vi = 0; vi < vulnList.length; vi++) {
                 var v = vulnList[vi];
                 if (v.created_at) {
@@ -338,7 +407,28 @@
                     try {
                         var ed = new Date(eng.created_at);
                         var ek = _dateKey(ed);
-                        dateCounts[ek] = (dateCounts[ek] || 0) + 2; // engagements weigh more
+                        dateCounts[ek] = (dateCounts[ek] || 0) + 2;
+                    } catch (e) {}
+                }
+            }
+            if (usageData && Array.isArray(usageData.byDay)) {
+                for (var ui = 0; ui < usageData.byDay.length; ui++) {
+                    var day = usageData.byDay[ui];
+                    var dk = day.key || day.label;
+                    if (dk) {
+                        var activity = (day.modelCalls || 0) + (day.events || 0);
+                        dateCounts[dk] = (dateCounts[dk] || 0) + activity;
+                    }
+                }
+            }
+            for (var ci = 0; ci < convList.length; ci++) {
+                var conv = convList[ci];
+                var cDate = conv.createdAt || conv.created_at;
+                if (cDate) {
+                    try {
+                        var cd = new Date(cDate);
+                        var ck = _dateKey(cd);
+                        dateCounts[ck] = (dateCounts[ck] || 0) + 3;
                     } catch (e) {}
                 }
             }

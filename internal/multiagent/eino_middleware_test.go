@@ -149,14 +149,14 @@ func TestPrependEinoAgenticMiddlewaresRespectsReductionPlacement(t *testing.T) {
 		ReductionMaxTokensForClear: 100,
 		PatchToolCalls:             &patchToolCalls,
 	}
-	_, mainHandlers, _, err := prependEinoAgenticMiddlewares(ctx, mw, einoMWMain, nil, loc, "", "conv-1", "", nil)
+	_, mainHandlers, _, err := prependEinoAgenticMiddlewares(ctx, mw, einoMWMain, nil, loc, "", "conv-1", "", "claude", nil)
 	if err != nil {
 		t.Fatalf("prepend main: %v", err)
 	}
-	if len(mainHandlers) != 1 {
-		t.Fatalf("main handlers = %d, want reduction", len(mainHandlers))
+	if len(mainHandlers) != 3 {
+		t.Fatalf("main handlers = %d, want immutable-snapshot + reduction + provider-aware", len(mainHandlers))
 	}
-	_, subHandlers, _, err := prependEinoAgenticMiddlewares(ctx, mw, einoMWSub, nil, loc, "", "conv-1", "", nil)
+	_, subHandlers, _, err := prependEinoAgenticMiddlewares(ctx, mw, einoMWSub, nil, loc, "", "conv-1", "", "claude", nil)
 	if err != nil {
 		t.Fatalf("prepend sub: %v", err)
 	}
@@ -164,12 +164,12 @@ func TestPrependEinoAgenticMiddlewaresRespectsReductionPlacement(t *testing.T) {
 		t.Fatalf("sub handlers = %d, want skipped when reduction_sub_agents=false", len(subHandlers))
 	}
 	mw.ReductionSubAgents = true
-	_, subHandlers, _, err = prependEinoAgenticMiddlewares(ctx, mw, einoMWSub, nil, loc, "", "conv-1", "", nil)
+	_, subHandlers, _, err = prependEinoAgenticMiddlewares(ctx, mw, einoMWSub, nil, loc, "", "conv-1", "", "claude", nil)
 	if err != nil {
 		t.Fatalf("prepend sub enabled: %v", err)
 	}
-	if len(subHandlers) != 1 {
-		t.Fatalf("sub handlers = %d, want reduction when reduction_sub_agents=true", len(subHandlers))
+	if len(subHandlers) != 3 {
+		t.Fatalf("sub handlers = %d, want immutable-snapshot + reduction + provider-aware when reduction_sub_agents=true", len(subHandlers))
 	}
 }
 
@@ -180,7 +180,7 @@ func TestPrependEinoAgenticMiddlewaresMountsToolSearchAndPatchToolCalls(t *testi
 		ToolSearchMinTools:      20,
 		ToolSearchAlwaysVisible: 5,
 	}
-	outTools, handlers, toolSearchActive, err := prependEinoAgenticMiddlewares(ctx, mw, einoMWMain, stubTools(25), nil, "", "conv-test", "", nil)
+	outTools, handlers, toolSearchActive, err := prependEinoAgenticMiddlewares(ctx, mw, einoMWMain, stubTools(25), nil, "", "conv-test", "", "", nil)
 	if err != nil {
 		t.Fatalf("prependEinoAgenticMiddlewares: %v", err)
 	}

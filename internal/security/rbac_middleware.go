@@ -244,6 +244,8 @@ func permissionForRequest(method, fullPath string) string {
 		return crudPermission(method, "project")
 	case strings.HasPrefix(path, "/hypotheses"):
 		return crudPermission(method, "project")
+	case strings.HasPrefix(path, "/academy"):
+		return "dashboard:read"
 	default:
 		return ""
 	}

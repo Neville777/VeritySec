@@ -47,8 +47,11 @@ func TestRBACRoleMaintenanceSessionIsolation(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = db.Close() })
 			auth := security.NewAuthManager(12)
-			adminPassword, err := auth.AttachRBACStore(db)
-			if err != nil {
+			if err := auth.AttachRBACStore(db); err != nil {
+				t.Fatal(err)
+			}
+			adminPassword := "admin-password"
+			if _, _, err := auth.SetupFirstUser("admin", adminPassword); err != nil {
 				t.Fatal(err)
 			}
 			role, err := db.UpsertRBACRole("", "probe", "before", database.RBACScopeAll, []string{"auth:self", "chat:write"})

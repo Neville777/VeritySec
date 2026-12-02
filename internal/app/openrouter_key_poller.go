@@ -27,8 +27,9 @@ func openRouterAPIKey(ai config.AIConfig) string {
 	// deterministic: default channel first, then the rest by name
 	pick := func(ch config.AIChannelConfig) string {
 		u, err := url.Parse(strings.TrimSpace(ch.BaseURL))
-		if err == nil && strings.EqualFold(u.Hostname(), "openrouter.ai") && strings.TrimSpace(ch.APIKey) != "" {
-			return strings.TrimSpace(ch.APIKey)
+		key := config.ExpandEnv(strings.TrimSpace(ch.APIKey))
+		if err == nil && strings.EqualFold(u.Hostname(), "openrouter.ai") && key != "" {
+			return key
 		}
 		return ""
 	}

@@ -1,0 +1,31 @@
+/* Inline attack path card */
+.iap-card { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); color: var(--text-primary); box-sizing: border-box; max-width: 100%; }
+.iap-title { font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+.iap-svg-wrap { overflow-x: auto; }
+.iap-svg { width: 100%; min-width: 560px; height: auto; display: block; }
+.iap-box { fill: var(--bg-primary); stroke: var(--border-color); stroke-width: 1.5; }
+.iap-label { fill: var(--text-primary); font-size: 12px; font-weight: 600; }
+.iap-icon { fill: var(--text-secondary); font-size: 14px; }
+.iap-edge { stroke: var(--border-color); stroke-width: 2; }
+.iap-edge-lit { stroke: #28a745; }
+.iap-arrow-head { fill: var(--text-muted); }
+.iap-future { opacity: .45; }
+.iap-done .iap-box { stroke: #28a745; }
+.iap-done .iap-icon { fill: #28a745; }
+.iap-check-bg { fill: #28a745; }
+.iap-check { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.iap-active .iap-box { stroke: var(--accent-color); stroke-width: 2.5; animation: iap-pulse 1.4s ease-in-out infinite; }
+.iap-active .iap-icon { fill: var(--accent-color); }
+.iap-dot { fill: var(--accent-color); }
+.iap-dot-fail { fill: var(--error-color); }
+.iap-more { fill: var(--text-secondary); font-size: 10px; }
+@keyframes iap-pulse { 0%, 100% { filter: drop-shadow(0 0 1px var(--accent-color)); } 50% { filter: drop-shadow(0 0 7px var(--accent-color)); } }
+html[data-theme="dark"] .iap-card { background: #0b1120; border-color: rgba(255,255,255,.12); }
+html[data-theme="dark"] .iap-box { fill: #111827; stroke: rgba(255,255,255,.15); }
+html[data-theme="dark"] .iap-done .iap-box { stroke: #34d058; }
+body.cyber-mode .iap-card { border-radius: 2px; border-color: var(--vs-accent-glow, rgba(0,229,160,.35)); box-shadow: 0 0 8px rgba(0,229,160,.12); }
+body.cyber-mode .iap-box { rx: 3px; }
+body.cyber-mode .iap-done .iap-box, body.cyber-mode .iap-edge-lit { stroke: var(--vs-accent, #00e5a0); }
+body.cyber-mode .iap-active .iap-box { stroke: var(--vs-accent, #00e5a0); }
+@media (prefers-reduced-motion: reduce) { .iap-active .iap-box { animation: none; } }
+@media (max-width: 600px) { .iap-card { padding: 8px; } }

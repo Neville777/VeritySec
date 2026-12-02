@@ -53,8 +53,8 @@ func (h *EngagementHandler) GetLiveUsage(c *gin.Context) {
 			if uncached < 0 {
 				uncached = 0
 			}
-			// no separate cache price: cached tokens are billed at the input price
-			cost := (float64(uncached)+float64(m.CachedTokens))*p.InputUSDPerMillion/1e6 +
+			cost := float64(uncached)*p.InputUSDPerMillion/1e6 +
+				float64(m.CachedTokens)*p.EffectiveCachedInputPrice()/1e6 +
 				float64(m.CompletionTokens)*p.OutputUSDPerMillion/1e6
 			o.PriceSet = true
 			o.CostUSD = &cost

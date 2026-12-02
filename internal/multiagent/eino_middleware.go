@@ -293,6 +293,7 @@ func prependEinoAgenticMiddlewares(
 	skillsRoot string,
 	conversationID string,
 	projectID string,
+	providerName string,
 	logger *zap.Logger,
 ) (outTools []tool.BaseTool, extraHandlers []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage], toolSearchActive bool, err error) {
 	if mw == nil {
@@ -312,11 +313,15 @@ func prependEinoAgenticMiddlewares(
 		if place == einoMWSub && !mw.ReductionSubAgents {
 			// skip
 		} else {
+			extraHandlers = append(extraHandlers, newImmutableHistoryMiddleware())
 			redMW, rerr := buildAgenticReductionMiddleware(ctx, *mw, projectID, conversationID, einoLoc, logger)
 			if rerr != nil {
 				return nil, nil, false, rerr
 			}
 			extraHandlers = append(extraHandlers, redMW)
+			if paMW := newProviderAwareReductionMiddleware(providerName); paMW != nil {
+				extraHandlers = append(extraHandlers, paMW)
+			}
 		}
 	}
 

@@ -87,6 +87,9 @@ func ParseTraceMessages(traceInputJSON string) ([]ChatMessage, error) {
 		if rc, ok := msgMap["reasoning_content"].(string); ok && strings.TrimSpace(rc) != "" {
 			msg.ReasoningContent = rc
 		}
+		if rs, ok := msgMap["reasoning_signature"].(string); ok && rs != "" {
+			msg.ReasoningSignature = rs
+		}
 		if toolCallsRaw, ok := msgMap["tool_calls"]; ok && toolCallsRaw != nil {
 			if toolCallsArray, ok := toolCallsRaw.([]interface{}); ok {
 				for _, tcRaw := range toolCallsArray {

@@ -1,0 +1,302 @@
+/* Rich Tool Cards - all rules scoped to body.rich-mode */
+
+body.rich-mode .rich-tool-card {
+    --rtc-run: #06b6d4;
+    --rtc-ok: #10b981;
+    --rtc-fail: var(--vs-danger, #ef4444);
+    --rtc-warn: var(--vs-warning, #f59e0b);
+    --rtc-gray: var(--text-muted, #94a3b8);
+    --rtc-unv: #eab308;
+    --rtc-color: var(--rtc-run);
+    position: relative;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    margin: 6px 0;
+    overflow: hidden;
+    background: var(--card-bg, #fff);
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-left: 3px solid var(--rtc-color);
+    border-radius: 8px;
+    color: var(--text-primary, #1e293b);
+    animation: rtc-enter 0.35s ease-out both;
+    animation-delay: var(--rtc-stagger, 0ms);
+    transition: border-color 0.3s, box-shadow 0.3s, background 0.3s;
+}
+body.rich-mode .rich-tool-card[data-status="queued"] { --rtc-color: var(--rtc-gray); }
+body.rich-mode .rich-tool-card[data-status="running"] { --rtc-color: var(--rtc-run); }
+body.rich-mode .rich-tool-card[data-status="succeeded"] { --rtc-color: var(--rtc-ok); }
+body.rich-mode .rich-tool-card[data-status="failed"] { --rtc-color: var(--rtc-fail); }
+body.rich-mode .rich-tool-card[data-status="blocked"],
+body.rich-mode .rich-tool-card[data-status="partial"] { --rtc-color: var(--rtc-warn); }
+body.rich-mode .rich-tool-card[data-status="cancelled"] { --rtc-color: var(--rtc-gray); }
+body.rich-mode .rich-tool-card[data-status="unverified"] { --rtc-color: var(--rtc-unv); }
+
+body.rich-mode .timeline-item.rtc-replaced { display: none !important; }
+
+body.rich-mode .rich-tool-card.rtc-shake { animation: rtc-shake 0.45s ease-in-out; }
+body.rich-mode .rich-tool-card.rtc-flash { animation: rtc-flash 1.2s ease-out; }
+
+body.rich-mode .rich-tool-card .rtc-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    cursor: pointer;
+    user-select: none;
+}
+body.rich-mode .rich-tool-card .rtc-header:focus-visible {
+    outline: 2px solid var(--vs-accent, #00e5a0);
+    outline-offset: -2px;
+}
+body.rich-mode .rich-tool-card .rtc-icon {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    background: var(--bg-secondary, #f1f5f9);
+    color: var(--rtc-color);
+    transition: color 0.3s;
+}
+body.rich-mode .rich-tool-card .rtc-info { flex: 1 1 auto; min-width: 0; }
+body.rich-mode .rich-tool-card .rtc-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+body.rich-mode .rich-tool-card .rtc-name {
+    font-weight: 600;
+    font-size: 13px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+body.rich-mode .rich-tool-card[data-status="cancelled"] .rtc-name { text-decoration: line-through; color: var(--text-muted, #94a3b8); }
+body.rich-mode .rich-tool-card .rtc-index { font-size: 11px; color: var(--text-muted, #94a3b8); flex: 0 0 auto; }
+body.rich-mode .rich-tool-card .rtc-agent-badge {
+    --rtc-agent: var(--vs-accent, #00e5a0);
+    flex: 0 1 auto;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 600;
+    border-radius: 999px;
+    color: var(--rtc-agent);
+    background: color-mix(in srgb, var(--rtc-agent) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--rtc-agent) 40%, transparent);
+}
+body.rich-mode .rich-tool-card .rtc-desc {
+    font-size: 12px;
+    color: var(--text-secondary, #64748b);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+body.rich-mode .rich-tool-card .rtc-desc:empty { display: none; }
+
+body.rich-mode .rich-tool-card .rtc-status { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
+body.rich-mode .rich-tool-card .rtc-timer {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: var(--text-secondary, #64748b);
+}
+body.rich-mode .rich-tool-card .rtc-status-indicator {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    font-size: 8px;
+    font-weight: 700;
+    line-height: 1;
+    color: #000;
+    background: var(--rtc-color);
+    transition: background 0.3s, box-shadow 0.3s;
+}
+body.rich-mode .rich-tool-card .rtc-status-indicator.running {
+    box-shadow: 0 0 0 0 var(--rtc-run);
+    animation: rtc-pulse 1.4s ease-out infinite;
+}
+body.rich-mode .rich-tool-card .rtc-status-indicator.unverified { width: 14px; height: 14px; font-size: 10px; }
+body.rich-mode .rich-tool-card .rtc-status-indicator.blocked {
+    width: 12px; height: 12px; border-radius: 3px 3px 50% 50%;
+}
+
+/* Args */
+body.rich-mode .rich-tool-card .rtc-args { padding: 0 12px 8px 52px; min-width: 0; }
+body.rich-mode .rich-tool-card .rtc-args-preview,
+body.rich-mode .rich-tool-card .rtc-args-full {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    color: var(--text-secondary, #64748b);
+}
+body.rich-mode .rich-tool-card .rtc-args-preview {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+body.rich-mode .rich-tool-card[data-expanded="true"] .rtc-args-preview { display: none; }
+body.rich-mode .rich-tool-card .rtc-args-full {
+    margin: 0;
+    padding: 8px 10px;
+    max-height: 240px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--bg-secondary, #f1f5f9);
+    border-radius: 6px;
+}
+body.rich-mode .rich-tool-card .rtc-args-full[hidden] { display: none; }
+
+/* Result */
+body.rich-mode .rich-tool-card .rtc-result {
+    padding: 0 12px 10px 52px;
+    min-width: 0;
+    animation: rtc-fade 0.3s ease-out;
+}
+body.rich-mode .rich-tool-card .rtc-result-text {
+    margin: 0;
+    padding: 6px 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-primary, #1e293b);
+    background: var(--bg-secondary, #f1f5f9);
+    border-radius: 6px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow: auto;
+    max-height: 4.6em;
+}
+body.rich-mode .rich-tool-card[data-expanded="true"] .rtc-result-text { max-height: 12em; }
+body.rich-mode .rich-tool-card .rtc-result-text.rtc-terminal {
+    max-height: 360px;
+    background: #0b1020;
+    color: #c8f7dc;
+    border: 1px solid rgba(0, 229, 160, 0.25);
+}
+body.rich-mode .rich-tool-card .rtc-show-full {
+    margin-top: 6px;
+    padding: 2px 0;
+    font-size: 11.5px;
+    color: var(--vs-accent, #00a373);
+    background: none;
+    border: 0;
+    cursor: pointer;
+}
+body.rich-mode .rich-tool-card .rtc-show-full:hover { text-decoration: underline; }
+body.rich-mode .rich-tool-card .rtc-show-full:disabled { opacity: 0.6; cursor: progress; }
+
+/* Progress bar */
+body.rich-mode .rich-tool-card .rtc-progress-bar {
+    position: relative;
+    height: 3px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--rtc-color) 14%, transparent);
+}
+body.rich-mode .rich-tool-card .rtc-progress-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 100%;
+    background: var(--rtc-color);
+    transition: width 0.5s ease, background 0.3s;
+}
+body.rich-mode .rich-tool-card[data-status="running"] .rtc-progress-fill {
+    width: 40%;
+    background: linear-gradient(90deg, transparent, var(--rtc-run), transparent);
+    animation: rtc-shimmer 1.4s ease-in-out infinite;
+}
+body.rich-mode .rich-tool-card[data-status="queued"] .rtc-progress-fill { width: 0; }
+
+/* Dock */
+.rtc-dock { display: none; }
+body.rich-mode .rtc-dock {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin-left: 8px;
+    padding: 4px 10px;
+    font-size: 12px;
+    color: var(--text-primary, #1e293b);
+    background: var(--bg-secondary, #f1f5f9);
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: 999px;
+    cursor: pointer;
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+body.rich-mode .rtc-dock[hidden] { display: none; }
+body.rich-mode .rtc-dock:hover { border-color: var(--vs-accent, #00e5a0); }
+body.rich-mode .rtc-dock-stat { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
+body.rich-mode .rtc-dock-dot { width: 8px; height: 8px; border-radius: 50%; }
+body.rich-mode .rtc-dock-succeeded .rtc-dock-dot { background: #10b981; }
+body.rich-mode .rtc-dock-succeeded .rtc-dock-count { color: #10b981; }
+body.rich-mode .rtc-dock-failed .rtc-dock-dot { background: var(--vs-danger, #ef4444); }
+body.rich-mode .rtc-dock-failed .rtc-dock-count { color: var(--vs-danger, #ef4444); }
+body.rich-mode .rtc-dock-spinner {
+    width: 11px; height: 11px;
+    border: 2px solid rgba(6, 182, 212, 0.3);
+    border-top-color: #06b6d4;
+    border-radius: 50%;
+}
+body.rich-mode .rtc-dock.has-running .rtc-dock-spinner { animation: rtc-spin 0.8s linear infinite; }
+body.rich-mode .rtc-dock:not(.has-running) .rtc-dock-running { opacity: 0.55; }
+
+/* Dark */
+html[data-theme="dark"] body.rich-mode .rich-tool-card { box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35); }
+html[data-theme="dark"] body.rich-mode .rich-tool-card .rtc-result-text { background: rgba(255, 255, 255, 0.05); }
+html[data-theme="dark"] body.rich-mode .rich-tool-card .rtc-result-text.rtc-terminal { background: #070b16; }
+html[data-theme="dark"] body.rich-mode .rich-tool-card .rtc-show-full { color: var(--vs-accent, #00e5a0); }
+
+/* Cyber */
+body.cyber-mode.rich-mode .rich-tool-card {
+    --rtc-run: #00e5ff;
+    --rtc-ok: #00ff9c;
+    --rtc-fail: #ff3860;
+    --rtc-warn: #ffb800;
+    background: rgba(8, 12, 24, 0.85);
+    border-color: color-mix(in srgb, var(--rtc-color) 35%, transparent);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--rtc-color) 22%, transparent);
+}
+body.cyber-mode.rich-mode .rich-tool-card[data-status="running"] {
+    box-shadow: 0 0 14px color-mix(in srgb, var(--rtc-run) 40%, transparent), inset 0 0 12px color-mix(in srgb, var(--rtc-run) 8%, transparent);
+}
+body.cyber-mode.rich-mode .rich-tool-card .rtc-name { text-shadow: 0 0 6px color-mix(in srgb, var(--rtc-color) 55%, transparent); }
+body.cyber-mode.rich-mode .rich-tool-card .rtc-status-indicator { box-shadow: 0 0 8px var(--rtc-color); }
+body.cyber-mode.rich-mode .rich-tool-card .rtc-progress-fill { box-shadow: 0 0 8px var(--rtc-color); }
+body.cyber-mode.rich-mode .rtc-dock { box-shadow: 0 0 8px rgba(0, 229, 255, 0.25); border-color: rgba(0, 229, 255, 0.4); }
+
+/* Mobile */
+@media (max-width: 640px) {
+    body.rich-mode .rich-tool-card .rtc-header { padding: 8px 10px; gap: 8px; }
+    body.rich-mode .rich-tool-card .rtc-args,
+    body.rich-mode .rich-tool-card .rtc-result { padding-left: 10px; padding-right: 10px; }
+    body.rich-mode .rich-tool-card .rtc-agent-badge { max-width: 80px; }
+    body.rich-mode .rtc-dock { margin-left: 4px; padding: 3px 8px; gap: 8px; }
+}
+
+@keyframes rtc-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes rtc-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes rtc-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(6, 182, 212, 0.6); }
+    70% { box-shadow: 0 0 0 7px rgba(6, 182, 212, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(6, 182, 212, 0); }
+}
+@keyframes rtc-shimmer { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@keyframes rtc-shake {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-4px); } 40% { transform: translateX(4px); }
+    60% { transform: translateX(-3px); } 80% { transform: translateX(3px); }
+}
+@keyframes rtc-flash { 0% { box-shadow: 0 0 0 2px var(--vs-accent, #00e5a0); } 100% { box-shadow: 0 0 0 2px transparent; } }
+@keyframes rtc-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+    body.rich-mode .rich-tool-card,
+    body.rich-mode .rich-tool-card * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+}

@@ -1,0 +1,381 @@
+/* ============================================================
+   Vulnerability Severity Pulse Cards
+   Inline chat cards for record_vulnerability tool results
+   ============================================================ */
+
+/* --- Severity color tokens --- */
+:root {
+    --vc-critical: #ff1744;
+    --vc-critical-rgb: 255, 23, 68;
+    --vc-critical-glow: rgba(255, 23, 68, 0.35);
+    --vc-high: #ff6d00;
+    --vc-high-rgb: 255, 109, 0;
+    --vc-high-glow: rgba(255, 109, 0, 0.3);
+    --vc-medium: #ffc400;
+    --vc-medium-rgb: 255, 196, 0;
+    --vc-medium-glow: rgba(255, 196, 0, 0.25);
+    --vc-low: #448aff;
+    --vc-low-rgb: 68, 138, 255;
+    --vc-low-glow: rgba(68, 138, 255, 0.2);
+    --vc-info: #90a4ae;
+    --vc-info-rgb: 144, 164, 174;
+    --vc-info-glow: rgba(144, 164, 174, 0.15);
+    --vc-card-bg: rgba(255, 255, 255, 0.04);
+    --vc-card-border: rgba(255, 255, 255, 0.08);
+    --vc-text: #e0e0e0;
+    --vc-text-dim: #9e9e9e;
+    --vc-border-speed: 4s;
+}
+
+/* Light theme overrides */
+html:not([data-theme="dark"]) {
+    --vc-card-bg: rgba(0, 0, 0, 0.02);
+    --vc-card-border: rgba(0, 0, 0, 0.08);
+    --vc-text: #212121;
+    --vc-text-dim: #757575;
+}
+
+/* --- Card container --- */
+.vc-card {
+    position: relative;
+    margin: 8px 0;
+    padding: 14px 16px;
+    border-radius: var(--vs-radius-md, 10px);
+    background: var(--vc-card-bg);
+    border: 1px solid var(--vc-card-border);
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+    animation: vc-slideUp 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.vc-card:hover {
+    transform: translateY(-1px);
+}
+
+/* --- Animated gradient border --- */
+.vc-card::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: conic-gradient(
+        from 0deg,
+        transparent 0%,
+        var(--vc-severity-color) 25%,
+        transparent 50%,
+        var(--vc-severity-color) 75%,
+        transparent 100%
+    );
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    animation: vc-borderSpin var(--vc-border-speed) linear infinite;
+    opacity: 0.7;
+    pointer-events: none;
+}
+
+/* --- Scanline overlay for cyber mode critical --- */
+.cyber-mode .vc-card--critical::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(
+        0deg,
+        transparent 0px,
+        transparent 2px,
+        rgba(var(--vc-critical-rgb), 0.03) 2px,
+        rgba(var(--vc-critical-rgb), 0.03) 4px
+    );
+    pointer-events: none;
+    animation: vc-scanline 3s linear infinite;
+}
+
+/* --- Severity variants --- */
+.vc-card--critical {
+    --vc-severity-color: var(--vc-critical);
+    --vc-border-speed: 1.5s;
+    box-shadow: 0 0 20px var(--vc-critical-glow), inset 0 0 20px rgba(var(--vc-critical-rgb), 0.05);
+}
+.vc-card--critical:hover {
+    box-shadow: 0 0 30px var(--vc-critical-glow), inset 0 0 30px rgba(var(--vc-critical-rgb), 0.08);
+}
+
+.vc-card--high {
+    --vc-severity-color: var(--vc-high);
+    --vc-border-speed: 2.5s;
+    box-shadow: 0 0 16px var(--vc-high-glow), inset 0 0 16px rgba(var(--vc-high-rgb), 0.04);
+}
+.vc-card--high:hover {
+    box-shadow: 0 0 24px var(--vc-high-glow), inset 0 0 24px rgba(var(--vc-high-rgb), 0.06);
+}
+
+.vc-card--medium {
+    --vc-severity-color: var(--vc-medium);
+    --vc-border-speed: 3.5s;
+    box-shadow: 0 0 12px var(--vc-medium-glow), inset 0 0 12px rgba(var(--vc-medium-rgb), 0.03);
+}
+
+.vc-card--low {
+    --vc-severity-color: var(--vc-low);
+    --vc-border-speed: 5s;
+    box-shadow: 0 0 8px var(--vc-low-glow);
+}
+
+.vc-card--info {
+    --vc-severity-color: var(--vc-info);
+    --vc-border-speed: 6s;
+    box-shadow: none;
+}
+.vc-card--info::before {
+    opacity: 0.4;
+}
+
+/* --- Cyber mode enhancements --- */
+.cyber-mode .vc-card--critical {
+    box-shadow: 0 0 30px var(--vc-critical-glow), 0 0 60px rgba(var(--vc-critical-rgb), 0.15), inset 0 0 30px rgba(var(--vc-critical-rgb), 0.08);
+}
+.cyber-mode .vc-card--high {
+    box-shadow: 0 0 24px var(--vc-high-glow), 0 0 48px rgba(var(--vc-high-rgb), 0.12);
+}
+.cyber-mode .vc-card--medium {
+    box-shadow: 0 0 18px var(--vc-medium-glow), 0 0 36px rgba(var(--vc-medium-rgb), 0.1);
+}
+.cyber-mode .vc-card--low {
+    box-shadow: 0 0 12px var(--vc-low-glow);
+}
+
+/* --- Card header row --- */
+.vc-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+}
+
+/* --- Severity badge --- */
+.vc-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 10px;
+    border-radius: var(--vs-radius-pill, 999px);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: #fff;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.vc-badge--critical {
+    background: var(--vc-critical);
+    animation: vc-badgePulse 1.2s ease-in-out infinite;
+}
+.vc-badge--high {
+    background: var(--vc-high);
+    animation: vc-badgePulse 2s ease-in-out infinite;
+}
+.vc-badge--medium {
+    background: var(--vc-medium);
+    color: #1a1a1a;
+}
+.vc-badge--low {
+    background: var(--vc-low);
+}
+.vc-badge--info {
+    background: var(--vc-info);
+    color: #1a1a1a;
+}
+
+/* --- Confidence indicator --- */
+.vc-confidence {
+    font-size: 11px;
+    padding: 1px 8px;
+    border-radius: var(--vs-radius-pill, 999px);
+    border: 1px solid var(--vc-card-border);
+    color: var(--vc-text-dim);
+    text-transform: capitalize;
+    flex-shrink: 0;
+}
+.vc-confidence--verified {
+    border-color: rgba(var(--vs-accent-rgb, 0, 229, 160), 0.4);
+    color: var(--vs-accent, #00e5a0);
+}
+.vc-confidence--confirmed {
+    border-color: rgba(var(--vc-high-rgb), 0.3);
+    color: var(--vc-high);
+}
+
+/* --- Title --- */
+.vc-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--vc-text);
+    line-height: 1.3;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* --- Target --- */
+.vc-target {
+    font-size: 12px;
+    color: var(--vc-text-dim);
+    margin-bottom: 4px;
+    font-family: 'SF Mono', 'Fira Code', monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* --- Expand chevron --- */
+.vc-expand-icon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: var(--vc-text-dim);
+    transition: transform 0.25s ease;
+}
+.vc-card.vc-expanded .vc-expand-icon {
+    transform: rotate(180deg);
+}
+
+/* --- Expandable details --- */
+.vc-details {
+    max-height: 0;
+    overflow: hidden;
+    transition: max-height 0.35s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s ease;
+    opacity: 0;
+}
+.vc-card.vc-expanded .vc-details {
+    max-height: 600px;
+    opacity: 1;
+}
+
+.vc-detail-section {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--vc-card-border);
+}
+
+.vc-detail-label {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    color: var(--vc-text-dim);
+    margin-bottom: 4px;
+}
+
+.vc-detail-text {
+    font-size: 13px;
+    color: var(--vc-text);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* --- Impact summary (always visible) --- */
+.vc-impact-preview {
+    font-size: 12px;
+    color: var(--vc-text-dim);
+    margin-top: 4px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+/* --- Findings counter badge (in conversation header) --- */
+.vc-findings-counter {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: var(--vs-radius-pill, 999px);
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--vc-card-bg);
+    border: 1px solid var(--vc-card-border);
+    color: var(--vc-text);
+    cursor: default;
+    transition: all 0.3s ease;
+    margin-left: 8px;
+}
+
+.vc-findings-counter[data-highest="critical"] {
+    border-color: rgba(var(--vc-critical-rgb), 0.4);
+    color: var(--vc-critical);
+    animation: vc-badgePulse 1.5s ease-in-out infinite;
+}
+.vc-findings-counter[data-highest="high"] {
+    border-color: rgba(var(--vc-high-rgb), 0.3);
+    color: var(--vc-high);
+}
+.vc-findings-counter[data-highest="medium"] {
+    border-color: rgba(var(--vc-medium-rgb), 0.25);
+    color: var(--vc-medium);
+}
+.vc-findings-counter[data-highest="low"] {
+    border-color: rgba(var(--vc-low-rgb), 0.2);
+    color: var(--vc-low);
+}
+
+.vc-findings-counter .vc-counter-icon {
+    width: 14px;
+    height: 14px;
+}
+
+.vc-findings-counter .vc-counter-breakdown {
+    display: flex;
+    gap: 4px;
+    font-size: 10px;
+}
+
+.vc-findings-counter .vc-counter-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    display: inline-block;
+}
+
+/* Cyber mode counter glow */
+.cyber-mode .vc-findings-counter[data-highest="critical"] {
+    box-shadow: 0 0 10px var(--vc-critical-glow);
+}
+
+/* --- Keyframes --- */
+@keyframes vc-slideUp {
+    from {
+        opacity: 0;
+        transform: translateY(16px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes vc-borderSpin {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes vc-badgePulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.75; }
+}
+
+@keyframes vc-scanline {
+    0% { background-position: 0 0; }
+    100% { background-position: 0 100px; }
+}
+
+/* --- Transition for newly added cards --- */
+.vc-card-enter {
+    animation: vc-slideUp 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}

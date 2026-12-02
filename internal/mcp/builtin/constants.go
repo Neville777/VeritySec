@@ -74,6 +74,29 @@ const (
 	ToolC2Event      = "c2_event"       // event query
 	ToolC2Profile    = "c2_profile"     // Malleable Profile management (list/get/create/update/delete)
 	ToolC2File       = "c2_file"        // file management (list/get_result)
+
+	// Breach intelligence tools
+	ToolSearchBreachIntel  = "search_breach_intel"
+	ToolIngestBreachReport = "ingest_breach_report"
+
+	// Hypothesis engine tools
+	ToolCreateHypothesis       = "create_hypothesis"
+	ToolListHypotheses         = "list_hypotheses"
+	ToolLinkHypothesisEvidence = "link_hypothesis_evidence"
+	ToolAddApplicabilityCheck  = "add_applicability_check"
+	ToolSetHypothesisStatus    = "set_hypothesis_status"
+	ToolPromoteHypothesis      = "promote_hypothesis"
+
+	// Knowledge graph tools (per-engagement)
+	ToolAddKnowledgeNode    = "add_knowledge_node"
+	ToolAddKnowledgeEdge    = "add_knowledge_edge"
+	ToolQueryKnowledgeGraph = "query_knowledge_graph"
+
+	// Learned methodology tools (cross-engagement)
+	ToolRecordMethodology  = "record_methodology"
+	ToolSearchMethodology  = "search_methodology"
+	ToolRateMethodology       = "rate_methodology"
+	ToolDeprecateMethodology  = "deprecate_methodology"
 )
 
 // IsBuiltinTool checks whether a tool name is a built-in tool
@@ -131,7 +154,26 @@ func IsBuiltinTool(toolName string) bool {
 		ToolC2Payload,
 		ToolC2Event,
 		ToolC2Profile,
-		ToolC2File:
+		ToolC2File,
+		// Breach intelligence tools
+		ToolSearchBreachIntel,
+		ToolIngestBreachReport,
+		// Hypothesis engine tools
+		ToolCreateHypothesis,
+		ToolListHypotheses,
+		ToolLinkHypothesisEvidence,
+		ToolAddApplicabilityCheck,
+		ToolSetHypothesisStatus,
+		ToolPromoteHypothesis,
+		// Knowledge graph tools
+		ToolAddKnowledgeNode,
+		ToolAddKnowledgeEdge,
+		ToolQueryKnowledgeGraph,
+		// Learned methodology tools
+		ToolRecordMethodology,
+		ToolSearchMethodology,
+		ToolRateMethodology,
+		ToolDeprecateMethodology:
 		return true
 	default:
 		return false
@@ -194,5 +236,24 @@ func GetAllBuiltinTools() []string {
 		ToolC2Event,
 		ToolC2Profile,
 		ToolC2File,
+		// Breach intelligence tools
+		ToolSearchBreachIntel,
+		ToolIngestBreachReport,
+		// Hypothesis engine tools
+		ToolCreateHypothesis,
+		ToolListHypotheses,
+		ToolLinkHypothesisEvidence,
+		ToolAddApplicabilityCheck,
+		ToolSetHypothesisStatus,
+		ToolPromoteHypothesis,
+		// Knowledge graph tools
+		ToolAddKnowledgeNode,
+		ToolAddKnowledgeEdge,
+		ToolQueryKnowledgeGraph,
+		// Learned methodology tools
+		ToolRecordMethodology,
+		ToolSearchMethodology,
+		ToolRateMethodology,
+		ToolDeprecateMethodology,
 	}
 }

@@ -29,39 +29,76 @@ func registerReadEvidenceTool(mcpServer *mcp.Server, db *database.DB, evidenceRo
 	fail := func(msg string) *mcp.ToolResult { return result(map[string]string{"error": msg}, true) }
 	tool := mcp.Tool{
 		Name:             ReadEvidenceToolName,
-		Description:      "Read a section of stored evidence (for example a large tool output that was compacted) from the engagement this conversation is attached to. Select by line range (start_line, end_line; 1-based, inclusive) or by character range (offset, length). At most 8000 characters are returned per call; the result says whether more remains.",
+		Description:      "Read a section of stored evidence (for example a large tool output that was compacted). Provide evidence_id (from the [evidence: <id>] line) or execution_id (from the tool execution that produced it). Select by line range (start_line, end_line; 1-based, inclusive) or by character range (offset, length). At most 8000 characters are returned per call; the result says whether more remains.",
 		ShortDescription: "Read a section of stored evidence",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"evidence_id": map[string]interface{}{"type": "string", "description": "Evidence ID, as shown in the compact result or the [evidence: <id>] line."},
-				"start_line":  map[string]interface{}{"type": "integer", "description": "First line to return (1-based). Use with end_line."},
-				"end_line":    map[string]interface{}{"type": "integer", "description": "Last line to return (inclusive)."},
-				"offset":      map[string]interface{}{"type": "integer", "description": "Character offset to start from (default 0). Used when start_line is not given."},
-				"length":      map[string]interface{}{"type": "integer", "description": "Number of characters to return (default and maximum 8000)."},
+				"evidence_id":  map[string]interface{}{"type": "string", "description": "Evidence ID, as shown in the compact result or the [evidence: <id>] line."},
+				"execution_id": map[string]interface{}{"type": "string", "description": "Tool execution ID. Used as a fallback when evidence_id is not known; finds evidence produced by that execution."},
+				"start_line":   map[string]interface{}{"type": "integer", "description": "First line to return (1-based). Use with end_line."},
+				"end_line":     map[string]interface{}{"type": "integer", "description": "Last line to return (inclusive)."},
+				"offset":       map[string]interface{}{"type": "integer", "description": "Character offset to start from (default 0). Used when start_line is not given."},
+				"length":       map[string]interface{}{"type": "integer", "description": "Number of characters to return (default and maximum 8000)."},
 			},
-			"required": []string{"evidence_id"},
 		},
 	}
 	mcpServer.RegisterTool(tool, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
-		id, _ := args["evidence_id"].(string)
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return fail("evidence_id is required"), nil
+		evidenceID := strings.TrimSpace(args["evidence_id"].(string))
+		executionID, _ := args["execution_id"].(string)
+		executionID = strings.TrimSpace(executionID)
+		if evidenceID == "" && executionID == "" {
+			return fail("evidence_id or execution_id is required"), nil
 		}
+		if db == nil {
+			return fail("database not available"), nil
+		}
+
+		// Determine access scope: engagement from conversation, or run/execution ownership.
 		engagementID := ""
-		if db != nil {
-			if conv := mcp.MCPConversationIDFromContext(ctx); conv != "" {
-				engagementID, _ = db.ConversationEngagementID(conv)
+		conversationID := ""
+		if conv := mcp.MCPConversationIDFromContext(ctx); conv != "" {
+			conversationID = conv
+			engagementID, _ = db.ConversationEngagementID(conv)
+		}
+
+		// Resolve evidence: by ID, or by execution_id fallback.
+		var ev *database.Evidence
+		if evidenceID != "" {
+			var err error
+			ev, err = db.GetEvidence(evidenceID)
+			if err != nil {
+				return fail("evidence not found"), nil
+			}
+		} else {
+			// Find evidence produced by this execution.
+			var err error
+			ev, err = db.GetEvidenceByExecutionID(executionID)
+			if err != nil {
+				return fail("no evidence found for execution " + executionID), nil
 			}
 		}
-		if db == nil || strings.TrimSpace(engagementID) == "" {
-			return fail(errStageEngagementRequired), nil
+
+		// Authorization: evidence must belong to the conversation's engagement,
+		// OR the evidence's execution must belong to the same conversation/run.
+		authorized := false
+		if engagementID != "" && ev.EngagementID == engagementID {
+			authorized = true
+		} else if ev.ToolExecutionID != "" && conversationID != "" {
+			// Check if the execution belongs to this conversation
+			exec, err := db.GetToolExecution(ev.ToolExecutionID)
+			if err == nil && exec.ConversationID == conversationID {
+				authorized = true
+			}
+		} else if executionID != "" && conversationID != "" {
+			// Direct execution_id lookup — verify the execution belongs to this conversation
+			exec, err := db.GetToolExecution(executionID)
+			if err == nil && exec.ConversationID == conversationID {
+				authorized = true
+			}
 		}
-		ev, err := db.GetEvidence(id)
-		if err != nil || ev.EngagementID != engagementID {
-			// Same message for "missing" and "other engagement" so IDs cannot be probed.
-			return fail("evidence not found in this engagement"), nil
+		if !authorized {
+			return fail("evidence not accessible from this conversation"), nil
 		}
 		if !database.IsTextEvidenceKind(ev.Kind) {
 			return fail("evidence kind " + ev.Kind + " is not text and cannot be read inline"), nil

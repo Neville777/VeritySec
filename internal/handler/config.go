@@ -1288,7 +1288,9 @@ func (h *ConfigHandler) TestOpenAI(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": resolveErr.Error()})
 		return
 	}
-	req.APIKey = resolvedKey
+	req.APIKey = config.ExpandEnv(resolvedKey)
+	req.BaseURL = config.ExpandEnv(req.BaseURL)
+	req.Model = config.ExpandEnv(req.Model)
 	resolvedHeaders, headerErr := h.resolveProbeHeaders(req)
 	if headerErr != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": headerErr.Error()})
@@ -1498,7 +1500,8 @@ func (h *ConfigHandler) ListModels(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": resolveErr.Error()})
 		return
 	}
-	req.APIKey = resolvedKey
+	req.APIKey = config.ExpandEnv(resolvedKey)
+	req.BaseURL = config.ExpandEnv(req.BaseURL)
 	provider := strings.TrimSpace(req.Provider)
 	if provider == "" {
 		provider = "openai"
@@ -1577,7 +1580,7 @@ func (h *ConfigHandler) TestVision(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": mainErr.Error()})
 		return
 	}
-	req.OpenAI.APIKey = mainKey
+	req.OpenAI.APIKey = config.ExpandEnv(mainKey)
 	h.mu.RLock()
 	restoreErr := restoreConfigRequestSecrets(&req, h.config)
 	h.mu.RUnlock()

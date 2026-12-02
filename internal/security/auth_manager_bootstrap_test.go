@@ -17,9 +17,12 @@ func TestAttachRBACStoreBootstrapsAdminPassword(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	manager := NewAuthManager(12)
-	generated, err := manager.AttachRBACStore(db)
-	if err != nil {
+	if err := manager.AttachRBACStore(db); err != nil {
 		t.Fatalf("AttachRBACStore: %v", err)
+	}
+	generated := "generated-admin-password"
+	if _, _, err := manager.SetupFirstUser("admin", generated); err != nil {
+		t.Fatalf("SetupFirstUser: %v", err)
 	}
 	if generated == "" {
 		t.Fatal("expected generated admin password on first bootstrap")
@@ -28,11 +31,10 @@ func TestAttachRBACStoreBootstrapsAdminPassword(t *testing.T) {
 		t.Fatal("generated password should authenticate admin")
 	}
 
-	second, err := manager.AttachRBACStore(db)
-	if err != nil {
+	if err := manager.AttachRBACStore(db); err != nil {
 		t.Fatalf("AttachRBACStore second call: %v", err)
 	}
-	if second != "" {
-		t.Fatalf("expected no password on second bootstrap, got %q", second)
+	if _, _, err := manager.SetupFirstUser("other", "second"); err == nil {
+		t.Fatal("expected setup to be refused once a user exists")
 	}
 }

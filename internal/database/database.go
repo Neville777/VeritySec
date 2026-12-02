@@ -218,6 +218,9 @@ func (db *DB) initTables() error {
 	if err := db.migrateVulnerabilitiesConversationFK(); err != nil {
 		return fmt.Errorf("failed to migrate vulnerability conversation foreign key: %w", err)
 	}
+	if err := db.migrateMethodologyTrustLevelConstraint(); err != nil {
+		return fmt.Errorf("failed to migrate methodology trust_level constraint: %w", err)
+	}
 	if err := db.BackfillModelTokenUsageFromProcessDetails(); err != nil {
 		return fmt.Errorf("failed to backfill model token usage: %w", err)
 	}

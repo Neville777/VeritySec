@@ -41,13 +41,9 @@ func (h *BYOKHandler) UpsertKey(c *gin.Context) {
 		return
 	}
 
-	req.Provider = strings.TrimSpace(strings.ToLower(req.Provider))
-	validProviders := map[string]bool{
-		"openai": true, "openrouter": true, "anthropic": true,
-		"google": true, "deepseek": true, "custom": true,
-	}
-	if !validProviders[req.Provider] {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported provider; use: openai, openrouter, anthropic, google, deepseek, custom"})
+	req.Provider = normalizeBYOKProvider(req.Provider)
+	if !validBYOKProvider(req.Provider) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported provider; use: " + strings.Join(byokProviders, ", ")})
 		return
 	}
 
@@ -72,6 +68,30 @@ func (h *BYOKHandler) UpsertKey(c *gin.Context) {
 			"masked":   maskKey(req.APIKey),
 		},
 	})
+}
+
+// byokProviders is the fixed set of provider keys a user may store a key for.
+var byokProviders = []string{"openai", "openrouter", "anthropic", "google", "deepseek", "custom", "silkcompute"}
+
+// normalizeBYOKProvider maps channel provider aliases onto the stored key's
+// provider name so a saved key is actually found at request time.
+func normalizeBYOKProvider(provider string) string {
+	switch strings.TrimSpace(strings.ToLower(provider)) {
+	case "", "openai_compatible":
+		return "openai"
+	case "claude":
+		return "anthropic"
+	}
+	return strings.TrimSpace(strings.ToLower(provider))
+}
+
+func validBYOKProvider(provider string) bool {
+	for _, p := range byokProviders {
+		if p == provider {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *BYOKHandler) ListKeys(c *gin.Context) {
@@ -108,6 +128,40 @@ func (h *BYOKHandler) DeleteKey(c *gin.Context) {
 	}
 	provider := strings.TrimSpace(c.Param("provider"))
 	if err := h.db.DeleteUserAPIKey(session.UserID, provider); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+func (h *BYOKHandler) AdminListAllKeys(c *gin.Context) {
+	keys, err := h.db.ListAllAPIKeys()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	out := make([]gin.H, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, gin.H{
+			"id":         k.ID,
+			"user_id":    k.UserID,
+			"provider":   k.Provider,
+			"label":      k.Label,
+			"created_at": k.CreatedAt,
+			"updated_at": k.UpdatedAt,
+		})
+	}
+	c.JSON(http.StatusOK, gin.H{"keys": out})
+}
+
+func (h *BYOKHandler) AdminDeleteKey(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "missing key id"})
+		return
+	}
+	if err := h.db.DeleteAPIKeyByID(id); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

@@ -76,13 +76,13 @@ func (v VisionConfig) DetailEffective() string {
 func (v VisionConfig) OpenAICfgEffective(main OpenAIConfig) OpenAIConfig {
 	out := main
 	if k := strings.TrimSpace(v.APIKey); k != "" {
-		out.APIKey = k
+		out.APIKey = ExpandEnv(k)
 	}
 	if u := strings.TrimSpace(v.BaseURL); u != "" {
-		out.BaseURL = u
+		out.BaseURL = ExpandEnv(u)
 	}
 	if m := strings.TrimSpace(v.Model); m != "" {
-		out.Model = m
+		out.Model = ExpandEnv(m)
 	}
 	if p := strings.TrimSpace(v.Provider); p != "" {
 		out.Provider = p

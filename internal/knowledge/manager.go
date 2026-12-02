@@ -259,7 +259,7 @@ func (m *Manager) GetItemsWithOptions(category string, limit, offset int, includ
 	var args []interface{}
 
 	if includeContent {
-		query = "SELECT id, category, title, file_path, content, created_at, updated_at FROM knowledge_base_items"
+		query = "SELECT id, category, title, file_path, content, COALESCE(source_engagement_id,''), COALESCE(source_conversation_id,''), created_at, updated_at FROM knowledge_base_items"
 	} else {
 		query = "SELECT id, category, title, file_path, created_at, updated_at FROM knowledge_base_items"
 	}
@@ -292,7 +292,7 @@ func (m *Manager) GetItemsWithOptions(category string, limit, offset int, includ
 		var createdAt, updatedAt string
 
 		if includeContent {
-			if err := rows.Scan(&item.ID, &item.Category, &item.Title, &item.FilePath, &item.Content, &createdAt, &updatedAt); err != nil {
+			if err := rows.Scan(&item.ID, &item.Category, &item.Title, &item.FilePath, &item.Content, &item.SourceEngagementID, &item.SourceConversationID, &createdAt, &updatedAt); err != nil {
 				return nil, fmt.Errorf("failed to scan knowledge item: %w", err)
 			}
 		} else {
@@ -542,9 +542,9 @@ func (m *Manager) GetItem(id string) (*KnowledgeItem, error) {
 	item := &KnowledgeItem{}
 	var createdAt, updatedAt string
 	err := m.db.QueryRow(
-		"SELECT id, category, title, file_path, content, created_at, updated_at FROM knowledge_base_items WHERE id = ?",
+		"SELECT id, category, title, file_path, content, COALESCE(source_engagement_id,''), COALESCE(source_conversation_id,''), created_at, updated_at FROM knowledge_base_items WHERE id = ?",
 		id,
-	).Scan(&item.ID, &item.Category, &item.Title, &item.FilePath, &item.Content, &createdAt, &updatedAt)
+	).Scan(&item.ID, &item.Category, &item.Title, &item.FilePath, &item.Content, &item.SourceEngagementID, &item.SourceConversationID, &createdAt, &updatedAt)
 
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("knowledge item does not exist")
@@ -596,39 +596,42 @@ func (m *Manager) GetItem(id string) (*KnowledgeItem, error) {
 
 // CreateItem creates a knowledge item
 func (m *Manager) CreateItem(category, title, content string) (*KnowledgeItem, error) {
+	return m.CreateItemWithProvenance(category, title, content, "", "")
+}
+
+// CreateItemWithProvenance creates a knowledge item with optional source tracking.
+func (m *Manager) CreateItemWithProvenance(category, title, content, sourceEngagementID, sourceConversationID string) (*KnowledgeItem, error) {
 	id := uuid.New().String()
 	now := time.Now()
 
-	// build file path
 	filePath := filepath.Join(m.basePath, category, title+".md")
 
-	// ensure directory exists
 	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
 		return nil, fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	// write file
 	if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
 		return nil, fmt.Errorf("failed to write file: %w", err)
 	}
 
-	// insert into database
 	_, err := m.db.Exec(
-		"INSERT INTO knowledge_base_items (id, category, title, file_path, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		id, category, title, filePath, content, now, now,
+		"INSERT INTO knowledge_base_items (id, category, title, file_path, content, source_engagement_id, source_conversation_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		id, category, title, filePath, content, sourceEngagementID, sourceConversationID, now, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to insert knowledge item: %w", err)
 	}
 
 	return &KnowledgeItem{
-		ID:        id,
-		Category:  category,
-		Title:     title,
-		FilePath:  filePath,
-		Content:   content,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:                   id,
+		Category:             category,
+		Title:                title,
+		FilePath:             filePath,
+		Content:              content,
+		SourceEngagementID:   sourceEngagementID,
+		SourceConversationID: sourceConversationID,
+		CreatedAt:            now,
+		UpdatedAt:            now,
 	}, nil
 }
 

@@ -61,6 +61,18 @@ func (s *inMemoryMonitorStorage) UpdateToolStats(string, int, int, int, *time.Ti
 	return nil
 }
 
+func (s *inMemoryMonitorStorage) HasCompletedExecutionInRun(string, string, string) (string, bool) {
+	return "", false
+}
+
+func (s *inMemoryMonitorStorage) ReserveExecution(string, string, string, string) (string, bool, error) {
+	return "", true, nil
+}
+
+func (s *inMemoryMonitorStorage) UpdateReservationStatus(string, string, string, string) error {
+	return nil
+}
+
 func TestServerCallToolStoresAndReturnsSameGuardedResult(t *testing.T) {
 	storage := newInMemoryMonitorStorage()
 	server := NewServerWithStorage(zap.NewNop(), storage)

@@ -1,0 +1,408 @@
+/* ========================================================================
+   MITRE ATT&CK Heatmap Widget
+   ======================================================================== */
+
+/* --- Container & Panel --- */
+.mitre-heatmap-panel {
+    position: fixed;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(96vw, 1200px);
+    max-height: 0;
+    overflow: hidden;
+    z-index: 900;
+    border-radius: var(--vs-radius-lg) var(--vs-radius-lg) 0 0;
+    background: var(--card-bg, #0c1021);
+    border: 1px solid var(--border-color, #1e293b);
+    border-bottom: none;
+    box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.3);
+    transition: max-height 0.4s cubic-bezier(0.4, 0, 0.2, 1),
+                opacity 0.3s ease;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.mitre-heatmap-panel.open {
+    max-height: 420px;
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.mitre-heatmap-panel.expanded {
+    max-height: 70vh;
+}
+
+/* --- Header Bar --- */
+.mitre-heatmap-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border-color, #1e293b);
+    cursor: grab;
+    user-select: none;
+}
+
+.mitre-heatmap-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary, #e2e8f0);
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+}
+
+.mitre-heatmap-title-icon {
+    width: 18px;
+    height: 18px;
+    opacity: 0.7;
+}
+
+.mitre-heatmap-coverage {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--text-secondary, #94a3b8);
+}
+
+.mitre-heatmap-coverage-bar {
+    width: 100px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--bg-tertiary, #131a2e);
+    overflow: hidden;
+}
+
+.mitre-heatmap-coverage-fill {
+    height: 100%;
+    border-radius: 2px;
+    background: var(--vs-accent, #00e5a0);
+    transition: width 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.mitre-heatmap-controls {
+    display: flex;
+    gap: 6px;
+}
+
+.mitre-heatmap-btn {
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    border-radius: var(--vs-radius-sm, 6px);
+    background: transparent;
+    color: var(--text-secondary, #94a3b8);
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+    font-size: 14px;
+}
+
+.mitre-heatmap-btn:hover {
+    background: var(--bg-tertiary, #131a2e);
+    color: var(--text-primary, #e2e8f0);
+}
+
+/* --- Matrix Grid --- */
+.mitre-heatmap-body {
+    padding: 12px 16px 16px;
+    overflow-x: auto;
+    overflow-y: auto;
+}
+
+.mitre-matrix {
+    display: grid;
+    gap: 2px;
+    min-width: 780px;
+}
+
+/* Tactic headers */
+.mitre-tactic-header {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 2px;
+}
+
+.mitre-tactic-label {
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--text-secondary, #94a3b8);
+    text-align: center;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    line-height: 1.2;
+    max-width: 80px;
+    word-wrap: break-word;
+}
+
+.mitre-tactic-pct {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--vs-accent, #00e5a0);
+    opacity: 0.8;
+}
+
+/* Technique cells */
+.mitre-cell {
+    width: 100%;
+    aspect-ratio: 1;
+    min-width: 14px;
+    max-width: 28px;
+    border-radius: 3px;
+    background: #1a1a2e;
+    cursor: pointer;
+    transition: background 0.4s ease,
+                box-shadow 0.4s ease,
+                transform 0.15s ease;
+    position: relative;
+}
+
+.mitre-cell:hover {
+    transform: scale(1.4);
+    z-index: 10;
+}
+
+/* Cell states */
+.mitre-cell[data-state="in-progress"] {
+    background: #3d2e00;
+    box-shadow: 0 0 6px rgba(255, 176, 32, 0.3);
+    animation: mitre-pulse-amber 2s ease-in-out infinite;
+}
+
+.mitre-cell[data-state="attempted"] {
+    background: #4a3f00;
+    box-shadow: 0 0 8px rgba(255, 220, 50, 0.35);
+}
+
+.mitre-cell[data-state="confirmed"] {
+    background: #003d24;
+    box-shadow: 0 0 10px rgba(0, 229, 160, 0.4);
+}
+
+.mitre-cell[data-state="failed"] {
+    background: #3d0015;
+    box-shadow: 0 0 6px rgba(255, 77, 106, 0.3);
+}
+
+@keyframes mitre-pulse-amber {
+    0%, 100% { box-shadow: 0 0 6px rgba(255, 176, 32, 0.3); }
+    50% { box-shadow: 0 0 14px rgba(255, 176, 32, 0.55); }
+}
+
+/* --- Tooltip --- */
+.mitre-tooltip {
+    position: fixed;
+    z-index: 9999;
+    padding: 8px 12px;
+    border-radius: var(--vs-radius-sm, 6px);
+    background: #0f1629;
+    border: 1px solid var(--border-color, #1e293b);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+    max-width: 260px;
+}
+
+.mitre-tooltip.visible {
+    opacity: 1;
+}
+
+.mitre-tooltip-id {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--vs-accent, #00e5a0);
+    letter-spacing: 0.05em;
+}
+
+.mitre-tooltip-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary, #e2e8f0);
+    margin-top: 2px;
+}
+
+.mitre-tooltip-tactic {
+    font-size: 10px;
+    color: var(--text-secondary, #94a3b8);
+    margin-top: 2px;
+}
+
+.mitre-tooltip-state {
+    font-size: 10px;
+    font-weight: 600;
+    margin-top: 4px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    display: inline-block;
+}
+
+.mitre-tooltip-state[data-state="untested"] {
+    background: #1a1a2e;
+    color: #64748b;
+}
+.mitre-tooltip-state[data-state="in-progress"] {
+    background: #3d2e00;
+    color: #ffb020;
+}
+.mitre-tooltip-state[data-state="attempted"] {
+    background: #4a3f00;
+    color: #ffdc32;
+}
+.mitre-tooltip-state[data-state="confirmed"] {
+    background: #003d24;
+    color: #00e5a0;
+}
+.mitre-tooltip-state[data-state="failed"] {
+    background: #3d0015;
+    color: #ff4d6a;
+}
+
+/* --- Expanded row labels --- */
+.mitre-heatmap-panel.expanded .mitre-cell {
+    max-width: 100%;
+    aspect-ratio: auto;
+    min-height: 24px;
+    display: flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 4px;
+}
+
+.mitre-heatmap-panel.expanded .mitre-cell-label {
+    display: block;
+    font-size: 10px;
+    color: var(--text-secondary, #94a3b8);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mitre-heatmap-panel:not(.expanded) .mitre-cell-label {
+    display: none;
+}
+
+/* --- Toggle button (chat header) --- */
+.mitre-toggle-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    border: 1px solid var(--border-color, #1e293b);
+    border-radius: var(--vs-radius-pill, 999px);
+    background: transparent;
+    color: var(--text-secondary, #94a3b8);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+    white-space: nowrap;
+}
+
+.mitre-toggle-btn:hover {
+    background: var(--bg-tertiary, #131a2e);
+    color: var(--text-primary, #e2e8f0);
+}
+
+.mitre-toggle-btn.active {
+    background: rgba(0, 229, 160, 0.1);
+    border-color: var(--vs-accent, #00e5a0);
+    color: var(--vs-accent, #00e5a0);
+}
+
+.mitre-toggle-btn svg {
+    width: 14px;
+    height: 14px;
+}
+
+/* --- Cyber mode overrides --- */
+.cyber-mode .mitre-heatmap-panel {
+    border-color: rgba(0, 229, 160, 0.15);
+    box-shadow: 0 -8px 40px rgba(0, 229, 160, 0.08),
+                0 -2px 0 rgba(0, 229, 160, 0.2);
+}
+
+.cyber-mode .mitre-cell {
+    border: 1px solid rgba(0, 229, 160, 0.06);
+}
+
+.cyber-mode .mitre-cell[data-state="confirmed"] {
+    background: #004d2e;
+    box-shadow: 0 0 14px rgba(0, 229, 160, 0.6),
+                0 0 28px rgba(0, 229, 160, 0.2);
+}
+
+.cyber-mode .mitre-cell[data-state="in-progress"] {
+    box-shadow: 0 0 10px rgba(255, 176, 32, 0.5),
+                0 0 20px rgba(255, 176, 32, 0.15);
+}
+
+.cyber-mode .mitre-cell[data-state="failed"] {
+    box-shadow: 0 0 10px rgba(255, 77, 106, 0.5),
+                0 0 20px rgba(255, 77, 106, 0.15);
+}
+
+.cyber-mode .mitre-tactic-label {
+    text-shadow: 0 0 8px rgba(0, 229, 160, 0.3);
+}
+
+.cyber-mode .mitre-matrix {
+    background-image:
+        linear-gradient(rgba(0, 229, 160, 0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0, 229, 160, 0.03) 1px, transparent 1px);
+    background-size: 20px 20px;
+}
+
+/* --- Loading --- */
+.mitre-heatmap-loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 40px;
+    color: var(--text-secondary, #94a3b8);
+    font-size: 12px;
+    gap: 8px;
+}
+
+.mitre-heatmap-loading::before {
+    content: '';
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--vs-accent, #00e5a0);
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: mitre-spin 0.8s linear infinite;
+}
+
+@keyframes mitre-spin {
+    to { transform: rotate(360deg); }
+}
+
+/* --- Responsive --- */
+@media (max-width: 768px) {
+    .mitre-heatmap-panel {
+        width: 100vw;
+        border-radius: var(--vs-radius-md) var(--vs-radius-md) 0 0;
+    }
+
+    .mitre-heatmap-panel.open {
+        max-height: 50vh;
+    }
+
+    .mitre-tactic-label {
+        font-size: 7px;
+        max-width: 50px;
+    }
+
+    .mitre-cell {
+        min-width: 10px;
+    }
+}

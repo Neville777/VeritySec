@@ -118,6 +118,68 @@ func TestAgenticMessageToEinoSplitsPureToolResult(t *testing.T) {
 	}
 }
 
+func TestReasoningSignatureRoundTrip(t *testing.T) {
+	agenticMsg := &schema.AgenticMessage{
+		Role: schema.AgenticRoleTypeAssistant,
+		ContentBlocks: []*schema.ContentBlock{
+			schema.NewContentBlock(&schema.Reasoning{Text: "I should scan the target.", Signature: "sig_abc123"}),
+			schema.NewContentBlock(&schema.AssistantGenText{Text: "Scanning target..."}),
+			schema.NewContentBlock(&schema.FunctionToolCall{CallID: "tc1", Name: "nmap", Arguments: `{"target":"10.0.0.1"}`}),
+		},
+	}
+
+	einoMsgs := AgenticMessageToEino(agenticMsg)
+	if len(einoMsgs) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(einoMsgs))
+	}
+	msg := einoMsgs[0]
+
+	sig, ok := msg.Extra[reasoningSignatureKey].(string)
+	if !ok || sig != "sig_abc123" {
+		t.Fatalf("signature not preserved in Extra: got %q (ok=%v)", sig, ok)
+	}
+
+	roundTripped := EinoMessageToAgentic(msg)
+	var found *schema.Reasoning
+	for _, block := range roundTripped.ContentBlocks {
+		if block != nil && block.Reasoning != nil {
+			found = block.Reasoning
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("reasoning block not found after round-trip")
+	}
+	if found.Signature != "sig_abc123" {
+		t.Fatalf("signature after round-trip: got %q, want %q", found.Signature, "sig_abc123")
+	}
+	if found.Text != "I should scan the target." {
+		t.Fatalf("reasoning text: got %q", found.Text)
+	}
+}
+
+func TestReasoningWithoutSignature(t *testing.T) {
+	msg := &schema.Message{
+		Role:             schema.Assistant,
+		Content:          "result text",
+		ReasoningContent: "some reasoning",
+	}
+	agenticMsg := EinoMessageToAgentic(msg)
+	var found *schema.Reasoning
+	for _, block := range agenticMsg.ContentBlocks {
+		if block != nil && block.Reasoning != nil {
+			found = block.Reasoning
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("reasoning block not found")
+	}
+	if found.Signature != "" {
+		t.Fatalf("signature should be empty for legacy messages: got %q", found.Signature)
+	}
+}
+
 func TestEinoAgenticRoundTripForSupportedFields(t *testing.T) {
 	msgs := []*schema.Message{
 		schema.SystemMessage("system"),

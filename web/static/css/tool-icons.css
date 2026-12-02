@@ -1,0 +1,369 @@
+/* ========================================================================
+   Tool Icons — Animated SVG Icons for Pentesting Tools
+   Pure CSS animations, no external dependencies.
+   States: idle, running, done, failed
+   ======================================================================== */
+
+/* Container */
+.tool-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    flex-shrink: 0;
+}
+
+.tool-icon svg {
+    display: block;
+}
+
+/* ========================================================================
+   COLOR TOKENS
+   ======================================================================== */
+.tool-icon {
+    --ti-primary: var(--vs-accent, #00e5a0);
+    --ti-secondary: var(--vs-secondary, #7c5cfc);
+    --ti-stroke: var(--text-secondary, #64748b);
+    --ti-done: var(--vs-accent, #00e5a0);
+    --ti-fail: var(--vs-danger, #ff4d6a);
+    --ti-bg: transparent;
+}
+
+/* Cyber mode neon override */
+.cyber-mode .tool-icon,
+[data-visual-mode="cyber"] .tool-icon {
+    --ti-primary: #00ffcc;
+    --ti-secondary: #bf5af2;
+    --ti-stroke: #00ffcc;
+    --ti-done: #00ff88;
+    --ti-fail: #ff2d55;
+}
+
+/* ========================================================================
+   STATE: IDLE — subtle breathing
+   ======================================================================== */
+.tool-icon[data-state="idle"] .ti-main {
+    opacity: 0.6;
+}
+
+.tool-icon[data-state="idle"] .ti-anim {
+    animation: none;
+}
+
+/* ========================================================================
+   STATE: RUNNING — full animation
+   ======================================================================== */
+.tool-icon[data-state="running"] .ti-main {
+    opacity: 1;
+}
+
+/* ========================================================================
+   STATE: DONE — freeze + checkmark
+   ======================================================================== */
+.tool-icon[data-state="done"] .ti-main {
+    opacity: 1;
+}
+
+.tool-icon[data-state="done"] .ti-anim {
+    animation: none;
+}
+
+.tool-icon[data-state="done"] .ti-overlay-done {
+    opacity: 1;
+    transform: scale(1);
+}
+
+.tool-icon[data-state="done"] .ti-main {
+    opacity: 0.4;
+}
+
+/* ========================================================================
+   STATE: FAILED — freeze + X + red tint
+   ======================================================================== */
+.tool-icon[data-state="failed"] .ti-main {
+    opacity: 1;
+    filter: hue-rotate(-40deg) saturate(2);
+}
+
+.tool-icon[data-state="failed"] .ti-anim {
+    animation: none;
+}
+
+.tool-icon[data-state="failed"] .ti-overlay-fail {
+    opacity: 1;
+    transform: scale(1);
+}
+
+.tool-icon[data-state="failed"] .ti-main {
+    opacity: 0.4;
+}
+
+/* ========================================================================
+   OVERLAYS (checkmark / X)
+   ======================================================================== */
+.ti-overlay-done,
+.ti-overlay-fail {
+    opacity: 0;
+    transform: scale(0.5);
+    transition: opacity 0.3s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+    transform-origin: center;
+}
+
+/* ========================================================================
+   NEON GLOW (cyber mode)
+   ======================================================================== */
+.cyber-mode .tool-icon[data-state="running"] svg,
+[data-visual-mode="cyber"] .tool-icon[data-state="running"] svg {
+    filter: drop-shadow(0 0 4px var(--ti-primary)) drop-shadow(0 0 8px var(--ti-primary));
+}
+
+.cyber-mode .tool-icon[data-state="done"] .ti-overlay-done,
+[data-visual-mode="cyber"] .tool-icon[data-state="done"] .ti-overlay-done {
+    filter: drop-shadow(0 0 4px var(--ti-done)) drop-shadow(0 0 8px var(--ti-done));
+}
+
+.cyber-mode .tool-icon[data-state="failed"] .ti-overlay-fail,
+[data-visual-mode="cyber"] .tool-icon[data-state="failed"] .ti-overlay-fail {
+    filter: drop-shadow(0 0 4px var(--ti-fail)) drop-shadow(0 0 8px var(--ti-fail));
+}
+
+/* ========================================================================
+   ANIMATION: Radar Sweep (nmap / port_scan)
+   ======================================================================== */
+@keyframes ti-radar-sweep {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+.tool-icon[data-state="running"] .ti-radar-line {
+    animation: ti-radar-sweep 1.5s linear infinite;
+    transform-origin: 12px 12px;
+}
+
+/* ========================================================================
+   ANIMATION: Injection Push (sqlmap)
+   ======================================================================== */
+@keyframes ti-inject-push {
+    0%, 100% { transform: translateY(0); }
+    40% { transform: translateY(4px); }
+    60% { transform: translateY(4px); }
+}
+
+.tool-icon[data-state="running"] .ti-inject-plunger {
+    animation: ti-inject-push 1.2s ease-in-out infinite;
+}
+
+/* ========================================================================
+   ANIMATION: Atom Orbit (nuclei / vuln_scan)
+   ======================================================================== */
+@keyframes ti-orbit {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+.tool-icon[data-state="running"] .ti-orbit-1 {
+    animation: ti-orbit 2s linear infinite;
+    transform-origin: 12px 12px;
+}
+
+.tool-icon[data-state="running"] .ti-orbit-2 {
+    animation: ti-orbit 2s linear infinite reverse;
+    transform-origin: 12px 12px;
+}
+
+.tool-icon[data-state="running"] .ti-orbit-3 {
+    animation: ti-orbit 3s linear infinite;
+    transform-origin: 12px 12px;
+}
+
+/* ========================================================================
+   ANIMATION: Magnifying Glass Sweep (ffuf / dir scan)
+   ======================================================================== */
+@keyframes ti-search-sweep {
+    0%, 100% { transform: translateX(0) translateY(0); }
+    25% { transform: translateX(3px) translateY(-1px); }
+    50% { transform: translateX(0) translateY(2px); }
+    75% { transform: translateX(-3px) translateY(-1px); }
+}
+
+.tool-icon[data-state="running"] .ti-search-glass {
+    animation: ti-search-sweep 1.8s ease-in-out infinite;
+}
+
+/* ========================================================================
+   ANIMATION: Key Rotate (hydra / brute_force)
+   ======================================================================== */
+@keyframes ti-key-try {
+    0%, 100% { transform: rotate(0deg); }
+    20% { transform: rotate(30deg); }
+    40% { transform: rotate(-15deg); }
+    50% { transform: rotate(45deg); }
+    70% { transform: rotate(0deg); }
+}
+
+.tool-icon[data-state="running"] .ti-key-body {
+    animation: ti-key-try 1.4s ease-in-out infinite;
+    transform-origin: 8px 12px;
+}
+
+/* ========================================================================
+   ANIMATION: Spider Crawl (nikto / web_scan)
+   ======================================================================== */
+@keyframes ti-spider-crawl {
+    0%, 100% { transform: translateY(0); }
+    25% { transform: translateY(-2px) translateX(1px); }
+    50% { transform: translateY(0) translateX(-1px); }
+    75% { transform: translateY(2px) translateX(1px); }
+}
+
+@keyframes ti-spider-legs {
+    0%, 100% { transform: scaleY(1); }
+    50% { transform: scaleY(0.9); }
+}
+
+.tool-icon[data-state="running"] .ti-spider-body {
+    animation: ti-spider-crawl 1.6s ease-in-out infinite;
+}
+
+.tool-icon[data-state="running"] .ti-spider-legs {
+    animation: ti-spider-legs 0.4s ease-in-out infinite;
+}
+
+/* ========================================================================
+   ANIMATION: Arrow Shoot (curl / http_request)
+   ======================================================================== */
+@keyframes ti-arrow-shoot {
+    0% { transform: translateX(0); opacity: 1; }
+    40% { transform: translateX(6px); opacity: 1; }
+    50% { transform: translateX(6px); opacity: 0; }
+    51% { transform: translateX(-4px); opacity: 0; }
+    60% { transform: translateX(-4px); opacity: 1; }
+    100% { transform: translateX(0); opacity: 1; }
+}
+
+.tool-icon[data-state="running"] .ti-arrow-head {
+    animation: ti-arrow-shoot 1.5s ease-in-out infinite;
+}
+
+/* ========================================================================
+   ANIMATION: Book Flip (search_knowledge_base)
+   ======================================================================== */
+@keyframes ti-page-flip {
+    0%, 100% { transform: rotateY(0deg); }
+    50% { transform: rotateY(-60deg); }
+}
+
+.tool-icon[data-state="running"] .ti-book-page {
+    animation: ti-page-flip 1s ease-in-out infinite;
+    transform-origin: left center;
+}
+
+/* ========================================================================
+   ANIMATION: Shield Pulse (record_vulnerability)
+   ======================================================================== */
+@keyframes ti-shield-pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.1); }
+}
+
+@keyframes ti-shield-alert {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+
+.tool-icon[data-state="running"] .ti-shield {
+    animation: ti-shield-pulse 1.2s ease-in-out infinite;
+    transform-origin: center;
+}
+
+.tool-icon[data-state="running"] .ti-shield-bang {
+    animation: ti-shield-alert 0.8s ease-in-out infinite;
+}
+
+/* ========================================================================
+   ANIMATION: Globe Ping (nslookup / dns)
+   ======================================================================== */
+@keyframes ti-globe-spin {
+    from { stroke-dashoffset: 0; }
+    to { stroke-dashoffset: 24; }
+}
+
+@keyframes ti-ping-ring {
+    0% { r: 2; opacity: 1; }
+    100% { r: 8; opacity: 0; }
+}
+
+.tool-icon[data-state="running"] .ti-globe-meridian {
+    animation: ti-globe-spin 3s linear infinite;
+}
+
+.tool-icon[data-state="running"] .ti-ping {
+    animation: ti-ping-ring 1.5s ease-out infinite;
+}
+
+/* ========================================================================
+   ANIMATION: Gear Spin (default / unknown)
+   ======================================================================== */
+@keyframes ti-gear-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+.tool-icon[data-state="running"] .ti-gear {
+    animation: ti-gear-spin 2s linear infinite;
+    transform-origin: 12px 12px;
+}
+
+/* ========================================================================
+   ANIMATION: Terminal Blink (shell / exec)
+   ======================================================================== */
+@keyframes ti-cursor-blink {
+    0%, 49% { opacity: 1; }
+    50%, 100% { opacity: 0; }
+}
+
+.tool-icon[data-state="running"] .ti-cursor {
+    animation: ti-cursor-blink 1s step-end infinite;
+}
+
+/* ========================================================================
+   ANIMATION: Lock Pick (auth_bypass)
+   ======================================================================== */
+@keyframes ti-pick-jiggle {
+    0%, 100% { transform: rotate(0deg); }
+    15% { transform: rotate(10deg); }
+    30% { transform: rotate(-8deg); }
+    45% { transform: rotate(12deg); }
+    60% { transform: rotate(-5deg); }
+    75% { transform: rotate(8deg); }
+}
+
+.tool-icon[data-state="running"] .ti-pick {
+    animation: ti-pick-jiggle 1.2s ease-in-out infinite;
+    transform-origin: 12px 18px;
+}
+
+/* ========================================================================
+   ANIMATION: Upload Arrow (file_upload / exfil)
+   ======================================================================== */
+@keyframes ti-upload-bounce {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-3px); }
+}
+
+.tool-icon[data-state="running"] .ti-upload-arrow {
+    animation: ti-upload-bounce 0.8s ease-in-out infinite;
+}
+
+/* ========================================================================
+   ANIMATION: Crosshair Scan (target / exploit)
+   ======================================================================== */
+@keyframes ti-crosshair-lock {
+    0%, 100% { transform: scale(1); opacity: 0.7; }
+    50% { transform: scale(0.85); opacity: 1; }
+}
+
+.tool-icon[data-state="running"] .ti-crosshair {
+    animation: ti-crosshair-lock 1.4s ease-in-out infinite;
+    transform-origin: 12px 12px;
+}

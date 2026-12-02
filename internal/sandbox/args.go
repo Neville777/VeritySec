@@ -28,7 +28,14 @@ type Options struct {
 	SharedDir string
 	// SharedRoot is the directory SharedDir must be inside (required with SharedDir).
 	SharedRoot string
+	// ToolsDir, when non-empty, is an absolute existing directory bind-mounted
+	// read-write at toolsMount. It is prepended to PATH so tools the agent
+	// installs there shadow the baked-in ones.
+	ToolsDir string
 }
+
+// toolsMount is where ToolsDir appears inside the container.
+const toolsMount = "/opt/tools/local"
 
 var (
 	capRe     = regexp.MustCompile(`^[A-Z_]+$`)
@@ -147,6 +154,26 @@ func validateSharedDir(dir, root string) error {
 	return nil
 }
 
+// defaultPath mirrors the image's PATH without the installable tools dir.
+const defaultPath = "/usr/local/sbin:/usr/local/bin:/opt/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+func validateToolsDir(dir string) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return errors.New("sandbox: ToolsDir must be a clean absolute path")
+	}
+	if strings.ContainsRune(dir, 0) || strings.ContainsAny(dir, ",:") {
+		return errors.New("sandbox: ToolsDir contains forbidden characters")
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("sandbox: ToolsDir: %w", err)
+	}
+	if !st.IsDir() {
+		return errors.New("sandbox: ToolsDir is not a directory")
+	}
+	return nil
+}
+
 // BuildRunArgs returns the argv (excluding the "docker" binary itself) for a
 // hardened `docker run`. It runs nothing.
 func BuildRunArgs(o Options) ([]string, error) {
@@ -184,6 +211,11 @@ func BuildRunArgs(o Options) ([]string, error) {
 	}
 	if o.SharedDir != "" {
 		if err := validateSharedDir(o.SharedDir, o.SharedRoot); err != nil {
+			return nil, err
+		}
+	}
+	if o.ToolsDir != "" {
+		if err := validateToolsDir(o.ToolsDir); err != nil {
 			return nil, err
 		}
 	}
@@ -231,6 +263,20 @@ func BuildRunArgs(o Options) ([]string, error) {
 	)
 	if o.SharedDir != "" {
 		args = append(args, "--volume", o.SharedDir+":"+o.SharedDir+":rw")
+	}
+	if o.ToolsDir != "" {
+		args = append(args,
+			"--volume", filepath.Clean(o.ToolsDir)+":"+toolsMount+":rw",
+			"--env", "PATH="+toolsMount+"/bin:"+defaultPath,
+			"--env", "PIPX_HOME="+toolsMount+"/pipx",
+			"--env", "PIPX_BIN_DIR="+toolsMount+"/bin",
+			"--env", "GEM_HOME="+toolsMount+"/gems",
+			"--env", "GOBIN="+toolsMount+"/bin",
+			"--env", "GOPATH="+toolsMount+"/gopath",
+			"--env", "GOCACHE=/tmp/go-build",
+			// Host UID/GID so installed files belong to the user running the app.
+			"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		)
 	}
 	args = append(args,
 		"--workdir", workdirArg,

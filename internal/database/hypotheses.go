@@ -140,13 +140,46 @@ func (db *DB) LinkHypothesisEvidence(hypothesisID, evidenceID, stance string) er
 	if evEngagement != h.EngagementID {
 		return hypRule("evidence belongs to a different engagement")
 	}
+	// Check if the link already exists with a different stance — prevent silent stance flipping
+	var existingStance string
+	err = db.QueryRow(`SELECT stance FROM hypothesis_evidence WHERE hypothesis_id=? AND evidence_id=?`,
+		hypothesisID, evidenceID).Scan(&existingStance)
+	if err == nil && existingStance != stance {
+		return hypRule("evidence %s is already linked with stance '%s'; unlink it first to change stance", evidenceID, existingStance)
+	}
 	_, err = db.Exec(`INSERT INTO hypothesis_evidence (hypothesis_id, evidence_id, stance) VALUES (?,?,?)
-		ON CONFLICT(hypothesis_id, evidence_id) DO UPDATE SET stance=excluded.stance`, hypothesisID, evidenceID, stance)
+		ON CONFLICT(hypothesis_id, evidence_id) DO NOTHING`, hypothesisID, evidenceID, stance)
 	if err != nil {
 		return err
 	}
 	_, err = db.Exec(`UPDATE hypotheses SET updated_at=? WHERE id=?`, time.Now(), hypothesisID)
 	return err
+}
+
+// UnlinkHypothesisEvidence removes an evidence link. The hypothesis must not be promoted.
+// This is the only way to change an evidence link's stance (unlink then re-link).
+func (db *DB) UnlinkHypothesisEvidence(hypothesisID, evidenceID, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return hypRule("a reason is required to unlink evidence")
+	}
+	h, err := db.GetHypothesis(hypothesisID)
+	if err != nil {
+		return err
+	}
+	if h.Status == HypothesisPromoted {
+		return hypRule("cannot unlink evidence from a promoted hypothesis")
+	}
+	res, err := db.Exec(`DELETE FROM hypothesis_evidence WHERE hypothesis_id=? AND evidence_id=?`, hypothesisID, evidenceID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return hypRule("evidence link not found")
+	}
+	db.recordHypothesisStatusChange(hypothesisID, h.Status, h.Status,
+		fmt.Sprintf("unlinked evidence %s: %s", evidenceID, reason), "model")
+	return nil
 }
 
 // AddApplicabilityCheck records an applicability check. A target observation, when given, must be
@@ -207,8 +240,13 @@ func (db *DB) SetHypothesisStatus(id, status, reason string) error {
 	if h.Status == HypothesisPromoted {
 		return hypRule("a promoted hypothesis cannot change status")
 	}
+	oldStatus := h.Status
 	_, err = db.Exec(`UPDATE hypotheses SET status=?, status_reason=?, updated_at=? WHERE id=?`, status, reason, time.Now(), id)
-	return err
+	if err != nil {
+		return err
+	}
+	db.recordHypothesisStatusChange(id, oldStatus, status, reason, "model")
+	return nil
 }
 
 // PromoteHypothesis turns a hypothesis into a finding. Rule: at least one applicability check with
@@ -234,13 +272,20 @@ func (db *DB) PromoteHypothesis(id, severity string) (*Vulnerability, error) {
 		return nil, hypRule("promotion needs at least one applicability check with result 'applies'")
 	}
 	var supporting, execID string
-	var supportRows int
+	var supportRows, refuteRows int
 	err = db.QueryRow(`SELECT COUNT(*) FROM hypothesis_evidence WHERE hypothesis_id=? AND stance='supports'`, id).Scan(&supportRows)
 	if err != nil {
 		return nil, err
 	}
 	if supportRows == 0 {
 		return nil, hypRule("promotion needs at least one linked evidence row with stance 'supports'")
+	}
+	err = db.QueryRow(`SELECT COUNT(*) FROM hypothesis_evidence WHERE hypothesis_id=? AND stance='refutes'`, id).Scan(&refuteRows)
+	if err != nil {
+		return nil, err
+	}
+	if refuteRows >= supportRows {
+		return nil, hypRule("cannot promote: %d refuting evidence row(s) vs %d supporting; resolve contradictions first", refuteRows, supportRows)
 	}
 	err = db.QueryRow(`SELECT e.id, e.tool_execution_id FROM hypothesis_evidence he
 		JOIN evidence e ON e.id = he.evidence_id
@@ -257,6 +302,7 @@ func (db *DB) PromoteHypothesis(id, severity string) (*Vulnerability, error) {
 	if strings.TrimSpace(severity) == "" {
 		severity = "info"
 	}
+	oldStatus := h.Status
 	// Claim the hypothesis first so a concurrent promotion cannot create a second finding.
 	res, err := db.Exec(`UPDATE hypotheses SET status='promoted', updated_at=? WHERE id=? AND status NOT IN ('promoted','refuted')`, time.Now(), id)
 	if err != nil {
@@ -286,5 +332,11 @@ func (db *DB) PromoteHypothesis(id, severity string) (*Vulnerability, error) {
 		db.Exec(`UPDATE hypotheses SET status=?, vulnerability_id='' WHERE id=?`, h.Status, id)
 		return nil, err
 	}
+	db.recordHypothesisStatusChange(id, oldStatus, HypothesisPromoted, fmt.Sprintf("promoted to finding %s", v.ID), "model")
 	return v, nil
+}
+
+func (db *DB) recordHypothesisStatusChange(hypothesisID, oldStatus, newStatus, reason, changedBy string) {
+	db.Exec(`INSERT INTO hypothesis_status_history (id, hypothesis_id, old_status, new_status, reason, changed_by, created_at)
+		VALUES (?,?,?,?,?,?,?)`, uuid.NewString(), hypothesisID, oldStatus, newStatus, reason, changedBy, time.Now().UTC())
 }

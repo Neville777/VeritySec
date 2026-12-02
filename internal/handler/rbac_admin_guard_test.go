@@ -22,12 +22,23 @@ func TestBuiltinAdminProtectionPreservesAuthentication(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	auth := security.NewAuthManager(12)
-	password, err := auth.AttachRBACStore(db)
-	if err != nil {
+	if err := auth.AttachRBACStore(db); err != nil {
+		t.Fatal(err)
+	}
+	password := "admin-password"
+	if _, _, err := auth.SetupFirstUser("admin", password); err != nil {
 		t.Fatal(err)
 	}
 	token, _, err := auth.Authenticate("admin", password)
 	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := db.GetRBACUserByUsername("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The seeded first user is not flagged built-in; the guard under test covers built-in admins.
+	if _, err := db.Exec(`UPDATE rbac_users SET is_builtin = 1, display_name = 'Administrator' WHERE id = ?`, admin.ID); err != nil {
 		t.Fatal(err)
 	}
 	h := NewRBACHandler(db, zap.NewNop())
@@ -58,7 +69,7 @@ func TestBuiltinAdminProtectionPreservesAuthentication(t *testing.T) {
 		`{"enabled":false}`,
 		`{"enabled":false,"roles":["admin"]}`,
 	} {
-		w := request(http.MethodPut, "/api/rbac/users/admin", body)
+		w := request(http.MethodPut, "/api/rbac/users/"+admin.ID, body)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("update %s: %d %s", body, w.Code, w.Body.String())
 		}
@@ -66,7 +77,7 @@ func TestBuiltinAdminProtectionPreservesAuthentication(t *testing.T) {
 			t.Fatalf("rejection revoked admin access: %d %s", w.Code, w.Body.String())
 		}
 	}
-	if w := request(http.MethodDelete, "/api/rbac/users/admin", ""); w.Code != http.StatusBadRequest {
+	if w := request(http.MethodDelete, "/api/rbac/users/"+admin.ID, ""); w.Code != http.StatusBadRequest {
 		t.Fatalf("delete builtin: %d %s", w.Code, w.Body.String())
 	}
 	user, err := db.GetRBACUserByUsername("admin")

@@ -35,7 +35,7 @@ func registerToolInstallTools(mcpServer *mcp.Server) {
 
 	installTool := mcp.Tool{
 		Name:             "install_tool",
-		Description:      "Install, upgrade, or remove a security tool from the app's install table. Only pipx, go, and gem tools can be installed here; apt tools must be installed by the user in a terminal. Returns a job_id to check with tool_install_status.",
+		Description:      "Install, upgrade, or remove a security tool from the app's install table. Only pipx, go, and gem tools can be installed here; apt tools must be installed by the user in a terminal. In the Docker sandbox the install runs inside the sandbox image and persists in the sandbox tools directory. Returns a job_id to check with tool_install_status.",
 		ShortDescription: "Install or remove a security tool",
 		InputSchema: map[string]interface{}{
 			"type": "object",

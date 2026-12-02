@@ -1,0 +1,53 @@
+body.rich-mode .inline-port-matrix {
+    margin: 8px 0; border: 1px solid var(--border-color, #e5e7eb); border-radius: 10px;
+    background: var(--card-bg, #fff); color: var(--text-primary, #111); overflow: hidden;
+    animation: ipm-in .25s ease;
+}
+@keyframes ipm-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+body.rich-mode .ipm-header {
+    display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 12px; background: var(--bg-secondary, #f3f4f6); border: 0; cursor: pointer;
+    color: var(--text-primary, #111); font: inherit; font-size: 13px; font-weight: 600; text-align: left;
+}
+body.rich-mode .ipm-header:focus-visible { outline: 2px solid var(--vs-accent, #00e5a0); outline-offset: -2px; }
+body.rich-mode .ipm-chevron { transition: transform .2s ease; color: var(--text-secondary, #6b7280); }
+body.rich-mode .inline-port-matrix.ipm-expanded .ipm-chevron { transform: rotate(180deg); }
+body.rich-mode .ipm-body { display: none; padding: 10px 12px; }
+body.rich-mode .inline-port-matrix.ipm-expanded .ipm-body { display: block; }
+body.rich-mode .ipm-host + .ipm-host { margin-top: 10px; }
+body.rich-mode .ipm-host-name { font-size: 12px; font-weight: 600; margin-bottom: 4px; color: var(--text-secondary, #6b7280); font-family: monospace; }
+body.rich-mode .ipm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 4px; }
+body.rich-mode .ipm-cell {
+    padding: 4px 0; text-align: center; font: 11px monospace; border-radius: 4px; color: #fff;
+    cursor: default; transition: transform .15s ease, box-shadow .15s ease;
+}
+body.rich-mode .ipm-cell:hover, body.rich-mode .ipm-cell:focus-visible { transform: scale(1.12); box-shadow: 0 2px 8px rgba(0,0,0,.3); outline: none; }
+body.rich-mode .ipm-open { background: #16a34a; }
+body.rich-mode .ipm-closed { background: var(--vs-danger, #dc2626); }
+body.rich-mode .ipm-filtered { background: var(--vs-warning, #d97706); }
+body.rich-mode .ipm-unknown { background: #9ca3af; }
+body.rich-mode .ipm-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--text-secondary, #6b7280); }
+body.rich-mode .ipm-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+body.rich-mode .ipm-swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+body.rich-mode .ipm-more {
+    margin-top: 8px; background: none; border: 1px solid var(--border-color, #e5e7eb); border-radius: 6px;
+    padding: 3px 10px; font-size: 12px; cursor: pointer; color: var(--vs-accent, #00a878);
+}
+body.rich-mode .ipm-details { margin-top: 8px; max-height: 260px; overflow: auto; }
+body.rich-mode .ipm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+body.rich-mode .ipm-table th, body.rich-mode .ipm-table td { padding: 3px 8px; text-align: left; border-bottom: 1px solid var(--border-color, #e5e7eb); }
+body.rich-mode .ipm-table th { color: var(--text-secondary, #6b7280); font-weight: 600; position: sticky; top: 0; background: var(--card-bg, #fff); }
+body.rich-mode .ipm-st.ipm-open { background: none; color: #16a34a; }
+body.rich-mode .ipm-st.ipm-closed { background: none; color: var(--vs-danger, #dc2626); }
+body.rich-mode .ipm-st.ipm-filtered { background: none; color: var(--vs-warning, #d97706); }
+body.rich-mode .ipm-st.ipm-unknown { background: none; }
+html[data-theme="dark"] body.rich-mode .inline-port-matrix { background: var(--card-bg, #1a1f2b); border-color: rgba(255,255,255,.12); color: var(--text-primary, #e5e7eb); }
+html[data-theme="dark"] body.rich-mode .ipm-header { background: var(--bg-secondary, #232a38); color: var(--text-primary, #e5e7eb); }
+html[data-theme="dark"] body.rich-mode .ipm-table th { background: var(--card-bg, #1a1f2b); }
+body.cyber-mode.rich-mode .inline-port-matrix { border-radius: 2px; border-color: var(--vs-accent-glow, rgba(0,229,160,.35)); }
+body.cyber-mode.rich-mode .ipm-cell { border-radius: 1px; }
+@media (max-width: 600px) {
+    body.rich-mode .ipm-grid { grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); }
+    body.rich-mode .ipm-header { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { body.rich-mode .inline-port-matrix, body.rich-mode .ipm-cell { animation: none; transition: none; } }

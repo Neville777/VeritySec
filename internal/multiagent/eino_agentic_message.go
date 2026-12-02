@@ -6,6 +6,11 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
+// reasoningSignatureKey is the Extra map key used to carry the opaque provider
+// signature for reasoning blocks through the schema.Message ↔ AgenticMessage
+// conversion boundary.
+const reasoningSignatureKey = "_reasoning_signature"
+
 // EinoMessagesToAgentic converts the project's current ADK message history to
 // Eino's native AgenticMessage shape. It intentionally covers the text,
 // reasoning, function tool-call, and function tool-result channels used by the
@@ -37,7 +42,11 @@ func EinoMessageToAgentic(msg *schema.Message) *schema.AgenticMessage {
 		out.ResponseMeta = &schema.AgenticResponseMeta{TokenUsage: msg.ResponseMeta.Usage}
 	}
 	if text := strings.TrimSpace(msg.ReasoningContent); text != "" {
-		out.ContentBlocks = append(out.ContentBlocks, schema.NewContentBlock(&schema.Reasoning{Text: msg.ReasoningContent}))
+		r := &schema.Reasoning{Text: msg.ReasoningContent}
+		if sig, ok := msg.Extra[reasoningSignatureKey].(string); ok && sig != "" {
+			r.Signature = sig
+		}
+		out.ContentBlocks = append(out.ContentBlocks, schema.NewContentBlock(r))
 	}
 	switch msg.Role {
 	case schema.Assistant:
@@ -104,6 +113,12 @@ func AgenticMessageToEino(msg *schema.AgenticMessage) []*schema.Message {
 		switch {
 		case block.Reasoning != nil:
 			base.ReasoningContent += block.Reasoning.Text
+			if block.Reasoning.Signature != "" {
+				if base.Extra == nil {
+					base.Extra = make(map[string]any)
+				}
+				base.Extra[reasoningSignatureKey] = block.Reasoning.Signature
+			}
 		case block.UserInputText != nil:
 			base.Content += block.UserInputText.Text
 		case block.AssistantGenText != nil:

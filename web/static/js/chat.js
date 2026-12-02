@@ -4580,6 +4580,20 @@ function finishProcessDetailsRender(messageElement, processDetails, isLazyNotLoa
     if (typeof window.updateProcessDetailsReturnLatestControl === 'function') {
         window.updateProcessDetailsReturnLatestControl(timeline);
     }
+
+    // Replay tool events to chatEventBus so inline visualizations (geoip map,
+    // port matrix, etc.) can rebuild from persisted process details.
+    if (window.chatEventBus && Array.isArray(processDetails)) {
+        const EVT = 'veritysec:stream-event';
+        processDetails.forEach(function (d) {
+            if (!d || (d.eventType !== 'tool_call' && d.eventType !== 'tool_result')) return;
+            try {
+                window.dispatchEvent(new CustomEvent(EVT, {
+                    detail: { __raw: { type: d.eventType, data: d.data || {}, message: d.message || '' } }
+                }));
+            } catch (e) { /* non-critical */ }
+        });
+    }
 }
 
 /** Lazy-load collapsed state: fetch summary in the background and show the iteration scale without loading full details */
@@ -6412,6 +6426,31 @@ async function prefetchLastAssistantProcessDetails() {
     }
 }
 
+async function replayToolEventsForVisualizations() {
+    if (!window.chatEventBus) return;
+    var nodes = document.querySelectorAll('#chat-messages .message.assistant');
+    if (!nodes.length) return;
+    var last = nodes[nodes.length - 1];
+    if (!last || !last.id) return;
+    var backendId = last.dataset && last.dataset.backendMessageId;
+    if (!backendId || typeof apiFetch !== 'function') return;
+    try {
+        var res = await apiFetch('/api/messages/' + encodeURIComponent(String(backendId)) + '/process-details?full=1');
+        var j = await res.json().catch(function () { return {}; });
+        var details = res.ok && Array.isArray(j) ? j : (Array.isArray(j.processDetails) ? j.processDetails : []);
+        if (!details.length) return;
+        var EVT = 'veritysec:stream-event';
+        details.forEach(function (d) {
+            if (!d || (d.eventType !== 'tool_call' && d.eventType !== 'tool_result')) return;
+            try {
+                window.dispatchEvent(new CustomEvent(EVT, {
+                    detail: { __raw: { type: d.eventType, data: d.data || {}, message: d.message || '' } }
+                }));
+            } catch (e) { /* ignore */ }
+        });
+    } catch (e) { /* ignore */ }
+}
+
 async function hydrateConversationTokenUsage(conversationId, expectedSeq, signal) {
     const id = String(conversationId || '').trim();
     if (!id || typeof apiFetch !== 'function' || typeof window.setAssistantTurnTokenUsage !== 'function') return;
@@ -6777,6 +6816,7 @@ async function loadConversation(conversationId) {
         ) {
             Promise.resolve()
                 .then(() => window.attachRunningTaskEventStream(conversationId))
+                .then(() => replayToolEventsForVisualizations())
                 .catch((e) => {
                     console.warn('attachRunningTaskEventStream on loadConversation failed', e);
                 });
@@ -6785,6 +6825,7 @@ async function loadConversation(conversationId) {
             prefetchLastAssistantProcessDetails().catch((e) => {
                 console.warn('prefetchLastAssistantProcessDetails failed', e);
             });
+            replayToolEventsForVisualizations().catch(function () {});
         }
     } catch (error) {
         if (error && error.name === 'AbortError') return;
@@ -7019,8 +7060,6 @@ function setAttackChainLoading(conversationId, loading) {
 
 // Add attack chain button (moved to the menu; this function is kept for compatibility but no longer shows the top button)
 function addAttackChainButton(conversationId) {
-    // The attack chain button has moved to the three-dot menu; the top button is no longer needed
-    // This function is kept for code compatibility but no longer does anything
     const conversationHeader = document.getElementById('conversation-header');
     if (conversationHeader) {
         conversationHeader.style.display = 'none';

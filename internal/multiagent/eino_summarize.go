@@ -270,6 +270,7 @@ func newEinoSummarizationMiddleware(
 			if appCfg != nil {
 				out = refreshFactIndexInMessages(out, db, projectID, appCfg.Project, logger, conversationID)
 			}
+			out = refreshEngagementContextInMessages(out, db, conversationID, logger)
 			return out, nil
 		},
 		Callback: func(ctx context.Context, before, after adk.ChatModelAgentState) error {
@@ -516,6 +517,54 @@ func refreshFactIndexInMessages(msgs []adk.Message, db *database.DB, projectID s
 	}
 	if changed && logger != nil {
 		logger.Info("summarization: refreshed project blackboard index", zap.String("projectId", projectID))
+	}
+	return out
+}
+
+// refreshEngagementContextInMessages rebuilds the engagement context brief from durable storage
+// after summarization, so the model gets an accurate picture even when conversation history is lost.
+func refreshEngagementContextInMessages(msgs []adk.Message, db *database.DB, conversationID string, logger *zap.Logger) []adk.Message {
+	if db == nil || strings.TrimSpace(conversationID) == "" {
+		return msgs
+	}
+	engagementID, err := db.ConversationEngagementID(conversationID)
+	if err != nil || strings.TrimSpace(engagementID) == "" {
+		return msgs
+	}
+	brief, err := AssembleEngagementContext(db, engagementID, logger)
+	if err != nil || brief == nil {
+		return msgs
+	}
+	block := strings.TrimSpace(brief.FormatAsSystemBlock())
+	if block == "" {
+		return msgs
+	}
+
+	const marker = "## Current Engagement State (from durable storage)"
+	out := make([]adk.Message, len(msgs))
+	changed := false
+	for i, msg := range msgs {
+		if msg == nil || msg.Role != schema.System {
+			out[i] = msg
+			continue
+		}
+		cloned := *msg
+		if idx := strings.Index(cloned.Content, marker); idx >= 0 {
+			end := strings.Index(cloned.Content[idx+len(marker):], "\n## ")
+			if end >= 0 {
+				cloned.Content = cloned.Content[:idx] + block + cloned.Content[idx+len(marker)+end:]
+			} else {
+				cloned.Content = cloned.Content[:idx] + block
+			}
+		} else {
+			cloned.Content = cloned.Content + "\n\n" + block
+		}
+		out[i] = &cloned
+		changed = true
+	}
+	if changed && logger != nil {
+		logger.Info("summarization: refreshed engagement context from durable storage",
+			zap.String("engagementId", engagementID))
 	}
 	return out
 }

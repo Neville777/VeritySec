@@ -212,6 +212,7 @@ func RunDeepAgent(
 			if err != nil {
 				return nil, fmt.Errorf("sub-agent %q AgenticModel: %w", id, err)
 			}
+			subModel = newRateLimitedAgenticModel(subModel, appCfg.Agent.ModelMaxConcurrent, appCfg.Agent.ModelRateLimitRPM)
 
 			subDefs := ag.ToolsForRole(roleTools)
 			subEvidenceRecord := newEngagementToolEvidenceRecorder(db, appCfg, &ma.EinoMiddleware, conversationID, logger)
@@ -220,7 +221,7 @@ func RunDeepAgent(
 				return nil, fmt.Errorf("sub-agent %q tools: %w", id, err)
 			}
 
-			subToolsForCfg, subPre, subToolSearchActive, err := prependEinoAgenticMiddlewares(ctx, &ma.EinoMiddleware, einoMWSub, subTools, agenticLoc, agenticSkillsRoot, conversationID, projectID, logger)
+			subToolsForCfg, subPre, subToolSearchActive, err := prependEinoAgenticMiddlewares(ctx, &ma.EinoMiddleware, einoMWSub, subTools, agenticLoc, agenticSkillsRoot, conversationID, projectID, appCfg.OpenAI.Provider, logger)
 			if err != nil {
 				return nil, fmt.Errorf("sub-agent %q eino middleware: %w", id, err)
 			}
@@ -263,7 +264,8 @@ func RunDeepAgent(
 			})
 
 			subInstrFinal := project.AppendVisionImageAnalysisIfReady(instr, appCfg.Vision.Ready())
-			subInstrFinal = injectToolNamesOnlyInstruction(ctx, subInstrFinal, subTools, subToolSearchActive)
+			subSkipToolNames := subToolSearchActive && isEinoAgenticClaudeProvider(appCfg.OpenAI.Provider)
+			subInstrFinal = injectToolNamesOnlyInstruction(ctx, subInstrFinal, subTools, subToolSearchActive, subSkipToolNames)
 			if logger != nil {
 				subNames := collectToolNames(ctx, subTools)
 				mountedNames := collectToolNames(ctx, subToolsForCfg)
@@ -339,7 +341,7 @@ func RunDeepAgent(
 	var mainToolsForCfg []tool.BaseTool
 	var mainToolSearchActive bool
 	var mainAgenticOrchestratorPre []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]
-	mainToolsForCfg, mainAgenticOrchestratorPre, mainToolSearchActive, err = prependEinoAgenticMiddlewares(ctx, &ma.EinoMiddleware, einoMWMain, mainTools, agenticLoc, agenticSkillsRoot, conversationID, projectID, logger)
+	mainToolsForCfg, mainAgenticOrchestratorPre, mainToolSearchActive, err = prependEinoAgenticMiddlewares(ctx, &ma.EinoMiddleware, einoMWMain, mainTools, agenticLoc, agenticSkillsRoot, conversationID, projectID, appCfg.OpenAI.Provider, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +354,8 @@ func RunDeepAgent(
 
 	orchInstruction = project.AppendSystemPromptBlock(orchInstruction, systemPromptExtra)
 	orchInstruction = project.AppendVisionImageAnalysisIfReady(orchInstruction, appCfg.Vision.Ready())
-	orchInstruction = injectToolNamesOnlyInstruction(ctx, orchInstruction, mainTools, mainToolSearchActive)
+	orchSkipToolNames := mainToolSearchActive && isEinoAgenticClaudeProvider(appCfg.OpenAI.Provider)
+	orchInstruction = injectToolNamesOnlyInstruction(ctx, orchInstruction, mainTools, mainToolSearchActive, orchSkipToolNames)
 	if logger != nil {
 		mainNames := collectToolNames(ctx, mainTools)
 		mountedNames := collectToolNames(ctx, mainToolsForCfg)
@@ -412,6 +415,7 @@ func RunDeepAgent(
 		if err != nil {
 			return nil, fmt.Errorf("multi-agent main AgenticModel: %w", err)
 		}
+		mainModel = newRateLimitedAgenticModel(mainModel, appCfg.Agent.ModelMaxConcurrent, appCfg.Agent.ModelRateLimitRPM)
 		mainSumMw, err = newEinoAgenticSummarizationMiddleware(ctx, mainModel, appCfg, &ma.EinoMiddleware, conversationID, db, projectID, logger)
 		if err != nil {
 			return nil, fmt.Errorf("multi-agent main agentic summarization middleware: %w", err)
@@ -515,6 +519,7 @@ func RunDeepAgent(
 		if perr != nil {
 			return nil, fmt.Errorf("plan_execute executor AgenticModel: %w", perr)
 		}
+		agenticExecModel = newRateLimitedAgenticModel(agenticExecModel, appCfg.Agent.ModelMaxConcurrent, appCfg.Agent.ModelRateLimitRPM)
 		planRewriteSumMw, perr := newEinoSummarizationMiddleware(ctx, execModel, appCfg, &ma.EinoMiddleware, conversationID, db, projectID, logger, "plan_execute/planning")
 		if perr != nil {
 			return nil, fmt.Errorf("plan_execute planner/replanner summarization: %w", perr)
@@ -670,6 +675,7 @@ func RunDeepAgent(
 		MaxTotalTokens:          appCfg.OpenAI.MaxTotalTokens,
 		ToolMaxBytes:            toolMaxBytesFromMW(&ma.EinoMiddleware),
 		ModelName:               appCfg.OpenAI.Model,
+		ProviderName:            appCfg.OpenAI.Provider,
 		MiddlewareConfig:        &ma.EinoMiddleware,
 		EmptyResponseMessage: "(Eino multi-agent orchestration completed but no assistant text was captured. Check process details or logs.) " +
 			"(Eino multi-agent orchestration completed, but no assistant text output was captured. Check process details or logs.)",
@@ -778,6 +784,12 @@ func historyToMessages(history []agent.ChatMessage, appCfg *config.Config, mwCfg
 				am := schema.AssistantMessage(h.Content, toolSchema)
 				if hasRC {
 					am.ReasoningContent = strings.TrimSpace(h.ReasoningContent)
+				}
+				if sig := strings.TrimSpace(h.ReasoningSignature); sig != "" {
+					if am.Extra == nil {
+						am.Extra = make(map[string]any)
+					}
+					am.Extra[reasoningSignatureKey] = sig
 				}
 				raw = append(raw, am)
 			}

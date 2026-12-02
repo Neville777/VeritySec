@@ -425,6 +425,7 @@ CREATE TABLE messages (
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     reasoning_content TEXT,
+    reasoning_signature TEXT,
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 );
 
@@ -663,7 +664,40 @@ CREATE TABLE tool_executions (
     partial_output_updated_at DATETIME,
     owner_user_id TEXT,
     conversation_id TEXT,
+    run_id TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS execution_reservations (
+    run_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    args_hash TEXT NOT NULL,
+    execution_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'reserved' CHECK (status IN ('reserved', 'running', 'completed', 'failed', 'interrupted', 'reconciled', 'overridden')),
+    reserved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at DATETIME,
+    override_reason TEXT,
+    PRIMARY KEY (run_id, tool_name, args_hash)
+);
+
+CREATE TABLE IF NOT EXISTS execution_reservation_overrides (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    args_hash TEXT NOT NULL,
+    original_execution_id TEXT NOT NULL,
+    override_reason TEXT NOT NULL,
+    overridden_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS execution_progress (
+    execution_id TEXT PRIMARY KEY REFERENCES tool_executions(id) ON DELETE CASCADE,
+    evidence_state TEXT NOT NULL DEFAULT 'none' CHECK (evidence_state IN ('available', 'retrieval_failed', 'purged', 'none', 'recovery_pending')),
+    recovery_attempts INTEGER NOT NULL DEFAULT 0,
+    last_attempt_at DATETIME,
+    blocked_reason TEXT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE tool_stats (
@@ -1500,3 +1534,349 @@ CREATE TABLE IF NOT EXISTS autonomous_goals (
 
 CREATE INDEX IF NOT EXISTS idx_autonomous_goals_engagement ON autonomous_goals(engagement_id, status);
 CREATE INDEX IF NOT EXISTS idx_autonomous_goals_parent ON autonomous_goals(parent_goal_id);
+
+-- VeritySec Academy --
+
+CREATE TABLE academy_learning_paths (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    slug TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    difficulty TEXT NOT NULL DEFAULT 'beginner' CHECK (difficulty IN ('beginner','intermediate','advanced','expert')),
+    category TEXT NOT NULL DEFAULT 'general',
+    icon TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    published INTEGER NOT NULL DEFAULT 0,
+    prerequisites_json TEXT NOT NULL DEFAULT '[]',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    estimated_hours REAL NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE academy_courses (
+    id TEXT PRIMARY KEY,
+    learning_path_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    difficulty TEXT NOT NULL DEFAULT 'beginner' CHECK (difficulty IN ('beginner','intermediate','advanced','expert')),
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    published INTEGER NOT NULL DEFAULT 0,
+    prerequisites_json TEXT NOT NULL DEFAULT '[]',
+    objectives_json TEXT NOT NULL DEFAULT '[]',
+    estimated_minutes INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (learning_path_id) REFERENCES academy_learning_paths(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX idx_academy_courses_path_slug ON academy_courses(learning_path_id, slug);
+
+CREATE TABLE academy_lessons (
+    id TEXT PRIMARY KEY,
+    course_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    content_json TEXT NOT NULL DEFAULT '{}',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    published INTEGER NOT NULL DEFAULT 0,
+    lesson_type TEXT NOT NULL DEFAULT 'guided' CHECK (lesson_type IN ('guided','independent','challenge')),
+    estimated_minutes INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (course_id) REFERENCES academy_courses(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX idx_academy_lessons_course_slug ON academy_lessons(course_id, slug);
+
+CREATE TABLE academy_exercises (
+    id TEXT PRIMARY KEY,
+    lesson_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    objective TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    exercise_type TEXT NOT NULL DEFAULT 'guided' CHECK (exercise_type IN ('guided','independent','challenge')),
+    instructions_json TEXT NOT NULL DEFAULT '[]',
+    hints_json TEXT NOT NULL DEFAULT '[]',
+    expected_tools_json TEXT NOT NULL DEFAULT '[]',
+    success_criteria_json TEXT NOT NULL DEFAULT '{}',
+    max_attempts INTEGER NOT NULL DEFAULT 0,
+    points INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (lesson_id) REFERENCES academy_lessons(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_academy_exercises_lesson ON academy_exercises(lesson_id, sort_order);
+
+CREATE TABLE academy_labs (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    lab_type TEXT NOT NULL DEFAULT 'docker' CHECK (lab_type IN ('docker','vm','remote','local')),
+    image TEXT NOT NULL DEFAULT '',
+    compose_json TEXT NOT NULL DEFAULT '{}',
+    network_policy TEXT NOT NULL DEFAULT 'isolated' CHECK (network_policy IN ('isolated','restricted','host')),
+    resource_limits_json TEXT NOT NULL DEFAULT '{}',
+    targets_json TEXT NOT NULL DEFAULT '[]',
+    setup_script TEXT NOT NULL DEFAULT '',
+    teardown_script TEXT NOT NULL DEFAULT '',
+    timeout_minutes INTEGER NOT NULL DEFAULT 60,
+    published INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE academy_exercise_labs (
+    exercise_id TEXT NOT NULL,
+    lab_id TEXT NOT NULL,
+    PRIMARY KEY (exercise_id, lab_id),
+    FOREIGN KEY (exercise_id) REFERENCES academy_exercises(id) ON DELETE CASCADE,
+    FOREIGN KEY (lab_id) REFERENCES academy_labs(id) ON DELETE CASCADE
+);
+
+CREATE TABLE academy_lab_instances (
+    id TEXT PRIMARY KEY,
+    lab_id TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'provisioning' CHECK (status IN ('provisioning','running','stopped','failed','expired','destroyed')),
+    container_ids_json TEXT NOT NULL DEFAULT '[]',
+    targets_json TEXT NOT NULL DEFAULT '[]',
+    started_at DATETIME,
+    expires_at DATETIME,
+    stopped_at DATETIME,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (lab_id) REFERENCES academy_labs(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_academy_lab_instances_user ON academy_lab_instances(user_id, status);
+
+CREATE TABLE academy_enrollments (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    learning_path_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','completed','dropped')),
+    enrolled_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at DATETIME,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (learning_path_id) REFERENCES academy_learning_paths(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX idx_academy_enrollments_user_path ON academy_enrollments(user_id, learning_path_id);
+
+CREATE TABLE academy_progress (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    exercise_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'not_started' CHECK (status IN ('not_started','in_progress','completed','failed','skipped')),
+    score INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    feedback_json TEXT NOT NULL DEFAULT '{}',
+    started_at DATETIME,
+    completed_at DATETIME,
+    last_attempt_at DATETIME,
+    conversation_id TEXT,
+    lab_instance_id TEXT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (exercise_id) REFERENCES academy_exercises(id) ON DELETE CASCADE,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL,
+    FOREIGN KEY (lab_instance_id) REFERENCES academy_lab_instances(id) ON DELETE SET NULL
+);
+
+CREATE UNIQUE INDEX idx_academy_progress_user_exercise ON academy_progress(user_id, exercise_id);
+CREATE INDEX idx_academy_progress_user ON academy_progress(user_id, status);
+
+CREATE TABLE academy_exercise_executions (
+    id TEXT PRIMARY KEY,
+    progress_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    exercise_id TEXT NOT NULL,
+    attempt_number INTEGER NOT NULL DEFAULT 1,
+    tool_name TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '',
+    arguments_json TEXT NOT NULL DEFAULT '{}',
+    output TEXT NOT NULL DEFAULT '',
+    exit_code INTEGER,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    evaluation_json TEXT NOT NULL DEFAULT '{}',
+    lab_instance_id TEXT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (progress_id) REFERENCES academy_progress(id) ON DELETE CASCADE,
+    FOREIGN KEY (exercise_id) REFERENCES academy_exercises(id) ON DELETE CASCADE,
+    FOREIGN KEY (lab_instance_id) REFERENCES academy_lab_instances(id) ON DELETE SET NULL
+);
+
+CREATE INDEX idx_academy_exercise_executions_progress ON academy_exercise_executions(progress_id, created_at);
+
+CREATE TABLE academy_competencies (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    skill_area TEXT NOT NULL,
+    skill_name TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT 'novice' CHECK (level IN ('novice','beginner','intermediate','proficient','expert')),
+    evidence_count INTEGER NOT NULL DEFAULT 0,
+    last_demonstrated_at DATETIME,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX idx_academy_competencies_user_skill ON academy_competencies(user_id, skill_area, skill_name);
+
+CREATE TABLE academy_assessments (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    course_id TEXT,
+    title TEXT NOT NULL,
+    assessment_type TEXT NOT NULL DEFAULT 'practical' CHECK (assessment_type IN ('practical','challenge','certification')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','in_progress','submitted','evaluated','passed','failed')),
+    max_score INTEGER NOT NULL DEFAULT 100,
+    score INTEGER NOT NULL DEFAULT 0,
+    passing_score INTEGER NOT NULL DEFAULT 70,
+    time_limit_minutes INTEGER NOT NULL DEFAULT 0,
+    objectives_json TEXT NOT NULL DEFAULT '[]',
+    evaluation_json TEXT NOT NULL DEFAULT '{}',
+    evaluator_notes TEXT NOT NULL DEFAULT '',
+    started_at DATETIME,
+    submitted_at DATETIME,
+    evaluated_at DATETIME,
+    conversation_id TEXT,
+    lab_instance_id TEXT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (course_id) REFERENCES academy_courses(id) ON DELETE SET NULL,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL,
+    FOREIGN KEY (lab_instance_id) REFERENCES academy_lab_instances(id) ON DELETE SET NULL
+);
+
+CREATE INDEX idx_academy_assessments_user ON academy_assessments(user_id, status);
+
+CREATE TABLE IF NOT EXISTS learned_methodologies (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'general',
+    technique TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL,
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    preconditions TEXT NOT NULL DEFAULT '',
+    success_indicators TEXT NOT NULL DEFAULT '',
+    source_engagement_id TEXT,
+    source_conversation_id TEXT,
+    trust_level TEXT NOT NULL DEFAULT 'provisional' CHECK (trust_level IN ('provisional','tested','validated','trusted','deprecated')),
+    success_count INTEGER NOT NULL DEFAULT 0,
+    failure_count INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (source_engagement_id) REFERENCES engagements(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_learned_methodologies_category ON learned_methodologies(category, trust_level);
+CREATE INDEX IF NOT EXISTS idx_learned_methodologies_technique ON learned_methodologies(technique);
+
+CREATE TABLE IF NOT EXISTS methodology_ratings (
+    id TEXT PRIMARY KEY,
+    methodology_id TEXT NOT NULL,
+    engagement_id TEXT NOT NULL,
+    success INTEGER NOT NULL,
+    outcome TEXT NOT NULL DEFAULT 'success' CHECK (outcome IN ('success','methodology_failure','execution_failure','inconclusive','environmental_incompatibility')),
+    tool_execution_id TEXT,
+    evidence_id TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (methodology_id) REFERENCES learned_methodologies(id) ON DELETE CASCADE,
+    FOREIGN KEY (engagement_id) REFERENCES engagements(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_methodology_ratings_dedup ON methodology_ratings(methodology_id, engagement_id);
+CREATE INDEX IF NOT EXISTS idx_methodology_ratings_methodology ON methodology_ratings(methodology_id);
+
+CREATE TABLE IF NOT EXISTS hypothesis_status_history (
+    id TEXT PRIMARY KEY,
+    hypothesis_id TEXT NOT NULL,
+    old_status TEXT NOT NULL,
+    new_status TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    changed_by TEXT NOT NULL DEFAULT 'model',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (hypothesis_id) REFERENCES hypotheses(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_hypothesis_status_history ON hypothesis_status_history(hypothesis_id, created_at);
+
+-- ARTEX: Tool registry for approved tool versions with hash pinning
+CREATE TABLE IF NOT EXISTS tool_registry (
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    sha256_hash TEXT NOT NULL DEFAULT '',
+    permissions_json TEXT NOT NULL DEFAULT '[]',
+    max_risk_score REAL NOT NULL DEFAULT 0,
+    approved INTEGER NOT NULL DEFAULT 0,
+    approved_by TEXT NOT NULL DEFAULT '',
+    approved_at DATETIME,
+    last_assessed DATETIME,
+    assessment_hash TEXT NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (name, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tool_registry_approved ON tool_registry(approved, name);
+
+-- ARTEX Security Architecture: Execution Audit Log
+CREATE TABLE IF NOT EXISTS execution_audit_log (
+    id TEXT PRIMARY KEY,
+    timestamp DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    event_type TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'system',
+    tool_name TEXT,
+    execution_id TEXT,
+    engagement_id TEXT,
+    policy_id TEXT,
+    decision TEXT,
+    reason TEXT,
+    constraints TEXT,
+    target TEXT,
+    metadata TEXT,
+    FOREIGN KEY (engagement_id) REFERENCES engagements(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_log_engagement ON execution_audit_log(engagement_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_audit_log_type ON execution_audit_log(event_type, timestamp);
+CREATE INDEX IF NOT EXISTS idx_audit_log_execution ON execution_audit_log(execution_id);
+
+-- ARTEX Security Architecture: Credential Issues
+CREATE TABLE IF NOT EXISTS credential_issues (
+    id TEXT PRIMARY KEY,
+    engagement_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    execution_id TEXT NOT NULL,
+    scope_json TEXT NOT NULL DEFAULT '[]',
+    issued_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at DATETIME NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    revoked_at DATETIME,
+    revoke_reason TEXT,
+    FOREIGN KEY (engagement_id) REFERENCES engagements(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_credential_issues_active ON credential_issues(engagement_id, revoked, expires_at);
+
+-- ARTEX Security Architecture: Execution Policy Rules (per-engagement overrides)
+CREATE TABLE IF NOT EXISTS execution_policy_rules (
+    id TEXT PRIMARY KEY,
+    engagement_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 100,
+    tool_pattern TEXT NOT NULL DEFAULT '*',
+    action TEXT NOT NULL DEFAULT 'allow' CHECK (action IN ('allow', 'deny', 'require_approval')),
+    constraints_json TEXT NOT NULL DEFAULT '{}',
+    conditions_json TEXT NOT NULL DEFAULT '[]',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (engagement_id) REFERENCES engagements(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_policy_rules_engagement ON execution_policy_rules(engagement_id, priority);

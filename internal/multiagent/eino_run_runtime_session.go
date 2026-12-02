@@ -350,6 +350,7 @@ func (s *einoRunRuntimeSession) initRecoveryRuntime() {
 	s.runRecoveryHandler = newEinoRunRecoveryHandler(einoRunRecoveryHandlerConfig{
 		ConversationID:  s.conversationID,
 		OrchMode:        s.orchMode,
+		ProviderName:    s.args.ProviderName,
 		Args:            s.args,
 		BaseMsgs:        s.baseMsgs,
 		Progress:        s.progress,

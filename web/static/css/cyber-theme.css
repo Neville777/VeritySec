@@ -1,0 +1,683 @@
+/*
+ * CyberStrike AI — Neon Cyber Theme
+ * Activated per-chat via .cyber-mode class on body.
+ * Works on top of dark mode. Pure CSS — no JS animations.
+ */
+
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
+/* ========================================================================
+   CYBER MODE DESIGN TOKENS
+   ======================================================================== */
+body.cyber-mode {
+    --cyber-bg-deep: #0a0a0f;
+    --cyber-bg-surface: #0d0d14;
+    --cyber-bg-elevated: #12121c;
+    --cyber-bg-overlay: rgba(10, 10, 15, 0.92);
+
+    --cyber-cyan: #00f0ff;
+    --cyber-cyan-dim: #00b8c4;
+    --cyber-cyan-glow: rgba(0, 240, 255, 0.35);
+    --cyber-cyan-subtle: rgba(0, 240, 255, 0.08);
+    --cyber-cyan-rgb: 0, 240, 255;
+
+    --cyber-magenta: #ff00ff;
+    --cyber-magenta-dim: #cc00cc;
+    --cyber-magenta-glow: rgba(255, 0, 255, 0.3);
+    --cyber-magenta-rgb: 255, 0, 255;
+
+    --cyber-green: #00ff41;
+    --cyber-green-dim: #00cc34;
+    --cyber-green-glow: rgba(0, 255, 65, 0.3);
+    --cyber-green-rgb: 0, 255, 65;
+
+    --cyber-amber: #ffb000;
+    --cyber-amber-dim: #cc8d00;
+    --cyber-amber-glow: rgba(255, 176, 0, 0.3);
+    --cyber-amber-rgb: 255, 176, 0;
+
+    --cyber-red: #ff2050;
+    --cyber-red-glow: rgba(255, 32, 80, 0.4);
+
+    --cyber-text: #c8d6e5;
+    --cyber-text-bright: #e8f0f8;
+    --cyber-text-muted: #5a6a7a;
+    --cyber-border: rgba(0, 240, 255, 0.12);
+    --cyber-border-active: rgba(0, 240, 255, 0.4);
+
+    --cyber-font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
+
+    --cyber-transition: 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    --cyber-glow-sm: 0 0 6px;
+    --cyber-glow-md: 0 0 14px;
+    --cyber-glow-lg: 0 0 28px;
+}
+
+/* ========================================================================
+   SMOOTH TRANSITIONS (applied always so toggle is animated)
+   ======================================================================== */
+body,
+.chat-container,
+.chat-messages,
+.message-bubble,
+.message-content,
+#chat-input-container,
+#chat-input,
+.conversation-header,
+.progress-timeline,
+.timeline-item,
+.process-details-container,
+.mcp-call-toolbar {
+    transition:
+        background-color var(--cyber-transition, 0.3s ease),
+        color var(--cyber-transition, 0.3s ease),
+        border-color var(--cyber-transition, 0.3s ease),
+        box-shadow var(--cyber-transition, 0.3s ease);
+}
+
+/* ========================================================================
+   BODY & BACKGROUND
+   ======================================================================== */
+body.cyber-mode {
+    background-color: var(--cyber-bg-deep) !important;
+    color: var(--cyber-text);
+}
+
+/* Grid pattern overlay */
+body.cyber-mode .chat-container::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 0;
+    background-image:
+        linear-gradient(rgba(0, 240, 255, 0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0, 240, 255, 0.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+}
+
+/* Scanline overlay — very subtle */
+body.cyber-mode .chat-messages::after {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1;
+    background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(0, 240, 255, 0.015) 2px,
+        rgba(0, 240, 255, 0.015) 4px
+    );
+    animation: cyber-scanline-drift 8s linear infinite;
+}
+
+@keyframes cyber-scanline-drift {
+    0% { transform: translateY(0); }
+    100% { transform: translateY(4px); }
+}
+
+/* ========================================================================
+   CHAT CONTAINER & CONTENT AREA
+   ======================================================================== */
+body.cyber-mode .chat-container {
+    background-color: var(--cyber-bg-deep);
+    position: relative;
+}
+
+body.cyber-mode .content-area {
+    background-color: var(--cyber-bg-deep) !important;
+}
+
+body.cyber-mode .chat-messages {
+    position: relative;
+}
+
+/* ========================================================================
+   CONVERSATION HEADER
+   ======================================================================== */
+body.cyber-mode .conversation-header {
+    background: var(--cyber-bg-surface);
+    border-bottom: 1px solid var(--cyber-border);
+}
+
+body.cyber-mode .conversation-header .attack-chain-btn {
+    color: var(--cyber-cyan);
+    border-color: var(--cyber-border);
+}
+
+body.cyber-mode .conversation-header .attack-chain-btn:hover {
+    background: var(--cyber-cyan-subtle);
+    border-color: var(--cyber-cyan-dim);
+    box-shadow: var(--cyber-glow-sm) var(--cyber-cyan-glow);
+}
+
+/* ========================================================================
+   MESSAGE BUBBLES
+   ======================================================================== */
+
+/* Assistant messages — neon cyan glow */
+body.cyber-mode .message.assistant .message-bubble {
+    background: linear-gradient(135deg, var(--cyber-bg-surface) 0%, var(--cyber-bg-elevated) 100%);
+    border: 1px solid var(--cyber-border);
+    color: var(--cyber-text);
+    font-family: var(--cyber-font-mono);
+    font-size: 0.9em;
+    line-height: 1.7;
+    box-shadow:
+        var(--cyber-glow-sm) var(--cyber-cyan-glow),
+        inset 0 1px 0 rgba(0, 240, 255, 0.05);
+}
+
+body.cyber-mode .message.assistant .message-bubble strong,
+body.cyber-mode .message.assistant .message-bubble b {
+    color: var(--cyber-cyan);
+    text-shadow: var(--cyber-glow-sm) var(--cyber-cyan-glow);
+}
+
+body.cyber-mode .message.assistant .message-bubble em,
+body.cyber-mode .message.assistant .message-bubble i {
+    color: var(--cyber-magenta);
+}
+
+body.cyber-mode .message.assistant .message-bubble a {
+    color: var(--cyber-cyan);
+    text-decoration-color: var(--cyber-cyan-dim);
+}
+
+body.cyber-mode .message.assistant .message-bubble a:hover {
+    text-shadow: var(--cyber-glow-sm) var(--cyber-cyan-glow);
+}
+
+body.cyber-mode .message.assistant .message-bubble h1,
+body.cyber-mode .message.assistant .message-bubble h2,
+body.cyber-mode .message.assistant .message-bubble h3,
+body.cyber-mode .message.assistant .message-bubble h4 {
+    color: var(--cyber-text-bright);
+    text-shadow: var(--cyber-glow-sm) var(--cyber-cyan-glow);
+}
+
+/* Code blocks — neon green terminal style */
+body.cyber-mode .message.assistant .message-bubble code {
+    background: rgba(0, 255, 65, 0.08);
+    color: var(--cyber-green);
+    border: 1px solid rgba(0, 255, 65, 0.15);
+    font-family: var(--cyber-font-mono);
+    text-shadow: 0 0 3px var(--cyber-green-glow);
+}
+
+body.cyber-mode .message.assistant .message-bubble pre {
+    background: var(--cyber-bg-deep) !important;
+    border: 1px solid rgba(0, 255, 65, 0.2);
+    box-shadow: inset 0 0 20px rgba(0, 255, 65, 0.03);
+}
+
+body.cyber-mode .message.assistant .message-bubble pre code {
+    background: transparent;
+    border: none;
+    color: var(--cyber-green);
+}
+
+/* User messages — magenta accent */
+body.cyber-mode .message.user .message-bubble {
+    background: linear-gradient(135deg, rgba(255, 0, 255, 0.12) 0%, rgba(124, 92, 252, 0.15) 100%);
+    border: 1px solid rgba(255, 0, 255, 0.2);
+    color: var(--cyber-text-bright);
+    box-shadow: var(--cyber-glow-sm) var(--cyber-magenta-glow);
+}
+
+/* System messages */
+body.cyber-mode .message.system .message-bubble {
+    background: var(--cyber-bg-surface);
+    border: 1px solid var(--cyber-border);
+    color: var(--cyber-text-muted);
+}
+
+/* Message timestamps */
+body.cyber-mode .message-time,
+body.cyber-mode .message-timestamp {
+    color: var(--cyber-text-muted);
+    font-family: var(--cyber-font-mono);
+    font-size: 0.75em;
+    text-shadow: 0 0 4px rgba(0, 240, 255, 0.15);
+}
+
+/* ========================================================================
+   TABLES IN MESSAGES
+   ======================================================================== */
+body.cyber-mode .message-bubble table {
+    border-color: var(--cyber-border);
+}
+
+body.cyber-mode .message-bubble th {
+    background: var(--cyber-bg-surface);
+    color: var(--cyber-cyan);
+    border-color: var(--cyber-border);
+    text-shadow: var(--cyber-glow-sm) var(--cyber-cyan-glow);
+}
+
+body.cyber-mode .message-bubble td {
+    border-color: var(--cyber-border);
+    color: var(--cyber-text);
+}
+
+body.cyber-mode .message-bubble tr:hover td {
+    background: var(--cyber-cyan-subtle);
+}
+
+/* ========================================================================
+   TOOL CALL / PROCESS DETAILS — Neon pulse while running
+   ======================================================================== */
+body.cyber-mode .progress-timeline {
+    border-color: var(--cyber-border);
+}
+
+body.cyber-mode .timeline-item {
+    background: var(--cyber-bg-surface);
+    border: 1px solid var(--cyber-border);
+    color: var(--cyber-text);
+    font-family: var(--cyber-font-mono);
+    font-size: 0.85em;
+}
+
+body.cyber-mode .timeline-item:hover {
+    border-color: var(--cyber-border-active);
+    box-shadow: var(--cyber-glow-sm) var(--cyber-cyan-glow);
+}
+
+/* Running tool — pulsing neon border */
+body.cyber-mode .timeline-item.timeline-item-running,
+body.cyber-mode .timeline-item[data-status="running"] {
+    border-color: var(--cyber-cyan);
+    animation: cyber-tool-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes cyber-tool-pulse {
+    0%, 100% {
+        box-shadow: 0 0 4px var(--cyber-cyan-glow);
+        border-color: var(--cyber-cyan-dim);
+    }
+    50% {
+        box-shadow:
+            0 0 8px var(--cyber-cyan-glow),
+            0 0 20px rgba(0, 240, 255, 0.15);
+        border-color: var(--cyber-cyan);
+    }
+}
+
+/* Successful tool — green flash then settle */
+body.cyber-mode .timeline-item.timeline-item-success,
+body.cyber-mode .timeline-item[data-status="success"] {
+    border-left: 3px solid var(--cyber-green);
+    box-shadow: inset 3px 0 8px -3px var(--cyber-green-glow);
+}
+
+/* Failed tool — red glow */
+body.cyber-mode .timeline-item.timeline-item-error,
+body.cyber-mode .timeline-item[data-status="error"] {
+    border-left: 3px solid var(--cyber-red);
+    box-shadow: inset 3px 0 8px -3px var(--cyber-red-glow);
+}
+
+/* Tool name highlight */
+body.cyber-mode .timeline-item .mcp-tool-name,
+body.cyber-mode .timeline-item .timeline-item-title {
+    color: var(--cyber-cyan);
+}
+
+/* Iteration markers */
+body.cyber-mode .timeline-item-iteration {
+    border-color: var(--cyber-border);
+    background: var(--cyber-bg-elevated);
+}
+
+body.cyber-mode .timeline-item-iteration.timeline-eino-scope-main {
+    border-left-color: var(--cyber-magenta);
+}
+
+body.cyber-mode .timeline-item-iteration.timeline-eino-scope-sub {
+    border-left-color: var(--cyber-amber);
+}
+
+/* Process detail / MCP call toolbar */
+body.cyber-mode .process-detail-btn,
+body.cyber-mode .mcp-call-toolbar .process-detail-btn {
+    color: var(--cyber-cyan);
+    border-color: var(--cyber-border);
+    font-family: var(--cyber-font-mono);
+}
+
+body.cyber-mode .process-detail-btn:hover,
+body.cyber-mode .mcp-call-toolbar .process-detail-btn:hover {
+    background: var(--cyber-cyan-subtle);
+    border-color: var(--cyber-cyan-dim);
+    box-shadow: var(--cyber-glow-sm) var(--cyber-cyan-glow);
+}
+
+body.cyber-mode .process-details-container {
+    background: var(--cyber-bg-surface);
+    border-color: var(--cyber-border);
+}
+
+body.cyber-mode .process-details-content {
+    color: var(--cyber-text);
+    font-family: var(--cyber-font-mono);
+}
+
+/* ========================================================================
+   THINKING / REASONING
+   ======================================================================== */
+body.cyber-mode .timeline-item-thinking {
+    color: var(--cyber-text-muted);
+    border-color: rgba(255, 0, 255, 0.15);
+    font-style: italic;
+}
+
+body.cyber-mode .timeline-item-thinking::before {
+    color: var(--cyber-magenta);
+}
+
+/* ========================================================================
+   INPUT AREA
+   ======================================================================== */
+body.cyber-mode #chat-input-container {
+    background: var(--cyber-bg-surface);
+    border-top: 1px solid var(--cyber-border);
+}
+
+body.cyber-mode .chat-composer-surface {
+    background: var(--cyber-bg-deep) !important;
+    border: 1px solid var(--cyber-border) !important;
+}
+
+body.cyber-mode .chat-composer-surface:focus-within {
+    border-color: var(--cyber-cyan) !important;
+    box-shadow:
+        0 0 8px var(--cyber-cyan-glow),
+        0 0 20px rgba(0, 240, 255, 0.08) !important;
+}
+
+body.cyber-mode #chat-input {
+    color: var(--cyber-text-bright);
+    font-family: var(--cyber-font-mono);
+    caret-color: var(--cyber-cyan);
+}
+
+body.cyber-mode #chat-input::placeholder {
+    color: var(--cyber-text-muted);
+}
+
+/* Send button */
+body.cyber-mode .chat-composer-footer button[type="submit"],
+body.cyber-mode #send-button {
+    background: linear-gradient(135deg, var(--cyber-cyan-dim) 0%, var(--cyber-magenta-dim) 100%);
+    color: #000;
+    border: none;
+    text-shadow: none;
+}
+
+body.cyber-mode .chat-composer-footer button[type="submit"]:hover,
+body.cyber-mode #send-button:hover {
+    box-shadow: var(--cyber-glow-md) var(--cyber-cyan-glow);
+}
+
+/* ========================================================================
+   SIDEBAR & NAVIGATION
+   ======================================================================== */
+body.cyber-mode .main-sidebar {
+    background: var(--cyber-bg-deep) !important;
+    border-right-color: var(--cyber-border) !important;
+}
+
+body.cyber-mode .main-sidebar .sidebar-item.active,
+body.cyber-mode .main-sidebar .nav-item.active {
+    background: var(--cyber-cyan-subtle);
+    border-color: var(--cyber-cyan);
+}
+
+/* ========================================================================
+   SCROLLBAR
+   ======================================================================== */
+body.cyber-mode ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+body.cyber-mode ::-webkit-scrollbar-track {
+    background: var(--cyber-bg-deep);
+}
+
+body.cyber-mode ::-webkit-scrollbar-thumb {
+    background: linear-gradient(180deg, var(--cyber-cyan-dim), var(--cyber-magenta-dim));
+    border-radius: 3px;
+}
+
+body.cyber-mode ::-webkit-scrollbar-thumb:hover {
+    background: linear-gradient(180deg, var(--cyber-cyan), var(--cyber-magenta));
+    box-shadow: var(--cyber-glow-sm) var(--cyber-cyan-glow);
+}
+
+/* Firefox scrollbar */
+body.cyber-mode * {
+    scrollbar-color: var(--cyber-cyan-dim) var(--cyber-bg-deep);
+    scrollbar-width: thin;
+}
+
+/* ========================================================================
+   BLOCKQUOTES
+   ======================================================================== */
+body.cyber-mode .message-bubble blockquote {
+    border-left-color: var(--cyber-magenta);
+    background: rgba(255, 0, 255, 0.05);
+    color: var(--cyber-text);
+}
+
+/* ========================================================================
+   ACTIVE TASKS BAR
+   ======================================================================== */
+body.cyber-mode .active-tasks-bar {
+    background: var(--cyber-bg-surface);
+    border-bottom-color: var(--cyber-border);
+}
+
+/* ========================================================================
+   MODALS & OVERLAYS
+   ======================================================================== */
+body.cyber-mode .modal-content,
+body.cyber-mode .settings-modal-content,
+body.cyber-mode .monitor-modal-content {
+    background: var(--cyber-bg-surface);
+    border: 1px solid var(--cyber-border);
+    box-shadow: 0 0 40px rgba(0, 240, 255, 0.1);
+}
+
+/* ========================================================================
+   CYBER TOGGLE BUTTON
+   ======================================================================== */
+.cyber-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: var(--vs-radius-sm, 6px);
+    background: transparent;
+    color: var(--text-secondary, #6b7280);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    position: relative;
+    font-size: 16px;
+    line-height: 1;
+    padding: 0;
+    flex-shrink: 0;
+}
+
+.cyber-toggle-btn:hover {
+    color: var(--vs-secondary, #7c5cfc);
+    border-color: var(--vs-secondary, #7c5cfc);
+    background: rgba(124, 92, 252, 0.06);
+}
+
+.cyber-toggle-btn:focus-visible {
+    outline: 2px solid var(--vs-secondary, #7c5cfc);
+    outline-offset: 2px;
+}
+
+/* Active state when cyber mode is on */
+body.cyber-mode .cyber-toggle-btn {
+    color: var(--cyber-cyan);
+    border-color: var(--cyber-cyan);
+    background: var(--cyber-cyan-subtle);
+    box-shadow: var(--cyber-glow-sm) var(--cyber-cyan-glow);
+}
+
+body.cyber-mode .cyber-toggle-btn:hover {
+    box-shadow:
+        var(--cyber-glow-sm) var(--cyber-cyan-glow),
+        var(--cyber-glow-md) rgba(0, 240, 255, 0.15);
+}
+
+/* Tooltip */
+.cyber-toggle-btn::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 4px 8px;
+    font-size: 11px;
+    font-family: var(--vs-font, 'Inter', sans-serif);
+    white-space: nowrap;
+    border-radius: 4px;
+    background: #1a1a2e;
+    color: #e0e0e0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+    z-index: 100;
+}
+
+.cyber-toggle-btn:hover::after {
+    opacity: 1;
+}
+
+/* ========================================================================
+   VULNERABILITY CARDS (enhanced in cyber mode)
+   ======================================================================== */
+body.cyber-mode .vulnerability-card-critical,
+body.cyber-mode [data-severity="critical"] {
+    border-left: 3px solid var(--cyber-red);
+    box-shadow: inset 3px 0 12px -3px var(--cyber-red-glow);
+}
+
+body.cyber-mode .vulnerability-card-high,
+body.cyber-mode [data-severity="high"] {
+    border-left: 3px solid var(--cyber-amber);
+    box-shadow: inset 3px 0 12px -3px var(--cyber-amber-glow);
+}
+
+body.cyber-mode .vulnerability-card-medium,
+body.cyber-mode [data-severity="medium"] {
+    border-left: 3px solid #ffff00;
+    box-shadow: inset 3px 0 12px -3px rgba(255, 255, 0, 0.3);
+}
+
+body.cyber-mode .vulnerability-card-low,
+body.cyber-mode [data-severity="low"] {
+    border-left: 3px solid var(--cyber-green);
+    box-shadow: inset 3px 0 12px -3px var(--cyber-green-glow);
+}
+
+/* ========================================================================
+   KNOWLEDGE RETRIEVAL INDICATOR
+   ======================================================================== */
+body.cyber-mode .timeline-item[data-event-type="knowledge_retrieval"] {
+    border-left: 3px solid var(--cyber-magenta);
+    box-shadow: inset 3px 0 8px -3px var(--cyber-magenta-glow);
+}
+
+/* ========================================================================
+   HITL (Human-in-the-Loop) INDICATORS
+   ======================================================================== */
+body.cyber-mode .timeline-item[data-event-type="hitl_interrupt"] {
+    border: 1px solid var(--cyber-amber);
+    animation: cyber-hitl-pulse 2s ease-in-out infinite;
+}
+
+@keyframes cyber-hitl-pulse {
+    0%, 100% {
+        box-shadow: 0 0 4px var(--cyber-amber-glow);
+    }
+    50% {
+        box-shadow:
+            0 0 8px var(--cyber-amber-glow),
+            0 0 24px rgba(255, 176, 0, 0.12);
+    }
+}
+
+/* ========================================================================
+   LIST ITEMS & BULLET POINTS
+   ======================================================================== */
+body.cyber-mode .message-bubble ul li::marker,
+body.cyber-mode .message-bubble ol li::marker {
+    color: var(--cyber-cyan);
+}
+
+/* ========================================================================
+   HORIZONTAL RULES
+   ======================================================================== */
+body.cyber-mode .message-bubble hr {
+    border-color: var(--cyber-border);
+    box-shadow: 0 0 4px var(--cyber-cyan-glow);
+}
+
+/* ========================================================================
+   SELECTION HIGHLIGHT
+   ======================================================================== */
+body.cyber-mode ::selection {
+    background: rgba(0, 240, 255, 0.25);
+    color: var(--cyber-text-bright);
+}
+
+body.cyber-mode ::-moz-selection {
+    background: rgba(0, 240, 255, 0.25);
+    color: var(--cyber-text-bright);
+}
+
+/* ========================================================================
+   RESPONSIVE — disable heavy effects on mobile
+   ======================================================================== */
+@media (max-width: 768px) {
+    body.cyber-mode .chat-container::before {
+        display: none; /* no grid on mobile */
+    }
+    body.cyber-mode .chat-messages::after {
+        display: none; /* no scanlines on mobile */
+    }
+}
+
+/* ========================================================================
+   REDUCED MOTION — respect user preference
+   ======================================================================== */
+@media (prefers-reduced-motion: reduce) {
+    body.cyber-mode .chat-messages::after {
+        animation: none;
+    }
+    body.cyber-mode .timeline-item.timeline-item-running,
+    body.cyber-mode .timeline-item[data-status="running"] {
+        animation: none;
+        border-color: var(--cyber-cyan);
+        box-shadow: 0 0 6px var(--cyber-cyan-glow);
+    }
+    body.cyber-mode .timeline-item[data-event-type="hitl_interrupt"] {
+        animation: none;
+    }
+}

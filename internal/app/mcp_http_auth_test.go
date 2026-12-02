@@ -22,7 +22,10 @@ func TestStandaloneMCPPrefersUserRBACAndDisablesGlobalTokenByDefault(t *testing.
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	auth := security.NewAuthManager(12)
-	if _, err := auth.AttachRBACStore(db); err != nil {
+	if err := auth.AttachRBACStore(db); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := auth.SetupFirstUser("admin", "bootstrap-secret"); err != nil {
 		t.Fatal(err)
 	}
 	hash, err := security.HashPassword("admin-secret")

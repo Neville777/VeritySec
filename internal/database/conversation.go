@@ -37,7 +37,8 @@ type Message struct {
 	ConversationID   string                   `json:"conversationId"`
 	Role             string                   `json:"role"`
 	Content          string                   `json:"content"`
-	ReasoningContent string                   `json:"reasoningContent,omitempty"`
+	ReasoningContent   string                   `json:"reasoningContent,omitempty"`
+	ReasoningSignature string                   `json:"reasoningSignature,omitempty"`
 	MCPExecutionIDs  []string                 `json:"mcpExecutionIds,omitempty"`
 	ProcessDetails   []map[string]interface{} `json:"processDetails,omitempty"`
 	CreatedAt        time.Time                `json:"createdAt"`
@@ -976,7 +977,11 @@ func (db *DB) AddMessage(conversationID, role, content string, mcpExecutionIDs [
 }
 
 // UpdateAssistantMessageFinalize updates the final state of an assistant message (body, MCP ids, aggregated reasoning-chain text, for replay when there is no trace fallback).
-func (db *DB) UpdateAssistantMessageFinalize(messageID, content string, mcpExecutionIDs []string, reasoningContent string) error {
+func (db *DB) UpdateAssistantMessageFinalize(messageID, content string, mcpExecutionIDs []string, reasoningContent string, opts ...FinalizeOption) error {
+	var o finalizeOptions
+	for _, fn := range opts {
+		fn(&o)
+	}
 	var mcpIDsJSON string
 	if len(mcpExecutionIDs) > 0 {
 		jsonData, err := json.Marshal(mcpExecutionIDs)
@@ -986,8 +991,8 @@ func (db *DB) UpdateAssistantMessageFinalize(messageID, content string, mcpExecu
 		mcpIDsJSON = string(jsonData)
 	}
 	_, err := db.Exec(
-		"UPDATE messages SET content = ?, mcp_execution_ids = ?, reasoning_content = ?, updated_at = ? WHERE id = ?",
-		content, mcpIDsJSON, strings.TrimSpace(reasoningContent), time.Now(), messageID,
+		"UPDATE messages SET content = ?, mcp_execution_ids = ?, reasoning_content = ?, reasoning_signature = ?, updated_at = ? WHERE id = ?",
+		content, mcpIDsJSON, strings.TrimSpace(reasoningContent), o.reasoningSignature, time.Now(), messageID,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update assistant message: %w", err)
@@ -995,10 +1000,23 @@ func (db *DB) UpdateAssistantMessageFinalize(messageID, content string, mcpExecu
 	return nil
 }
 
+type finalizeOptions struct {
+	reasoningSignature string
+}
+
+// FinalizeOption configures UpdateAssistantMessageFinalize.
+type FinalizeOption func(*finalizeOptions)
+
+// WithReasoningSignature stores the opaque provider signature alongside the
+// reasoning text so the block can be faithfully restored across turns.
+func WithReasoningSignature(sig string) FinalizeOption {
+	return func(o *finalizeOptions) { o.reasoningSignature = sig }
+}
+
 // GetMessages gets all messages of a conversation
 func (db *DB) GetMessages(conversationID string) ([]Message, error) {
 	rows, err := db.Query(
-		"SELECT id, conversation_id, role, content, reasoning_content, mcp_execution_ids, created_at, updated_at FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC",
+		"SELECT id, conversation_id, role, content, reasoning_content, reasoning_signature, mcp_execution_ids, created_at, updated_at FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC",
 		conversationID,
 	)
 	if err != nil {
@@ -1010,15 +1028,19 @@ func (db *DB) GetMessages(conversationID string) ([]Message, error) {
 	for rows.Next() {
 		var msg Message
 		var reasoning sql.NullString
+		var reasoningSig sql.NullString
 		var mcpIDsJSON sql.NullString
 		var createdAt string
 		var updatedAt sql.NullString
 
-		if err := rows.Scan(&msg.ID, &msg.ConversationID, &msg.Role, &msg.Content, &reasoning, &mcpIDsJSON, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&msg.ID, &msg.ConversationID, &msg.Role, &msg.Content, &reasoning, &reasoningSig, &mcpIDsJSON, &createdAt, &updatedAt); err != nil {
 			return nil, fmt.Errorf("failed to scan message: %w", err)
 		}
 		if reasoning.Valid {
 			msg.ReasoningContent = reasoning.String
+		}
+		if reasoningSig.Valid {
+			msg.ReasoningSignature = reasoningSig.String
 		}
 
 		// Try parsing multiple time formats

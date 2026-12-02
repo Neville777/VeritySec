@@ -1,0 +1,27 @@
+/* Rich-mode toggle in chat-input-leading bar + visibility gate for rich-only elements */
+
+/* Button styled to match role-selector-btn siblings */
+.rich-mode-toggle-btn {
+    gap: 4px;
+}
+.rich-mode-toggle-btn .role-selector-icon {
+    color: var(--text-secondary, #6b7280);
+    transition: color .15s;
+}
+.rich-mode-toggle-btn.active .role-selector-icon,
+.rich-mode-toggle-btn.active .role-selector-text {
+    color: var(--vs-accent, #00e5a0);
+}
+.rich-mode-toggle-btn.active {
+    border-color: var(--vs-accent, #00e5a0);
+    background: rgba(0, 229, 160, .08);
+}
+.rich-mode-toggle-btn:hover .role-selector-icon {
+    color: var(--vs-accent, #00e5a0);
+}
+body.cyber-mode .rich-mode-toggle-btn.active {
+    box-shadow: 0 0 8px var(--vs-accent-glow, rgba(0,229,160,.4));
+}
+
+/* Elements marked .rich-only (added by visual modules) are hidden in standard mode */
+body:not(.rich-mode) .rich-only { display: none !important; }

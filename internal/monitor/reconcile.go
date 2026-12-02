@@ -48,6 +48,14 @@ func (r *ExecutionReconciler) ReconcileOnStartup() {
 	if n > 0 && r.logger != nil {
 		r.logger.Info("finalized orphaned running tool execution records at startup", zap.Int64("count", n))
 	}
+
+	if rn, err := r.db.ReconcileStaleReservations(r.activeExecutionIDs()); err != nil {
+		if r.logger != nil {
+			r.logger.Warn("failed to reconcile stale execution reservations at startup", zap.Error(err))
+		}
+	} else if rn > 0 && r.logger != nil {
+		r.logger.Info("reconciled stale execution reservations at startup", zap.Int64("count", rn))
+	}
 }
 
 func (r *ExecutionReconciler) activeExecutionIDs() map[string]struct{} {
@@ -80,6 +88,14 @@ func (r *ExecutionReconciler) ReconcileStaleRunning() {
 	}
 	if n > 0 && r.logger != nil {
 		r.logger.Info("finalized stale running tool execution records", zap.Int64("count", n))
+	}
+
+	if rn, err := r.db.ReconcileStaleReservations(r.activeExecutionIDs()); err != nil {
+		if r.logger != nil {
+			r.logger.Warn("periodic reconciliation of stale execution reservations failed", zap.Error(err))
+		}
+	} else if rn > 0 && r.logger != nil {
+		r.logger.Info("reconciled stale execution reservations", zap.Int64("count", rn))
 	}
 }
 

@@ -1,0 +1,47 @@
+body.rich-mode .inline-evidence-chain {
+    margin: 8px 0; border: 1px solid var(--border-color, #e5e7eb); border-radius: 10px;
+    background: var(--card-bg, #fff); color: var(--text-primary, #111); overflow: hidden;
+    transition: box-shadow .3s ease; animation: iec-in .25s ease;
+}
+@keyframes iec-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+body.rich-mode .inline-evidence-chain.iec-pulse { box-shadow: 0 0 0 2px var(--vs-accent, #00e5a0); }
+body.rich-mode .iec-header {
+    display: flex; width: 100%; align-items: center; gap: 8px; padding: 8px 12px; border: 0; cursor: pointer;
+    background: var(--bg-secondary, #f3f4f6); color: var(--text-primary, #111); font: inherit; font-size: 13px; font-weight: 600; text-align: left;
+}
+body.rich-mode .iec-header:focus-visible { outline: 2px solid var(--vs-accent, #00e5a0); outline-offset: -2px; }
+body.rich-mode .iec-title { flex: 1; }
+body.rich-mode .iec-count { background: var(--vs-accent, #00a878); color: #fff; border-radius: 10px; padding: 0 8px; font-size: 11px; }
+body.rich-mode .iec-chevron { transition: transform .2s ease; color: var(--text-secondary, #6b7280); }
+body.rich-mode .inline-evidence-chain.iec-collapsed .iec-chevron { transform: rotate(-90deg); }
+body.rich-mode .inline-evidence-chain.iec-collapsed .iec-list { display: none; }
+body.rich-mode .iec-list { list-style: none; margin: 0; padding: 10px 12px 10px 24px; max-height: 360px; overflow-y: auto; position: relative; }
+body.rich-mode .iec-list::before { content: ''; position: absolute; left: 17px; top: 14px; bottom: 14px; width: 2px; background: var(--border-color, #e5e7eb); }
+body.rich-mode .iec-item { position: relative; padding: 0 0 12px 14px; animation: iec-in .25s ease; }
+body.rich-mode .iec-item:last-child { padding-bottom: 0; }
+body.rich-mode .iec-dot { position: absolute; left: -11px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: #9ca3af; border: 2px solid var(--card-bg, #fff); }
+body.rich-mode .iec-sev-critical .iec-dot { background: #991b1b; }
+body.rich-mode .iec-sev-high .iec-dot { background: var(--vs-danger, #dc2626); }
+body.rich-mode .iec-sev-medium .iec-dot { background: var(--vs-warning, #d97706); }
+body.rich-mode .iec-sev-low .iec-dot { background: #2563eb; }
+body.rich-mode .iec-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+body.rich-mode .iec-time { font-family: monospace; color: var(--text-secondary, #6b7280); }
+body.rich-mode .iec-tool { font-weight: 600; }
+body.rich-mode .iec-badge { padding: 1px 8px; border-radius: 10px; font-size: 10px; font-weight: 700; text-transform: uppercase; color: #fff; background: #6b7280; }
+body.rich-mode .iec-badge-critical { background: #991b1b; }
+body.rich-mode .iec-badge-high { background: var(--vs-danger, #dc2626); }
+body.rich-mode .iec-badge-medium { background: var(--vs-warning, #d97706); }
+body.rich-mode .iec-badge-low { background: #2563eb; }
+body.rich-mode .iec-finding { margin-top: 3px; font-size: 12.5px; color: var(--text-primary, #111); word-break: break-word; }
+body.rich-mode .iec-expand { background: none; border: 0; padding: 2px 0; font-size: 11px; cursor: pointer; color: var(--vs-accent, #00a878); }
+body.rich-mode .iec-full { margin: 4px 0 0; padding: 8px; max-height: 220px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-word; background: var(--bg-secondary, #f3f4f6); color: var(--text-primary, #111); border-radius: 6px; }
+html[data-theme="dark"] body.rich-mode .inline-evidence-chain { background: var(--card-bg, #1a1f2b); border-color: rgba(255,255,255,.12); color: var(--text-primary, #e5e7eb); }
+html[data-theme="dark"] body.rich-mode .iec-header { background: var(--bg-secondary, #232a38); color: var(--text-primary, #e5e7eb); }
+html[data-theme="dark"] body.rich-mode .iec-list::before { background: rgba(255,255,255,.15); }
+html[data-theme="dark"] body.rich-mode .iec-dot { border-color: var(--card-bg, #1a1f2b); }
+html[data-theme="dark"] body.rich-mode .iec-finding { color: var(--text-primary, #e5e7eb); }
+html[data-theme="dark"] body.rich-mode .iec-full { background: var(--bg-secondary, #232a38); color: var(--text-primary, #e5e7eb); }
+body.cyber-mode.rich-mode .inline-evidence-chain { border-radius: 2px; border-color: var(--vs-accent-glow, rgba(0,229,160,.35)); }
+body.cyber-mode.rich-mode .iec-badge { border-radius: 2px; }
+@media (max-width: 600px) { body.rich-mode .iec-list { max-height: 260px; padding-right: 8px; } }
+@media (prefers-reduced-motion: reduce) { body.rich-mode .inline-evidence-chain, body.rich-mode .iec-item { animation: none; transition: none; } }

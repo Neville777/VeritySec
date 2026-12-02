@@ -31,6 +31,9 @@ type MonitorStorage interface {
 	SaveToolStats(toolName string, stats *ToolStats) error
 	LoadToolStats() (map[string]*ToolStats, error)
 	UpdateToolStats(toolName string, totalCalls, successCalls, failedCalls int, lastCallTime *time.Time) error
+	HasCompletedExecutionInRun(runID, toolName, argsHash string) (string, bool)
+	ReserveExecution(runID, toolName, argsHash, executionID string) (string, bool, error)
+	UpdateReservationStatus(runID, toolName, argsHash, status string) error
 }
 
 // Server is the MCP server
@@ -623,7 +626,12 @@ func (s *Server) handleCallTool(requestCtx context.Context, msg *Message) *Messa
 		zap.Any("arguments", req.Arguments),
 	)
 
-	result := s.checkToolGuard(req.Name, req.Arguments)
+	var result *ToolResult
+	if eid, dup := IsCompletedToolName(execCtx, req.Name); dup {
+		result = &ToolResult{Content: []Content{{Type: "text", Text: fmt.Sprintf("BLOCKED: tool %q already completed in execution %s during this run. Do NOT re-execute completed tools — use their existing results.", req.Name, eid)}}, IsError: true}
+	} else {
+		result = s.checkToolGuard(req.Name, req.Arguments)
+	}
 	var err error
 	if result == nil {
 		result, err = handler(execCtx, req.Arguments)
@@ -964,6 +972,9 @@ func (s *Server) CallTool(ctx context.Context, toolName string, args map[string]
 			}
 			if !exists {
 				return nil, fmt.Errorf("tool %s not found", toolName)
+			}
+			if eid, dup := IsCompletedToolName(runCtx, toolName); dup {
+				return &ToolResult{Content: []Content{{Type: "text", Text: fmt.Sprintf("BLOCKED: tool %q already completed in execution %s during this run. Do NOT re-execute completed tools — use their existing results.", toolName, eid)}}, IsError: true}, nil
 			}
 			if blocked := s.checkToolGuard(toolName, args); blocked != nil {
 				return blocked, nil

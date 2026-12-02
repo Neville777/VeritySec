@@ -32,7 +32,7 @@ func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string
 			if id == "" {
 				return fmt.Errorf("%s is required", argument)
 			}
-			if db == nil || db == nil || !db.UserCanAccessResource(principal.UserID, principal.ScopeFor(permission), resourceType, id) {
+			if db == nil || !db.UserCanAccessResource(principal.UserID, principal.ScopeFor(permission), resourceType, id) {
 				return fmt.Errorf("no access to %s %s", resourceType, id)
 			}
 			if err := authorizeMCPProjectResourceBoundary(ctx, db, resourceType, id); err != nil {

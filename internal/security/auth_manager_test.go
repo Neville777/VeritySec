@@ -21,8 +21,11 @@ func TestAuthManagerAuthenticatesCreatedRBACUser(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	manager := NewAuthManager(12)
-	if _, err := manager.AttachRBACStore(db); err != nil {
+	if err := manager.AttachRBACStore(db); err != nil {
 		t.Fatalf("AttachRBACStore: %v", err)
+	}
+	if _, _, err := manager.SetupFirstUser("admin", "admin-secret"); err != nil {
+		t.Fatalf("SetupFirstUser: %v", err)
 	}
 	hash, err := HashPassword("operator-secret")
 	if err != nil {

@@ -240,6 +240,15 @@ func (db *DB) GetEvidence(id string) (*Evidence, error) {
 	return e, err
 }
 
+// GetEvidenceByExecutionID returns the most recent evidence produced by a tool execution.
+func (db *DB) GetEvidenceByExecutionID(executionID string) (*Evidence, error) {
+	e, err := scanEvidence(db.QueryRow(`SELECT `+evidenceColumns+` FROM evidence WHERE tool_execution_id = ? ORDER BY created_at DESC LIMIT 1`, executionID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrEvidenceNotFound
+	}
+	return e, err
+}
+
 // EvidenceEngagementID returns the engagement an evidence item belongs to.
 func (db *DB) EvidenceEngagementID(id string) (string, error) {
 	var eid string
@@ -292,4 +301,19 @@ func (db *DB) ListEvidence(engagementID string) ([]*Evidence, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// HasToolEvidenceForExecution reports whether at least one evidence row with origin "tool" exists
+// for the given tool_execution_id. This confirms that actual tool output was stored as evidence,
+// not just that the execution ran.
+func (db *DB) HasToolEvidenceForExecution(toolExecutionID string) (bool, error) {
+	var count int
+	err := db.QueryRow(
+		`SELECT COUNT(*) FROM evidence WHERE tool_execution_id = ? AND origin = ?`,
+		toolExecutionID, EvidenceOriginTool,
+	).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }

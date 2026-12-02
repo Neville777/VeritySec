@@ -2,6 +2,7 @@ package multiagent
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -67,12 +68,13 @@ func newEngagementToolEvidenceRecorder(db *database.DB, appCfg *config.Config, m
 		if strings.TrimSpace(content) == "" {
 			return content
 		}
-		// read_evidence only re-reads stored evidence; recording it again would duplicate the row,
-		// and without an evidence line it is never compacted, so it cannot loop.
 		if strings.TrimSpace(toolName) == "read_evidence" {
 			return content
 		}
-		body := content
+		// If the content was spilled (replaced with a <persisted-output> pointer by the
+		// execution service), recover the original output from the spill file so evidence
+		// stores actual tool output, not a file path pointer.
+		body := recoverSpilledContent(content, logger)
 		truncated := false
 		if len(body) > maxEngagementToolEvidenceBytes {
 			body = body[:maxEngagementToolEvidenceBytes]
@@ -107,6 +109,9 @@ func newEngagementToolEvidenceRecorder(db *database.DB, appCfg *config.Config, m
 			}
 			return content
 		}
+		if execID := strings.TrimSpace(executionID); execID != "" {
+			_ = db.UpsertExecutionProgress(execID, database.EvidenceStateAvailable, "")
+		}
 		// Durable checkpoint for this tool execution: IDs only (the execution ID this evidence
 		// came from, the evidence row it produced, and the stage that was current), never the
 		// tool output itself. Best-effort: a failure here never blocks recording the evidence.
@@ -121,6 +126,11 @@ func newEngagementToolEvidenceRecorder(db *database.DB, appCfg *config.Config, m
 		db.AppendRunEventBestEffort(messageID, convID, engagementID, "evidence_created", ev.Stage, map[string]interface{}{
 			"evidence_id": ev.ID, "tool_execution_id": ev.ToolExecutionID, "source_tool": toolName, "stage": ev.Stage,
 		})
+		// Extract structured observations from the full tool output (not the spill pointer).
+		obsBlock := recordToolObservations(db, logger, toolName, ev.ToolExecutionID, ev.ID, engagementID, body)
+		if obsBlock != "" {
+			return content + "\n" + obsBlock + "\n[evidence: " + ev.ID + "]"
+		}
 		return content + "\n[evidence: " + ev.ID + "]"
 	}
 }
@@ -143,6 +153,55 @@ func newEngagementScopeGuard(db *database.DB, mw *config.MultiAgentEinoMiddlewar
 		Approvals:             einomcp.NewDBApprovalStore(db),
 		ApprovalTTL:           mw.EngagementApprovalTTLEffective(),
 	})
+}
+
+// recoverSpilledContent checks whether the tool result was replaced by the spill mechanism with a
+// <persisted-output> pointer. If so, it reads the original full output from the spill file on disk
+// so that evidence stores actual tool output instead of a file path. Falls back to the original
+// content on any error.
+func recoverSpilledContent(content string, logger *zap.Logger) string {
+	const marker = "<persisted-output>"
+	if !strings.Contains(content, marker) {
+		return content
+	}
+	path := extractSpillPath(content)
+	if path == "" {
+		return content
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if logger != nil {
+			logger.Warn("engagement evidence: could not read spill file for evidence",
+				zap.String("path", path), zap.Error(err))
+		}
+		return content
+	}
+	if len(data) == 0 {
+		return content
+	}
+	return string(data)
+}
+
+// extractSpillPath pulls the absolute file path from a <persisted-output> notice.
+// Expected formats:
+//   "Full output saved to: /abs/path"
+//   "Output too large (N). Full output saved to: /abs/path"
+func extractSpillPath(notice string) string {
+	const savedTo = "saved to: "
+	idx := strings.Index(notice, savedTo)
+	if idx < 0 {
+		return ""
+	}
+	rest := notice[idx+len(savedTo):]
+	// Path ends at newline or end of tag
+	if nl := strings.IndexAny(rest, "\n<"); nl >= 0 {
+		rest = rest[:nl]
+	}
+	path := strings.TrimSpace(rest)
+	if path == "" || !filepath.IsAbs(path) {
+		return ""
+	}
+	return path
 }
 
 // recordToolObservations extracts deterministic observations from a tool output and stores them in

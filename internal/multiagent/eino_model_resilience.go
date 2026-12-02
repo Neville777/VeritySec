@@ -147,6 +147,7 @@ func supportsEinoAgenticBackend(oa config.OpenAIConfig) bool {
 	return provider == "" ||
 		provider == "openai" ||
 		provider == "openai_compatible" ||
+		provider == "silkcompute" ||
 		isEinoAgenticClaudeProvider(provider)
 }
 
@@ -494,6 +495,8 @@ func isRetryableEmptyAgenticModelOutput(msg *schema.AgenticMessage) bool {
 			if strings.TrimSpace(block.AssistantGenText.Text) != "" {
 				return false
 			}
+		case block.FunctionToolCall != nil:
+			return false
 		default:
 			return false
 		}

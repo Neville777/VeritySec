@@ -15,13 +15,15 @@ func formatTime(t time.Time) string {
 
 // KnowledgeItem knowledge base item
 type KnowledgeItem struct {
-	ID        string    `json:"id"`
-	Category  string    `json:"category"` // risk type (folder name)
-	Title     string    `json:"title"`    // title (file name)
-	FilePath  string    `json:"filePath"` // file path
-	Content   string    `json:"content"`  // file content
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID                   string    `json:"id"`
+	Category             string    `json:"category"`                        // risk type (folder name)
+	Title                string    `json:"title"`                           // title (file name)
+	FilePath             string    `json:"filePath"`                        // file path
+	Content              string    `json:"content"`                         // file content
+	SourceEngagementID   string    `json:"sourceEngagementId,omitempty"`    // engagement that produced this methodology
+	SourceConversationID string    `json:"sourceConversationId,omitempty"`  // conversation that produced this methodology
+	CreatedAt            time.Time `json:"createdAt"`
+	UpdatedAt            time.Time `json:"updatedAt"`
 }
 
 // KnowledgeItemSummary knowledge base item summary (for lists; does not include full content)

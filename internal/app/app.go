@@ -20,6 +20,7 @@ import (
 	"veritysec/internal/agent"
 	"veritysec/internal/audit"
 	"veritysec/internal/authctx"
+	"veritysec/internal/breachintel"
 	"veritysec/internal/c2"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
@@ -79,6 +80,7 @@ type App struct {
 	c2Handler          *handler.C2Handler        // C2 REST (synchronized with the Manager lifecycle)
 	storageHandler     *handler.StorageHandler   // runtime space usage stats and garbage cleanup
 	auditSvc           *audit.Service
+	securityComponents *securityComponents
 }
 
 // New creates a new application
@@ -215,9 +217,12 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 
 	// register vulnerability recording tools
 	registerVulnerabilityTools(mcpServer, db, log.Logger)
+	registerHypothesisTools(mcpServer, db, log.Logger)
 	registerAssetTools(mcpServer, db, log.Logger)
 	registerProjectFactTools(mcpServer, db, cfg, log.Logger)
 	registerVisionTools(mcpServer, cfg, log.Logger)
+	registerKnowledgeGraphTools(mcpServer, db, log.Logger)
+	registerMethodologyTools(mcpServer, db, log.Logger)
 
 	// create external MCP manager (uses the same storage as the internal MCP server)
 	externalMCPMgr := mcp.NewExternalMCPManagerWithStorage(log.Logger, db)
@@ -242,6 +247,8 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	execReconciler := monitor.NewExecutionReconciler(db, mcpServer, externalMCPMgr, log.Logger)
 	execReconciler.ReconcileOnStartup()
 	monitor.StartStaleRunningReconcileLoop(execReconciler, log.Logger)
+
+	secComps := initSecurityComponents(db, log.Logger)
 
 	// create Agent
 	maxIterations := cfg.Agent.MaxIterations
@@ -500,6 +507,8 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	engagementHandler.SetLiveUsageAIConfig(func() config.AIConfig { return cfg.AI })
 	engagementHandler.SetApprovalTTL(cfg.MultiAgent.EinoMiddleware.EngagementApprovalTTLEffective())
 	engagementHandler.SetNarrativeModel(cfg)
+	academyHandler := handler.NewAcademyHandler(db, log.Logger)
+	academyHandler.SetAudit(auditSvc)
 	runHandler := handler.NewRunHandler(db, log.Logger)
 	rbacHandler := handler.NewRBACHandler(db, log.Logger)
 	rbacHandler.SetAudit(auditSvc)
@@ -520,6 +529,12 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	scopeGateHandler := handler.NewScopeGateHandler(db, log.Logger)
 	cveFeedHandler := handler.NewCVEFeedHandler(db, log.Logger)
 	cveFeedHandler.StartBackgroundRefresh(4 * time.Hour)
+
+	breachIntelStore := breachintel.NewStore(db)
+	breachintel.RegisterTools(mcpServer, breachIntelStore, log.Logger)
+	breachIntelFeedHandler := breachintel.NewFeedHandler(breachIntelStore, log.Logger)
+	breachIntelFeedHandler.StartBackgroundRefresh(6 * time.Hour)
+
 	pocHandler := handler.NewPoCValidationHandler(db, log.Logger)
 	knowledgeGraphHandler := handler.NewKnowledgeGraphHandler(db, log.Logger)
 	cicdHandler := handler.NewCICDHandler(db, log.Logger)
@@ -538,7 +553,9 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	registerWebshellManagementTools(mcpServer, db, webshellHandler, log.Logger)
 	registerToolInstallTools(mcpServer)
 	registerEngagementStageTools(mcpServer, db, auditSvc)
-	registerReadEvidenceTool(mcpServer, db, filepath.Join(filepath.Dir(dbPath), "evidence"))
+	evidenceRoot := filepath.Join(filepath.Dir(dbPath), "evidence")
+	registerReadEvidenceTool(mcpServer, db, evidenceRoot)
+	registerQueryExecutionResultTool(mcpServer, db, evidenceRoot)
 	registerWebTools(mcpServer, getWebSearchStore())
 	configHandler := handler.NewConfigHandler(configPath, cfg, mcpServer, executor, agent, attackChainHandler, externalMCPMgr, log.Logger)
 	configHandler.SetDB(db)
@@ -605,6 +622,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		c2Handler:          c2Handler,
 		storageHandler:     storageHandler,
 		auditSvc:           auditSvc,
+		securityComponents: secComps,
 	}
 	// Lark/DingTalk long-lived connections (no public network needed); started in the background when enabled; later restarted via RestartRobotConnections when the frontend applies config changes
 	app.startRobotConnections()
@@ -615,9 +633,12 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	// set the vulnerability tool registrar (built-in tool, must be set)
 	vulnerabilityRegistrar := func() error {
 		registerVulnerabilityTools(mcpServer, db, log.Logger)
+		registerHypothesisTools(mcpServer, db, log.Logger)
 		registerAssetTools(mcpServer, db, log.Logger)
 		registerProjectFactTools(mcpServer, db, cfg, log.Logger)
 		registerVisionTools(mcpServer, cfg, log.Logger)
+		registerKnowledgeGraphTools(mcpServer, db, log.Logger)
+		registerMethodologyTools(mcpServer, db, log.Logger)
 		return nil
 	}
 	configHandler.SetVulnerabilityToolRegistrar(vulnerabilityRegistrar)
@@ -629,6 +650,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		registerToolInstallTools(mcpServer)
 		registerEngagementStageTools(mcpServer, db, auditSvc)
 		registerReadEvidenceTool(mcpServer, db, filepath.Join(filepath.Dir(dbPath), "evidence"))
+		registerQueryExecutionResultTool(mcpServer, db, filepath.Join(filepath.Dir(dbPath), "evidence"))
 		registerWebTools(mcpServer, getWebSearchStore())
 		return nil
 	}
@@ -748,6 +770,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		cicdHandler,
 		autofixHandler,
 		goalHandler,
+		academyHandler,
 	)
 
 	return app, nil
@@ -1067,6 +1090,7 @@ func setupRoutes(
 	cicdHandler *handler.CICDHandler,
 	autofixHandler *handler.AutofixHandler,
 	goalHandler *handler.AutonomousGoalHandler,
+	academyHandler *handler.AcademyHandler,
 ) {
 	// API routes
 	api := router.Group("/api")
@@ -1133,6 +1157,10 @@ func setupRoutes(
 		protected.GET("/user/api-keys", byokHandler.ListKeys)
 		protected.POST("/user/api-keys", byokHandler.UpsertKey)
 		protected.DELETE("/user/api-keys/:provider", byokHandler.DeleteKey)
+
+		// Admin BYOK management - view and revoke any user's keys
+		protected.GET("/admin/api-keys", security.RequirePermission("config:write"), byokHandler.AdminListAllKeys)
+		protected.DELETE("/admin/api-keys/:id", security.RequirePermission("config:write"), byokHandler.AdminDeleteKey)
 
 		// Access request management (admin only)
 		protected.GET("/access-requests", accessReqHandler.List)
@@ -1778,6 +1806,66 @@ func setupRoutes(
 	}
 	router.GET("/app", appHandler)
 	router.GET("/app/*path", appHandler)
+
+	// Academy routes
+	academy := protected.Group("/academy")
+	{
+		academy.GET("/dashboard", academyHandler.GetDashboard)
+
+		academy.GET("/paths", academyHandler.ListLearningPaths)
+		academy.POST("/paths", academyHandler.CreateLearningPath)
+		academy.GET("/paths/:id", academyHandler.GetLearningPath)
+		academy.PUT("/paths/:id", academyHandler.UpdateLearningPath)
+		academy.DELETE("/paths/:id", academyHandler.DeleteLearningPath)
+		academy.POST("/paths/:id/enroll", academyHandler.Enroll)
+		academy.GET("/paths/:id/courses", academyHandler.ListCourses)
+		academy.POST("/paths/:id/courses", academyHandler.CreateCourse)
+
+		academy.GET("/courses/:id", academyHandler.GetCourse)
+		academy.PUT("/courses/:id", academyHandler.UpdateCourse)
+		academy.DELETE("/courses/:id", academyHandler.DeleteCourse)
+		academy.GET("/courses/:id/lessons", academyHandler.ListLessons)
+		academy.POST("/courses/:id/lessons", academyHandler.CreateLesson)
+
+		academy.GET("/lessons/:id", academyHandler.GetLesson)
+		academy.PUT("/lessons/:id", academyHandler.UpdateLesson)
+		academy.DELETE("/lessons/:id", academyHandler.DeleteLesson)
+		academy.GET("/lessons/:id/exercises", academyHandler.ListExercises)
+		academy.POST("/lessons/:id/exercises", academyHandler.CreateExercise)
+
+		academy.GET("/exercises/:id", academyHandler.GetExercise)
+		academy.PUT("/exercises/:id", academyHandler.UpdateExercise)
+		academy.DELETE("/exercises/:id", academyHandler.DeleteExercise)
+		academy.POST("/exercises/:id/labs", academyHandler.LinkExerciseLab)
+		academy.DELETE("/exercises/:id/labs/:labId", academyHandler.UnlinkExerciseLab)
+		academy.GET("/exercises/:id/progress", academyHandler.GetExerciseProgress)
+		academy.POST("/exercises/:id/start", academyHandler.StartExercise)
+		academy.POST("/exercises/:id/submit", academyHandler.SubmitExercise)
+		academy.POST("/exercises/:id/executions", academyHandler.RecordExecution)
+
+		academy.GET("/labs", academyHandler.ListLabs)
+		academy.POST("/labs", academyHandler.CreateLab)
+		academy.GET("/labs/:id", academyHandler.GetLab)
+		academy.PUT("/labs/:id", academyHandler.UpdateLab)
+		academy.DELETE("/labs/:id", academyHandler.DeleteLab)
+
+		academy.POST("/lab-instances", academyHandler.LaunchLabInstance)
+		academy.GET("/lab-instances", academyHandler.ListLabInstances)
+		academy.POST("/lab-instances/:id/stop", academyHandler.StopLabInstance)
+
+		academy.GET("/enrollments", academyHandler.ListEnrollments)
+		academy.PUT("/enrollments/:id", academyHandler.UpdateEnrollment)
+
+		academy.GET("/progress", academyHandler.ListUserProgress)
+
+		academy.GET("/competencies", academyHandler.ListCompetencies)
+		academy.POST("/competencies", academyHandler.UpsertCompetency)
+
+		academy.GET("/assessments", academyHandler.ListAssessments)
+		academy.POST("/assessments", academyHandler.CreateAssessment)
+		academy.GET("/assessments/:id", academyHandler.GetAssessment)
+		academy.PUT("/assessments/:id", academyHandler.UpdateAssessment)
+	}
 }
 
 // registerWebshellTools registers WebShell-related MCP tools, for the AI assistant to execute commands and file operations on a specified connection

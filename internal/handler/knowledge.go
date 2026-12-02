@@ -240,9 +240,11 @@ func (h *KnowledgeHandler) GetItem(c *gin.Context) {
 // CreateItem creates a knowledge item
 func (h *KnowledgeHandler) CreateItem(c *gin.Context) {
 	var req struct {
-		Category string `json:"category" binding:"required"`
-		Title    string `json:"title" binding:"required"`
-		Content  string `json:"content" binding:"required"`
+		Category             string `json:"category" binding:"required"`
+		Title                string `json:"title" binding:"required"`
+		Content              string `json:"content" binding:"required"`
+		SourceEngagementID   string `json:"source_engagement_id"`
+		SourceConversationID string `json:"source_conversation_id"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -250,7 +252,20 @@ func (h *KnowledgeHandler) CreateItem(c *gin.Context) {
 		return
 	}
 
-	item, err := h.manager.CreateItem(req.Category, req.Title, req.Content)
+	if req.SourceEngagementID != "" {
+		if _, err := h.db.GetEngagement(req.SourceEngagementID); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "source_engagement_id references a non-existent engagement"})
+			return
+		}
+	}
+	if req.SourceConversationID != "" {
+		if _, err := h.db.GetConversation(req.SourceConversationID); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "source_conversation_id references a non-existent conversation"})
+			return
+		}
+	}
+
+	item, err := h.manager.CreateItemWithProvenance(req.Category, req.Title, req.Content, req.SourceEngagementID, req.SourceConversationID)
 	if err != nil {
 		h.logger.Error("failed to create knowledge item", zap.Error(err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

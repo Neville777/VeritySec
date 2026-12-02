@@ -1033,8 +1033,18 @@ type AIConfig struct {
 
 // ModelPricing is a model's price in USD per million tokens.
 type ModelPricing struct {
-	InputUSDPerMillion  float64 `yaml:"input_usd_per_million" json:"input_usd_per_million"`
-	OutputUSDPerMillion float64 `yaml:"output_usd_per_million" json:"output_usd_per_million"`
+	InputUSDPerMillion       float64 `yaml:"input_usd_per_million" json:"input_usd_per_million"`
+	OutputUSDPerMillion      float64 `yaml:"output_usd_per_million" json:"output_usd_per_million"`
+	CachedInputUSDPerMillion float64 `yaml:"cached_input_usd_per_million,omitempty" json:"cached_input_usd_per_million,omitempty"`
+}
+
+// EffectiveCachedInputPrice returns the cached input price, defaulting to 10% of InputUSDPerMillion
+// (the standard Anthropic cache discount) when not explicitly set.
+func (p ModelPricing) EffectiveCachedInputPrice() float64 {
+	if p.CachedInputUSDPerMillion > 0 {
+		return p.CachedInputUSDPerMillion
+	}
+	return p.InputUSDPerMillion * 0.1
 }
 
 // ModelRouteKeys is the fixed list of valid ai.model_routes keys.
@@ -1094,9 +1104,9 @@ func (c AIChannelConfig) ToOpenAIConfig() OpenAIConfig {
 	}
 	return OpenAIConfig{
 		Provider:            provider,
-		APIKey:              c.APIKey,
-		BaseURL:             c.BaseURL,
-		Model:               c.Model,
+		APIKey:              ExpandEnv(c.APIKey),
+		BaseURL:             ExpandEnv(c.BaseURL),
+		Model:               ExpandEnv(c.Model),
 		MaxTotalTokens:      c.MaxTotalTokens,
 		MaxCompletionTokens: c.MaxCompletionTokens,
 		Headers:             ExpandHeaderMap(c.Headers),
@@ -1346,6 +1356,10 @@ type AgentConfig struct {
 	ExternalMCPMaxConcurrentTotal      int `yaml:"external_mcp_max_concurrent_total" json:"external_mcp_max_concurrent_total"`           // global concurrency limit for all external MCP tools; 0 = default 16
 	ExternalMCPCircuitFailureThreshold int `yaml:"external_mcp_circuit_failure_threshold" json:"external_mcp_circuit_failure_threshold"` // consecutive failures for a single MCP server before the circuit opens; 0 = default 3; negative disables
 	ExternalMCPCircuitCooldownSeconds  int `yaml:"external_mcp_circuit_cooldown_seconds" json:"external_mcp_circuit_cooldown_seconds"`   // cooldown seconds after the circuit breaks; 0 = default 60
+	// ModelMaxConcurrent limits simultaneous LLM API calls across all agents; 0 = unlimited.
+	ModelMaxConcurrent int `yaml:"model_max_concurrent" json:"model_max_concurrent"`
+	// ModelRateLimitRPM limits LLM API calls per minute (token bucket); 0 = unlimited.
+	ModelRateLimitRPM int `yaml:"model_rate_limit_rpm" json:"model_rate_limit_rpm"`
 	// ShellNoOutputTimeoutSeconds: idle termination seconds for execute/exec when there is no stdout/stderr at all (generic anti-hang protection, no command blocklist); 0 = default 300 (5 minutes); -1 = disabled.
 	ShellNoOutputTimeoutSeconds int `yaml:"shell_no_output_timeout_seconds" json:"shell_no_output_timeout_seconds"`
 	// WorkspaceRootDir: root path of the session working directory (curl/wget downloads, read_file/glob/grep local analysis); empty = tmp/workspace, isolated beneath it by projects/{id} or conversations/{id}.
@@ -1468,13 +1482,13 @@ func (h HitlConfig) AuditModelEffective(main OpenAIConfig) OpenAIConfig {
 		out.Provider = strings.TrimSpace(am.Provider)
 	}
 	if strings.TrimSpace(am.BaseURL) != "" {
-		out.BaseURL = strings.TrimSpace(am.BaseURL)
+		out.BaseURL = ExpandEnv(strings.TrimSpace(am.BaseURL))
 	}
 	if strings.TrimSpace(am.APIKey) != "" {
-		out.APIKey = strings.TrimSpace(am.APIKey)
+		out.APIKey = ExpandEnv(strings.TrimSpace(am.APIKey))
 	}
 	if strings.TrimSpace(am.Model) != "" {
-		out.Model = strings.TrimSpace(am.Model)
+		out.Model = ExpandEnv(strings.TrimSpace(am.Model))
 	}
 	if am.MaxTotalTokens > 0 {
 		out.MaxTotalTokens = am.MaxTotalTokens
@@ -1923,7 +1937,10 @@ func Load(path string) (*Config, error) {
 	if cfg.Security.ToolsDir != "" {
 		inlineTools := append([]ToolConfig(nil), cfg.Security.Tools...)
 		toolsDir := ResolveToolsDir(cfg.Security.ToolsDir, path)
-		merged, err := MergeToolsFromDir(toolsDir, inlineTools)
+		merged, err := MergeToolsFromDirWithRuntime(toolsDir, inlineTools, ToolRuntimeInfo{
+			Containerized: cfg.ToolExecution.ContainerRuntimeEffective() == "docker",
+			Image:         cfg.ToolExecution.DockerImage,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to load tool config from tools directory: %w", err)
 		}
@@ -2395,9 +2412,32 @@ func ResolveToolsDir(toolsDir, configPath string) string {
 }
 
 // MergeToolsFromDir loads tools from a directory and merges them with the inline list: tools in the directory take precedence; tools in the main config supplement them.
-// warnUninstalledTools logs enabled tool recipes whose command is not installed.
+// ToolRuntimeInfo describes where tool recipes execute, so startup diagnostics can
+// check the right PATH (host) or image (docker) instead of warning about every tool.
+type ToolRuntimeInfo struct {
+	Containerized bool
+	Image         string
+}
+
+// warnUninstalledTools logs enabled tool recipes whose command is not available.
 // It does not hide them, so they stay visible in the tool list. Internal commands (internal:...) are skipped.
-func warnUninstalledTools(tools []ToolConfig) []ToolConfig {
+func warnUninstalledTools(tools []ToolConfig, rt ToolRuntimeInfo) []ToolConfig {
+	if rt.Containerized {
+		image := strings.TrimSpace(rt.Image)
+		if image == "" {
+			image = "veritysec-tools:latest"
+		}
+		if _, err := exec.LookPath("docker"); err != nil {
+			log.Printf("[tools] tool recipes run in container image %q, but the docker CLI is not on PATH", image)
+			return tools
+		}
+		if err := exec.Command("docker", "image", "inspect", "--format", "{{.Id}}", image).Run(); err != nil {
+			log.Printf("[tools] container image %q is missing; build it with: docker build -t %s docker/tools", image, image)
+			return tools
+		}
+		log.Printf("[tools] %d tool recipes run inside container image %q (host PATH checks skipped)", len(tools), image)
+		return tools
+	}
 	for i := range tools {
 		if !tools[i].Enabled || tools[i].Command == "" || strings.HasPrefix(tools[i].Command, "internal:") {
 			continue
@@ -2410,6 +2450,12 @@ func warnUninstalledTools(tools []ToolConfig) []ToolConfig {
 }
 
 func MergeToolsFromDir(toolsDir string, inlineTools []ToolConfig) ([]ToolConfig, error) {
+	return MergeToolsFromDirWithRuntime(toolsDir, inlineTools, ToolRuntimeInfo{})
+}
+
+// MergeToolsFromDirWithRuntime is MergeToolsFromDir with explicit awareness of the
+// execution runtime, used by config loading to report missing tools accurately.
+func MergeToolsFromDirWithRuntime(toolsDir string, inlineTools []ToolConfig, rt ToolRuntimeInfo) ([]ToolConfig, error) {
 	dirTools, err := LoadToolsFromDir(toolsDir)
 	if err != nil {
 		return nil, err
@@ -2418,7 +2464,7 @@ func MergeToolsFromDir(toolsDir string, inlineTools []ToolConfig) ([]ToolConfig,
 	for _, tool := range dirTools {
 		existing[tool.Name] = true
 	}
-	dirTools = warnUninstalledTools(dirTools)
+	dirTools = warnUninstalledTools(dirTools, rt)
 	merged := append([]ToolConfig(nil), dirTools...)
 	for _, tool := range inlineTools {
 		if !existing[tool.Name] {
@@ -2458,7 +2504,10 @@ func ReloadSecurityToolsFromDir(cfg *Config, configPath string) error {
 		return err
 	}
 	toolsDir := ResolveToolsDir(cfg.Security.ToolsDir, configPath)
-	merged, err := MergeToolsFromDir(toolsDir, inlineTools)
+	merged, err := MergeToolsFromDirWithRuntime(toolsDir, inlineTools, ToolRuntimeInfo{
+		Containerized: cfg.ToolExecution.ContainerRuntimeEffective() == "docker",
+		Image:         cfg.ToolExecution.DockerImage,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to load tool config from tools directory: %w", err)
 	}
@@ -2783,6 +2832,8 @@ type IndexingConfig struct {
 	MaxRetries   int `yaml:"max_retries,omitempty" json:"max_retries,omitempty"`       // maximum retry attempts, default 3
 	RetryDelayMs int `yaml:"retry_delay_ms,omitempty" json:"retry_delay_ms,omitempty"` // retry interval (milliseconds), default 1000
 
+	// ConcurrentWorkers: number of items to index concurrently (DB reads, chunking, DB writes overlap while embedding calls are serialized by the rate limiter); 0 or 1 = sequential.
+	ConcurrentWorkers int `yaml:"concurrent_workers,omitempty" json:"concurrent_workers,omitempty"`
 	// BatchSize embedding batch size (SQLite index writes); 0 = default 64
 	BatchSize int `yaml:"batch_size,omitempty" json:"batch_size,omitempty"`
 	// SubIndexes passed to Eino indexer.WithSubIndexes (logical partition tags, carried with Document metadata)

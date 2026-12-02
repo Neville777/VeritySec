@@ -185,6 +185,16 @@ async function refreshDashboard() {
         if (runningEl) {
             runningEl.textContent = agentRunningCount !== null ? String(agentRunningCount) : '-';
         }
+        var kpiTaskCard = runningEl ? runningEl.closest('.dashboard-kpi-card') : null;
+        if (kpiTaskCard) {
+            var runCid = (tasksRes && tasksRes.tasks && tasksRes.tasks.length === 1) ? (tasksRes.tasks[0].conversation_id || '') : '';
+            kpiTaskCard.onclick = function () {
+                switchPage('chat');
+                if (runCid && typeof loadConversation === 'function') {
+                    setTimeout(function () { loadConversation(runCid); }, 100);
+                }
+            };
+        }
         // KPI subtitle: all idle / executing
         if (runningConversations === 0) {
             setKpiSubBadge('dashboard-kpi-tasks-sub-text', dt('dashboard.allIdle', null, 'System idle'), 'idle');
@@ -2587,37 +2597,69 @@ function openDashboardEngagement(id) {
 function renderDashboardEngagements(list) {
     var box = document.getElementById('dashboard-engagements-body');
     if (!box) return;
-    if (!Array.isArray(list) || list.length === 0) {
-        box.textContent = dt('dashboard.noActiveEngagements', null, 'No active engagements');
+    if (Array.isArray(list) && list.length > 0) {
+        box.innerHTML = list.map(function (e) {
+            var st = String(e.status || '');
+            var pillCls = 'projects-status-pill ' + (st === 'active' || st === 'running' ? 'projects-status-pill--active' : 'projects-status-pill--archived');
+            var meta = 'Progress ' + dashEsc(e.progress_percent || 0) + '%';
+            if ((e.checklist_total || 0) > 0) {
+                meta += ' \u00b7 checklist ' + dashEsc(e.checklist_done || 0) + '/' + dashEsc(e.checklist_total);
+            }
+            return '<div class="dashboard-engagement-row" role="button" tabindex="0" data-id="' + dashEsc(e.id) + '">' +
+                '<div class="dashboard-overview-line">' +
+                '<span class="dashboard-engagement-name" title="' + dashEsc(e.name) + '">' + dashEsc(e.name) + '</span>' +
+                '<span class="dashboard-engagement-status ' + pillCls + '">' + dashEsc(st) + '</span></div>' +
+                '<div class="dashboard-overview-meta" title="' + meta + '">' + meta + '</div>' +
+                '</div>';
+        }).join('') +
+            '<div class="dashboard-overview-meta"><a href="#" class="dashboard-engagements-view-all">' +
+            dashEsc(dt('dashboard.viewAll', null, 'View all')) + '</a></div>';
+        Array.prototype.forEach.call(box.querySelectorAll('.dashboard-engagement-row'), function (row) {
+            row.style.cursor = 'pointer';
+            row.addEventListener('click', function () { openDashboardEngagement(row.dataset.id); });
+            row.addEventListener('keydown', function (ev) {
+                if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openDashboardEngagement(row.dataset.id); }
+            });
+        });
+        var all = box.querySelector('.dashboard-engagements-view-all');
+        if (all) all.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            if (typeof switchPage === 'function') switchPage('engagements');
+        });
         return;
     }
-    box.innerHTML = list.map(function (e) {
-        var st = String(e.status || '');
-        var pillCls = 'projects-status-pill ' + (st === 'active' || st === 'running' ? 'projects-status-pill--active' : 'projects-status-pill--archived');
-        var meta = 'Progress ' + dashEsc(e.progress_percent || 0) + '%';
-        if ((e.checklist_total || 0) > 0) {
-            meta += ' \u00b7 checklist ' + dashEsc(e.checklist_done || 0) + '/' + dashEsc(e.checklist_total);
+    // Fall back to recent conversations
+    if (typeof apiFetch === 'undefined') { box.textContent = dt('dashboard.noActiveEngagements', null, 'No active engagements'); return; }
+    apiFetch('/api/conversations?limit=5').then(function (r) { return r && r.ok ? r.json() : null; }).then(function (data) {
+        var convs = data && (data.conversations || data);
+        if (!Array.isArray(convs) || convs.length === 0) {
+            box.textContent = dt('dashboard.noActiveEngagements', null, 'No active engagements');
+            return;
         }
-        return '<div class="dashboard-engagement-row" role="button" tabindex="0" data-id="' + dashEsc(e.id) + '">' +
-            '<div class="dashboard-overview-line">' +
-            '<span class="dashboard-engagement-name" title="' + dashEsc(e.name) + '">' + dashEsc(e.name) + '</span>' +
-            '<span class="dashboard-engagement-status ' + pillCls + '">' + dashEsc(st) + '</span></div>' +
-            '<div class="dashboard-overview-meta" title="' + meta + '">' + meta + '</div>' +
-            '</div>';
-    }).join('') +
-        '<div class="dashboard-overview-meta"><a href="#" class="dashboard-engagements-view-all">' +
-        dashEsc(dt('dashboard.viewAll', null, 'View all')) + '</a></div>';
-    Array.prototype.forEach.call(box.querySelectorAll('.dashboard-engagement-row'), function (row) {
-        row.style.cursor = 'pointer';
-        row.addEventListener('click', function () { openDashboardEngagement(row.dataset.id); });
-        row.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openDashboardEngagement(row.dataset.id); }
+        box.innerHTML = convs.map(function (c) {
+            var title = dashEsc(c.title || c.id || 'Chat');
+            var rel = dashboardRelativeTime(c.updatedAt || c.createdAt);
+            var cid = dashEsc(c.id);
+            return '<div class="dashboard-engagement-row" role="button" tabindex="0" style="cursor:pointer" data-cid="' + cid + '">' +
+                '<div class="dashboard-overview-line">' +
+                '<span class="dashboard-engagement-name" title="' + title + '">' + title + '</span>' +
+                '</div>' +
+                '<div class="dashboard-overview-meta">' + rel + '</div>' +
+                '</div>';
+        }).join('') +
+            '<div class="dashboard-overview-meta"><a href="#" onclick="event.preventDefault();if(typeof switchPage===\'function\')switchPage(\'chat\')">' +
+            dashEsc(dt('dashboard.viewAll', null, 'View all')) + '</a></div>';
+        Array.prototype.forEach.call(box.querySelectorAll('.dashboard-engagement-row[data-cid]'), function (row) {
+            row.addEventListener('click', function () {
+                var cid = row.dataset.cid;
+                if (typeof switchPage === 'function') switchPage('chat');
+                if (cid && typeof loadConversation === 'function') {
+                    setTimeout(function () { loadConversation(cid); }, 100);
+                }
+            });
         });
-    });
-    var all = box.querySelector('.dashboard-engagements-view-all');
-    if (all) all.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        if (typeof switchPage === 'function') switchPage('engagements');
+    }).catch(function () {
+        box.textContent = dt('dashboard.noActiveEngagements', null, 'No active engagements');
     });
 }
 
@@ -2637,21 +2679,41 @@ function dashboardRelativeTime(iso) {
 function renderDashboardRecentActivity(list) {
     var box = document.getElementById('dashboard-activity-body');
     if (!box) return;
-    if (!Array.isArray(list) || list.length === 0) {
-        box.textContent = dt('dashboard.noRecentActivity', null, 'No recent activity');
+    if (Array.isArray(list) && list.length > 0) {
+        box.innerHTML = list.map(function (ev) {
+            var when = ev.created_at ? new Date(ev.created_at).toLocaleString() : '';
+            var rel = dashboardRelativeTime(ev.created_at);
+            var label = ev.label || ev.event_type;
+            var parts = [rel, ev.engagement_name, ev.summary].filter(function (x) { return x; });
+            var text = parts.join(' \u00b7 ');
+            return '<div class="dashboard-activity-row">' +
+                '<div class="dashboard-overview-line"><strong class="dashboard-overview-name" title="' + dashEsc(label) + '">' + dashEsc(label) + '</strong></div>' +
+                '<div class="dashboard-overview-meta" title="' + dashEsc(when + (text ? ' - ' + text : '')) + '">' + dashEsc(text) + '</div>' +
+                '</div>';
+        }).join('');
         return;
     }
-    box.innerHTML = list.map(function (ev) {
-        var when = ev.created_at ? new Date(ev.created_at).toLocaleString() : '';
-        var rel = dashboardRelativeTime(ev.created_at);
-        var label = ev.label || ev.event_type;
-        var parts = [rel, ev.engagement_name, ev.summary].filter(function (x) { return x; });
-        var text = parts.join(' \u00b7 ');
-        return '<div class="dashboard-activity-row">' +
-            '<div class="dashboard-overview-line"><strong class="dashboard-overview-name" title="' + dashEsc(label) + '">' + dashEsc(label) + '</strong></div>' +
-            '<div class="dashboard-overview-meta" title="' + dashEsc(when + (text ? ' - ' + text : '')) + '">' + dashEsc(text) + '</div>' +
-            '</div>';
-    }).join('');
+    // Fall back to top tools from monitor/stats as activity signal
+    if (typeof apiFetch === 'undefined') { box.textContent = dt('dashboard.noRecentActivity', null, 'No recent activity'); return; }
+    apiFetch('/api/monitor/stats?top=10').then(function (r) { return r && r.ok ? r.json() : null; }).then(function (data) {
+        if (!data || !data.topTools || data.topTools.length === 0) {
+            box.textContent = dt('dashboard.noRecentActivity', null, 'No recent activity');
+            return;
+        }
+        var items = data.topTools.slice(0, 5);
+        var lastCall = data.summary && data.summary.lastCallTime ? dashboardRelativeTime(data.summary.lastCallTime) : '';
+        box.innerHTML = items.map(function (t) {
+            var rel = t.lastCallTime ? dashboardRelativeTime(t.lastCallTime) : '';
+            return '<div class="dashboard-activity-row">' +
+                '<div class="dashboard-overview-line"><strong class="dashboard-overview-name">' + dashEsc(t.toolName) + '</strong>' +
+                '<span style="color:var(--text-muted);font-size:12px;margin-left:auto;">' + dashEsc(t.totalCalls) + ' calls</span></div>' +
+                '<div class="dashboard-overview-meta">' + (t.successCalls || 0) + ' ok \u00b7 ' + (t.failedCalls || 0) + ' failed' +
+                (rel ? ' \u00b7 ' + rel : '') + '</div>' +
+                '</div>';
+        }).join('');
+    }).catch(function () {
+        box.textContent = dt('dashboard.noRecentActivity', null, 'No recent activity');
+    });
 }
 
 function renderDashboardOverviewBlocks(res) {
@@ -2683,7 +2745,14 @@ function renderLiveUsage(d) {
     var hdrCount = document.getElementById('header-token-count');
     var hdrCost = document.getElementById('header-token-cost');
     if (hdrCount) hdrCount.textContent = liveFmtInt(since.total_tokens || today.total_tokens || 0);
-    if (hdrCost) hdrCost.textContent = '$' + Number(d.total_usdt || 0).toFixed(4);
+    if (hdrCost) {
+        var usd = Number(d.total_usd || d.total_usdt || 0);
+        if (d.rate_set && d.total_ksh != null) {
+            hdrCost.textContent = 'KSh ' + Number(d.total_ksh).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        } else {
+            hdrCost.textContent = '$' + usd.toFixed(4);
+        }
+    }
     var el = document.getElementById('dashboard-live-models');
     if (el) {
         var models = d.models || [];

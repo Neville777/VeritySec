@@ -3,6 +3,7 @@ package handler
 import (
 	"strings"
 
+	"veritysec/internal/multiagent"
 	"veritysec/internal/project"
 	"go.uber.org/zap"
 )
@@ -17,10 +18,42 @@ func (h *AgentHandler) agentSessionContextBlock(conversationID string) string {
 	if bb := h.projectBlackboardBlock(conversationID); bb != "" {
 		parts = append(parts, bb)
 	}
+	if eb := h.engagementContextBlock(conversationID); eb != "" {
+		parts = append(parts, eb)
+	}
 	if rb := resumeSystemBlock(conversationID); rb != "" {
 		parts = append(parts, rb)
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// engagementContextBlock builds a compact engagement state brief from durable storage.
+// This gives the model a complete picture of the engagement without resending conversation history.
+func (h *AgentHandler) engagementContextBlock(conversationID string) string {
+	if h == nil || h.db == nil {
+		return ""
+	}
+	conversationID = strings.TrimSpace(conversationID)
+	if conversationID == "" {
+		return ""
+	}
+	engagementID, err := h.db.ConversationEngagementID(conversationID)
+	if err != nil || strings.TrimSpace(engagementID) == "" {
+		return ""
+	}
+	brief, err := multiagent.AssembleEngagementContext(h.db, engagementID, h.logger)
+	if err != nil {
+		if h.logger != nil {
+			h.logger.Warn("failed to assemble engagement context brief",
+				zap.String("engagementId", engagementID),
+				zap.Error(err))
+		}
+		return ""
+	}
+	if brief == nil {
+		return ""
+	}
+	return brief.FormatAsSystemBlock()
 }
 
 func (h *AgentHandler) buildWorkspaceBlock(conversationID string) string {

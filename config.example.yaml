@@ -96,10 +96,22 @@ storage:
 #   - DeepSeek: https://api.deepseek.com/v1
 #   - Other OpenAI-protocol-compatible APIs
 # Common models: gpt-4, gpt-3.5-turbo, deepseek-chat, claude-3-opus, etc.
-# provider: allowed values openai_compatible (default) | claude (Eino native Anthropic Messages API)
+# provider: openai_compatible (default) | claude (Eino native Anthropic Messages API) | a fixed provider key (e.g. silkcompute)
+# api_key, base_url, model support ${ENV_VAR} and ${ENV_VAR:-default}. Keeping the placeholder in this file
+# means the secret stays out of config.yaml, and saving settings from the Web UI writes the placeholder back.
 ai:
   default_channel: qwen-max
   channels:
+    # silkcompute:
+    #   name: Silk Compute
+    #   provider: silkcompute
+    #   base_url: https://api.silkcompute.com/v1
+    #   api_key: ${SILK_API_KEY}
+    #   model: deepseek-v4.1-flash-1017-uncensored
+    #   max_total_tokens: 1048576
+    #   max_completion_tokens: 65536
+    #   reasoning:
+    #     profile: openai_compat # passes reasoning_effort through unchanged
     qwen-max:
       name: Qwen Max
       provider: openai_compatible
@@ -357,7 +369,61 @@ multi_agent:
     tool_search_enable: true # true: when the number of tools >= min, enable tool_search; only the first N tools stay resident and the rest are unlocked on demand by regex, saving tokens and reducing mis-selection; false: all tools go into the context
     tool_search_min_tools: 20 # tool_search is enabled only once this number is reached (avoids needless work when there are few tools); used together with always_visible
     tool_search_always_visible: 12 # Number of tools always exposed directly to the model (order follows the role tool list); the remaining tools go into a dynamic pool and require tool_search to unlock
-    tool_search_always_visible_tools: [read_file, glob, grep, analyze_image, write_file, edit_file, execute, task, transfer_to_agent, exit, write_todos, skill, tool_search, TaskCreate, TaskGet, TaskUpdate, TaskList, record_vulnerability, list_vulnerabilities, get_vulnerability, get_tool_execution, wait_tool_execution, cancel_tool_execution, list_knowledge_risk_types, search_knowledge_base, webshell_exec, webshell_file_list, webshell_file_read, webshell_file_write, manage_webshell_list, manage_webshell_add, manage_webshell_update, manage_webshell_delete, manage_webshell_test, batch_task_list, batch_task_get, batch_task_start, batch_task_rerun, batch_task_pause, batch_task_update_metadata, batch_task_update_schedule, batch_task_schedule_enabled, batch_task_update_task, batch_task_remove_task, batch_task_delete, batch_task_create, batch_task_add_task, http-framework-test, exec] # Backend built-in always-resident tool whitelist (takes precedence over the always_visible count policy)
+    tool_search_always_visible_tools:
+      - read_file
+      - glob
+      - grep
+      - analyze_image
+      - write_file
+      - edit_file
+      - execute
+      - task
+      - transfer_to_agent
+      - exit
+      - write_todos
+      - skill
+      - tool_search
+      - TaskCreate
+      - TaskGet
+      - TaskUpdate
+      - TaskList
+      - record_vulnerability
+      - list_vulnerabilities
+      - get_vulnerability
+      - get_tool_execution
+      - wait_tool_execution
+      - cancel_tool_execution
+      - list_knowledge_risk_types
+      - search_knowledge_base
+      - webshell_exec
+      - webshell_file_list
+      - webshell_file_read
+      - webshell_file_write
+      - manage_webshell_list
+      - manage_webshell_add
+      - manage_webshell_update
+      - manage_webshell_delete
+      - manage_webshell_test
+      - batch_task_list
+      - batch_task_get
+      - batch_task_start
+      - batch_task_rerun
+      - batch_task_pause
+      - batch_task_update_metadata
+      - batch_task_update_schedule
+      - batch_task_schedule_enabled
+      - batch_task_update_task
+      - batch_task_remove_task
+      - batch_task_delete
+      - batch_task_create
+      - batch_task_add_task
+      - http-framework-test
+      - exec
+      - install_tool
+      - search_cves
+      - web_search
+      - web_fetch
+      - engagement_stage # Backend built-in always-resident tool whitelist (takes precedence over the always_visible count policy)
     plantask_enable: true # P0: the main agent mounts the TaskCreate/Get/Update/List structured task board; requires eino_skills to be available and skills_dir to exist
     plantask_rel_dir: .eino/plantask # Task files are relative to skills_dir, with a subdirectory per session: skills/.eino/plantask/<conversationId>/
     reduction_enable: true # true: truncate large tool output and persist it to a local file (tmp/reduction/.../trunc/<id>), leaving only a <persisted-output> preview in the context; does not depend on eino_skills

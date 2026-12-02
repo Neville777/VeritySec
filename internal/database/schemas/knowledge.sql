@@ -6,6 +6,8 @@ CREATE TABLE knowledge_base_items (
     title TEXT NOT NULL,
     file_path TEXT NOT NULL,
     content TEXT,
+    source_engagement_id TEXT NOT NULL DEFAULT '',
+    source_conversation_id TEXT NOT NULL DEFAULT '',
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL
 );

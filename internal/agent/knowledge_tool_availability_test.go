@@ -1,10 +1,10 @@
 package agent
 
 import (
-	"veritysec/internal/knowledge"
-	"veritysec/internal/mcp/builtin"
 	"go.uber.org/zap"
 	"testing"
+	"veritysec/internal/knowledge"
+	"veritysec/internal/mcp/builtin"
 )
 
 func TestRegisteredKnowledgeToolsAreAvailableToDefaultAndSelectedRoles(t *testing.T) {

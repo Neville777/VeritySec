@@ -62,7 +62,7 @@ func BuildResumeSystemBlock(plan *database.ResumePlanResult, decisions map[strin
 	if plan.LastCompletedStage != "" {
 		fmt.Fprintf(&b, "Last completed stage: %s\n", plan.LastCompletedStage)
 	}
-	b.WriteString("\nDo-not-repeat rule: the following tool executions already finished. Do NOT run them again and do not re-issue an equivalent call; use their recorded results already in the conversation/evidence.\n")
+	b.WriteString("\nDo-not-repeat rule: the following tool executions already finished. Do NOT run them again and do not re-issue an equivalent call; use their recorded results already in the conversation/evidence. Re-execution of a completed tool is blocked at the platform level and will return an error.\n")
 	if len(plan.CompletedExecutions) == 0 {
 		b.WriteString("- (none)\n")
 	}
@@ -247,6 +247,18 @@ func (h *AgentHandler) resumeRunWithExecutor(c *gin.Context, execute acceptedRun
 	ctx = mcp.WithMCPConversationID(ctx, prep.ConversationID)
 	ctx = mcp.WithToolRunRegistry(ctx, h.tasks)
 	ctx = mcp.WithEinoExecuteRunRegistry(ctx, h.tasks)
+
+	var blocked []mcp.CompletedExecution
+	for _, e := range plan.CompletedExecutions {
+		blocked = append(blocked, mcp.CompletedExecution{ExecutionID: e.ExecutionID, ToolName: e.ToolName})
+	}
+	for _, e := range plan.UnknownExecutions {
+		if decisions[e.ExecutionID] == ResumeDecisionDone {
+			blocked = append(blocked, mcp.CompletedExecution{ExecutionID: e.ExecutionID, ToolName: e.ToolName})
+		}
+	}
+	ctx = mcp.WithCompletedExecutions(ctx, blocked)
+
 	h.asyncWorkers.Add(1)
 	go func() {
 		defer h.asyncWorkers.Done()

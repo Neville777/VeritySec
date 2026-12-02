@@ -47,7 +47,10 @@ func (h *CVEFeedHandler) SearchCVEs(c *gin.Context) {
 	q := c.Query("q")
 	category := c.Query("category")
 	vendor := c.Query("vendor")
+	month := c.Query("month")
 	limit := c.DefaultQuery("limit", "50")
+	sortBy := c.DefaultQuery("sort", "published_at")
+	order := c.DefaultQuery("order", "desc")
 
 	query := `SELECT cve_id, description, cvss_score, cvss_vector, epss_score, epss_percentile,
 	                 kev_known_exploited, cwe_ids, category, affected_vendor, affected_product,
@@ -68,7 +71,24 @@ func (h *CVEFeedHandler) SearchCVEs(c *gin.Context) {
 		query += " AND affected_vendor LIKE ?"
 		args = append(args, "%"+vendor+"%")
 	}
-	query += " ORDER BY COALESCE(cvss_score, 0) DESC LIMIT ?"
+	if month != "" {
+		query += " AND SUBSTR(COALESCE(published_at, fetched_at), 1, 7) = ?"
+		args = append(args, month)
+	}
+
+	allowedSort := map[string]string{
+		"published_at": "COALESCE(published_at, fetched_at)",
+		"cvss_score":   "COALESCE(cvss_score, 0)",
+		"cve_id":       "cve_id",
+	}
+	sortCol, ok := allowedSort[sortBy]
+	if !ok {
+		sortCol = "COALESCE(published_at, fetched_at)"
+	}
+	if order != "asc" {
+		order = "desc"
+	}
+	query += " ORDER BY " + sortCol + " " + strings.ToUpper(order) + " LIMIT ?"
 	args = append(args, limit)
 
 	rows, err := h.db.Query(query, args...)
@@ -110,7 +130,20 @@ func (h *CVEFeedHandler) SearchCVEs(c *gin.Context) {
 		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{"cves": out, "categories": categories})
+	// Available months for filter
+	monthRows, merr := h.db.Query(`SELECT DISTINCT SUBSTR(COALESCE(published_at, fetched_at), 1, 7) AS m FROM cve_cache WHERE m != '' ORDER BY m DESC`)
+	var months []string
+	if merr == nil {
+		defer monthRows.Close()
+		for monthRows.Next() {
+			var m string
+			if monthRows.Scan(&m) == nil && m != "" {
+				months = append(months, m)
+			}
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{"cves": out, "categories": categories, "months": months})
 }
 
 // GetCVEDetail returns full details for a single CVE.
@@ -251,32 +284,42 @@ func (h *CVEFeedHandler) FetchAndCacheFromNVD() {
 	now := time.Now().UTC()
 	pubStart := now.AddDate(0, 0, -30).Format("2006-01-02T15:04:05.000")
 	pubEnd := now.Format("2006-01-02T15:04:05.000")
-	url := fmt.Sprintf(
-		"https://services.nvd.nist.gov/rest/json/cves/2.0?pubStartDate=%s&pubEndDate=%s&resultsPerPage=50",
-		pubStart, pubEnd,
-	)
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		h.logger.Warn("NVD API fetch failed", zap.Error(err))
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		h.logger.Warn("NVD API non-200", zap.Int("status", resp.StatusCode))
-		return
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
-	if err != nil {
-		h.logger.Warn("NVD API read failed", zap.Error(err))
-		return
-	}
-
+	// NVD returns the oldest matches first, so page through the whole window.
+	const pageSize, maxPages = 2000, 10
+	client := &http.Client{Timeout: 60 * time.Second}
 	var nvdResp nvdResponse
-	if err := json.Unmarshal(body, &nvdResp); err != nil {
-		h.logger.Warn("NVD API parse failed", zap.Error(err))
+	for page := 0; page < maxPages; page++ {
+		url := fmt.Sprintf(
+			"https://services.nvd.nist.gov/rest/json/cves/2.0?pubStartDate=%s&pubEndDate=%s&resultsPerPage=%d&startIndex=%d",
+			pubStart, pubEnd, pageSize, page*pageSize,
+		)
+		resp, err := client.Get(url)
+		if err != nil {
+			h.logger.Warn("NVD API fetch failed", zap.Error(err))
+			break
+		}
+		status := resp.StatusCode
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
+		_ = resp.Body.Close()
+		if rerr != nil {
+			h.logger.Warn("NVD API read failed", zap.Error(rerr))
+			break
+		}
+		if status != 200 {
+			h.logger.Warn("NVD API non-200", zap.Int("status", status))
+			break
+		}
+		var pageResp nvdResponse
+		if err := json.Unmarshal(body, &pageResp); err != nil {
+			h.logger.Warn("NVD API parse failed", zap.Error(err))
+			break
+		}
+		nvdResp.Vulnerabilities = append(nvdResp.Vulnerabilities, pageResp.Vulnerabilities...)
+		if len(pageResp.Vulnerabilities) < pageSize || len(nvdResp.Vulnerabilities) >= pageResp.TotalResults {
+			break
+		}
+	}
+	if len(nvdResp.Vulnerabilities) == 0 {
 		return
 	}
 
@@ -546,6 +589,7 @@ func categorize(cweIDs []string, vendor, product, desc string) string {
 
 // NVD 2.0 response structures
 type nvdResponse struct {
+	TotalResults    int              `json:"totalResults"`
 	Vulnerabilities []nvdVulnWrapper `json:"vulnerabilities"`
 }
 type nvdVulnWrapper struct {

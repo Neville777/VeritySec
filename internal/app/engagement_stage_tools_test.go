@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestEngagementStageToolRegisteredAndEnforcesRules(t *testing.T) {
 
 func TestEngagementStageToolIsAlwaysVisibleInConfig(t *testing.T) {
 	b, err := readFileForTest("../../config.yaml")
-	if err != nil || !strings.Contains(string(b), "\n    - engagement_stage\n") {
+	if err != nil || !regexp.MustCompile(`(?m)^\s+- engagement_stage$`).Match(b) {
 		t.Fatalf("config.yaml lacks engagement_stage: %v", err)
 	}
 }

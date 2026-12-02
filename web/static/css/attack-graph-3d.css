@@ -1,0 +1,181 @@
+/* Attack Graph 3D — Three.js visualization */
+.attack-graph-container {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    width: 520px;
+    height: 400px;
+    background: var(--bg-card, #111827);
+    border: 1px solid var(--border, rgba(148,163,184,0.08));
+    border-radius: 12px;
+    overflow: hidden;
+    z-index: 1200;
+    display: none;
+    flex-direction: column;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+    resize: both;
+    min-width: 360px;
+    min-height: 280px;
+}
+.attack-graph-container.visible {
+    display: flex;
+}
+.attack-graph-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: var(--bg-raised, #0c1222);
+    border-bottom: 1px solid var(--border, rgba(148,163,184,0.08));
+    cursor: grab;
+    user-select: none;
+    flex-shrink: 0;
+}
+.attack-graph-header:active {
+    cursor: grabbing;
+}
+.attack-graph-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink, #f1f5f9);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.attack-graph-title svg {
+    width: 16px;
+    height: 16px;
+}
+.attack-graph-controls {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+}
+.attack-graph-controls button {
+    background: none;
+    border: 1px solid var(--border, rgba(148,163,184,0.08));
+    color: var(--mid, #94a3b8);
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    transition: all 0.15s;
+}
+.attack-graph-controls button:hover {
+    background: var(--accent-dim, rgba(249,115,22,0.12));
+    color: var(--accent, #f97316);
+    border-color: var(--accent, #f97316);
+}
+.attack-graph-canvas-wrap {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+}
+.attack-graph-canvas-wrap canvas {
+    width: 100% !important;
+    height: 100% !important;
+    display: block;
+}
+.attack-graph-stats {
+    position: absolute;
+    bottom: 6px;
+    left: 8px;
+    font-size: 10px;
+    color: var(--muted, #475569);
+    pointer-events: none;
+    font-family: 'JetBrains Mono', monospace;
+}
+.attack-graph-legend {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 10px;
+    color: var(--mid, #94a3b8);
+    pointer-events: none;
+}
+.attack-graph-legend-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.attack-graph-legend-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+}
+.attack-graph-tooltip {
+    position: absolute;
+    background: rgba(6,10,19,0.95);
+    border: 1px solid var(--accent, #f97316);
+    border-radius: 8px;
+    padding: 8px 12px;
+    pointer-events: none;
+    display: none;
+    max-width: 240px;
+    z-index: 10;
+    font-size: 11px;
+    color: var(--ink, #f1f5f9);
+    box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+}
+.attack-graph-tooltip.visible {
+    display: block;
+}
+.attack-graph-tooltip-title {
+    font-weight: 600;
+    margin-bottom: 4px;
+    color: var(--accent, #f97316);
+}
+.attack-graph-tooltip-type {
+    font-size: 10px;
+    color: var(--mid, #94a3b8);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+.attack-graph-tooltip-detail {
+    margin-top: 4px;
+    font-size: 10px;
+    color: var(--mid, #94a3b8);
+    line-height: 1.4;
+}
+
+/* Fullscreen mode */
+.attack-graph-container.fullscreen {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100% !important;
+    height: 100% !important;
+    border-radius: 0;
+    z-index: 9999;
+    resize: none;
+}
+
+/* Cyber mode enhancements */
+body.cyber-mode .attack-graph-container {
+    border-color: var(--vs-accent-glow, rgba(0,255,136,0.3));
+    box-shadow: 0 0 20px rgba(0,255,136,0.1), 0 8px 32px rgba(0,0,0,0.5);
+}
+body.cyber-mode .attack-graph-header {
+    border-bottom-color: var(--vs-accent-glow, rgba(0,255,136,0.3));
+}
+body.cyber-mode .attack-graph-tooltip {
+    border-color: var(--vs-accent, #00ff88);
+}
+body.cyber-mode .attack-graph-tooltip-title {
+    color: var(--vs-accent, #00ff88);
+}
+
+/* Animation for new nodes */
+@keyframes ag-node-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}

@@ -1,0 +1,18 @@
+/* Inline Leaflet network map */
+.igm-card { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); color: var(--text-primary); font-size: 12px; box-sizing: border-box; max-width: 100%; }
+.igm-title { font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+.igm-map-container { width: 100%; height: 260px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border-color); }
+.igm-map-container .leaflet-container { width: 100%; height: 100%; background: #0b1120; }
+.igm-leaflet-pin { background: transparent !important; border: none !important; }
+.igm-legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0 4px; color: var(--text-secondary); font-size: 11px; }
+.igm-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+.igm-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.igm-rows { max-height: 140px; overflow-y: auto; margin-top: 4px; }
+.igm-row { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 2px 0; }
+.igm-ip { font-family: monospace; }
+.igm-region, .igm-tools { color: var(--text-secondary); font-size: 11px; }
+html[data-theme="dark"] .igm-card { background: #0b1120; border-color: rgba(255,255,255,.12); }
+html[data-theme="dark"] .igm-map-container { border-color: rgba(255,255,255,.1); }
+body.cyber-mode .igm-card { border-radius: 2px; border-color: var(--vs-accent-glow, rgba(0,229,160,.35)); box-shadow: 0 0 8px rgba(0,229,160,.12); }
+body.cyber-mode .igm-map-container { border-radius: 2px; }
+@media (max-width: 600px) { .igm-card { padding: 8px; } .igm-map-container { height: 200px; } .igm-rows { max-height: 110px; } }

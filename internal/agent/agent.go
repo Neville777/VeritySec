@@ -120,6 +120,10 @@ type ChatMessage struct {
 	ToolName string `json:"tool_name,omitempty"`
 	// ReasoningContent corresponds to OpenAI/DeepSeek's reasoning_content; it must be passed back when resuming after thinking mode + tool calls (see the DeepSeek docs).
 	ReasoningContent string `json:"reasoning_content,omitempty"`
+	// ReasoningSignature is the opaque provider signature for reasoning blocks
+	// (e.g. Anthropic's signed thinking block).  Stored alongside ReasoningContent
+	// so the block can be faithfully restored across conversation turns.
+	ReasoningSignature string `json:"reasoning_signature,omitempty"`
 	// ModelFacingTrace is runtime-only metadata: true means Content was already the exact
 	// payload seen at the model boundary and must be restored byte-for-byte.
 	ModelFacingTrace bool `json:"-"`
@@ -143,6 +147,9 @@ func (cm ChatMessage) MarshalJSON() ([]byte, error) {
 	}
 	if cm.ReasoningContent != "" {
 		aux["reasoning_content"] = cm.ReasoningContent
+	}
+	if cm.ReasoningSignature != "" {
+		aux["reasoning_signature"] = cm.ReasoningSignature
 	}
 
 	// Add tool_call_id (if present)

@@ -89,7 +89,7 @@ func RunEinoSingleChatModelAgent(
 		return nil, err
 	}
 
-	mainToolsForCfg, mainOrchestratorPre, singleToolSearchActive, err := prependEinoAgenticMiddlewares(ctx, &ma.EinoMiddleware, einoMWMain, mainTools, einoLoc, skillsRoot, conversationID, projectID, logger)
+	mainToolsForCfg, mainOrchestratorPre, singleToolSearchActive, err := prependEinoAgenticMiddlewares(ctx, &ma.EinoMiddleware, einoMWMain, mainTools, einoLoc, skillsRoot, conversationID, projectID, appCfg.OpenAI.Provider, logger)
 	if err != nil {
 		return nil, fmt.Errorf("eino single eino middleware: %w", err)
 	}
@@ -100,6 +100,7 @@ func RunEinoSingleChatModelAgent(
 	if err != nil {
 		return nil, fmt.Errorf("eino single agentic model: %w", err)
 	}
+	mainModel = newRateLimitedAgenticModel(mainModel, appCfg.Agent.ModelMaxConcurrent, appCfg.Agent.ModelRateLimitRPM)
 	modelRetryCfg := newEinoAgenticModelRetryConfig(&ma.EinoMiddleware, logger, "eino_single")
 	modelFailoverCfg, err := newEinoAgenticModelFailoverConfig(ctx, appCfg, &ma.EinoMiddleware, einoModelModeNormal, agenticModelFactory, logger, "eino_single", progress, "eino_single", conversationID)
 	if err != nil {
@@ -173,7 +174,8 @@ func RunEinoSingleChatModelAgent(
 	}
 	ins := project.AppendSystemPromptBlock(ag.EinoSingleAgentSystemInstruction(), systemPromptExtra)
 	ins = project.AppendVisionImageAnalysisIfReady(ins, appCfg.Vision.Ready())
-	ins = injectToolNamesOnlyInstruction(ctx, ins, mainTools, singleToolSearchActive)
+	skipToolNames := singleToolSearchActive && isEinoAgenticClaudeProvider(appCfg.OpenAI.Provider)
+	ins = injectToolNamesOnlyInstruction(ctx, ins, mainTools, singleToolSearchActive, skipToolNames)
 	if logger != nil {
 		names := collectToolNames(ctx, mainTools)
 		mountedNames := collectToolNames(ctx, mainToolsForCfg)
@@ -246,6 +248,7 @@ func RunEinoSingleChatModelAgent(
 		MaxTotalTokens:          appCfg.OpenAI.MaxTotalTokens,
 		ToolMaxBytes:            toolMaxBytesFromMW(&ma.EinoMiddleware),
 		ModelName:               appCfg.OpenAI.Model,
+		ProviderName:            appCfg.OpenAI.Provider,
 		MiddlewareConfig:        &ma.EinoMiddleware,
 		EmptyResponseMessage: "(Eino ADK single-agent session completed but no assistant text was captured. Check process details or logs.) " +
 			"(Eino ADK single-agent session completed, but no assistant text output was captured. Check process details or logs.)",

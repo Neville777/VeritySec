@@ -152,6 +152,7 @@ type einoADKRunLoopArgs struct {
 	MaxTotalTokens   int
 	ToolMaxBytes     int
 	ModelName        string
+	ProviderName     string
 	MiddlewareConfig *config.MultiAgentEinoMiddlewareConfig
 
 	// TurnLoopInterruptTimeout is only for test/special runtime overrides; 0 uses the EinoTurnLoopRuntime default.

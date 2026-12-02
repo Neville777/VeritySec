@@ -8,6 +8,7 @@ import (
 type einoRunRecoveryHandlerConfig struct {
 	ConversationID  string
 	OrchMode        string
+	ProviderName    string
 	Args            *einoADKRunLoopArgs
 	BaseMsgs        []adk.Message
 	Progress        func(eventType, message string, data interface{})
@@ -42,6 +43,9 @@ func (h *einoRunRecoveryHandler) Handle(runErr error, accumulated []adk.Message,
 	if willRetry, ok := isEinoNativeWillRetry(runErr); ok {
 		emitEinoNativeModelRetryProgress(h.cfg.ConversationID, h.cfg.OrchMode, willRetry, h.cfg.Progress, h.cfg.Logger, runErr)
 		return einoRunRecoveryResult{Handled: true}
+	}
+	if tbr := attemptThinkingBlockRecovery(runErr, h.cfg.Args, h.cfg.BaseMsgs, accumulated, baseCount, h.cfg.ProviderName, h.cfg.Logger); tbr.Handled {
+		return einoRunRecoveryResult{Handled: true, Restarted: true, RestartMsgs: tbr.RestartMsgs}
 	}
 	if h.cfg.ContextOverflow != nil {
 		if overflowRetry := h.cfg.ContextOverflow.Prepare(runErr, accumulated, baseCount); overflowRetry.Handled {

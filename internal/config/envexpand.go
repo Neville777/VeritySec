@@ -51,6 +51,17 @@ func expandEnvVar(s string) string {
 	return b.String()
 }
 
+// ExpandEnv exposes expandEnvVar so credential consumers (model clients, probes,
+// BYOK resolution) can resolve ${VAR} / ${VAR:-default} references at the edge.
+// The raw placeholder stays in the config file, so saving settings from the UI
+// never copies a secret into config.yaml.
+func ExpandEnv(s string) string {
+	if !strings.Contains(s, "${") {
+		return s
+	}
+	return expandEnvVar(s)
+}
+
 // ExpandConfigEnv expands all environment-variable-capable fields in ExternalMCPServerConfig.
 // Expansion scope: Command, Args, Env values, URL, Headers values.
 func ExpandConfigEnv(cfg *ExternalMCPServerConfig) {

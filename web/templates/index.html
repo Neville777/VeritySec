@@ -39,7 +39,7 @@
             }
         })();
     </script>
-    <link rel="stylesheet" href="/static/css/style.css?v=20261027-pagination-custom-select">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261201-usage-card">
     <link rel="stylesheet" href="/static/css/mcp-page.css">
     <link rel="stylesheet" href="/static/css/engagements.css">
     <link rel="stylesheet" href="/static/css/run-workspace.css">
@@ -47,11 +47,42 @@
     <link rel="stylesheet" href="/static/css/vulnerability-download.css?v=20261030-2">
     <link rel="stylesheet" href="/static/css/tool-guard.css?v=20260907-7">
     <link rel="stylesheet" href="/static/css/chat-plan-progress.css?v=20260813-4">
+    <link rel="stylesheet" href="/static/css/particles-bg.css?v=20261130-1">
+    <!-- glitch-text: disabled — observes nonexistent #progress-timeline; cosmetic only -->
+    <!-- <link rel="stylesheet" href="/static/css/glitch-text.css?v=20261130-1"> -->
+    <link rel="stylesheet" href="/static/css/replay-mode.css?v=20261130-1">
     <link rel="stylesheet" href="/static/css/c2.css">
     <link rel="stylesheet" href="/static/vendor/xterm.css">
     <!-- Mobile styles: all rules scoped below 767.98px, zero desktop impact -->
     <link rel="stylesheet" href="/static/css/mobile.css?v=20261015-project-table-3">
     <link rel="stylesheet" href="/static/css/veritysec-identity.css?v=20261118-file-viewer">
+    <link rel="stylesheet" href="/static/css/cyber-theme.css?v=20261130-1">
+    <link rel="stylesheet" href="/static/css/vuln-cards.css?v=20261130-1">
+    <link rel="stylesheet" href="/static/css/agent-tabs.css?v=20261130-1">
+    <!-- tool-sidebar: disabled — broke chat layout by wrapping DOM children and shifting input to top -->
+    <!-- <link rel="stylesheet" href="/static/css/tool-sidebar.css?v=20261201-fix"> -->
+    <link rel="stylesheet" href="/static/css/rich-mode.css?v=20261201-1">
+    <link rel="stylesheet" href="/static/css/inline-mitre-heatmap.css?v=20261201-1">
+    <link rel="stylesheet" href="/static/css/inline-attack-path.css?v=20261201-1">
+    <!-- <link rel="stylesheet" href="/static/css/inline-geoip-map.css?v=20261201-3"> -->
+    <link rel="stylesheet" href="/static/css/multi-agent-view.css?v=20261201-1">
+    <!-- <link rel="stylesheet" href="/static/css/geoip-map.css?v=20261201-3"> -->
+    <link rel="stylesheet" href="/static/css/port-matrix.css?v=20261130-1">
+    <link rel="stylesheet" href="/static/css/inline-port-matrix.css?v=20261201-1">
+    <link rel="stylesheet" href="/static/css/inline-network-topology.css?v=20261201-1">
+    <link rel="stylesheet" href="/static/css/inline-evidence-chain.css?v=20261201-1">
+    <link rel="stylesheet" href="/static/css/inline-assessment-summary.css?v=20261201-1">
+    <link rel="stylesheet" href="/static/css/inline-cert-chain.css?v=20261201-1">
+    <link rel="stylesheet" href="/static/css/mitre-heatmap.css?v=20261130-1">
+    <!-- connection-lines: disabled — only useful with tool-sidebar, which is disabled -->
+    <!-- <link rel="stylesheet" href="/static/css/connection-lines.css?v=20261130-1"> -->
+    <!-- widget-system: disabled — added margin-right/bottom to chat elements, appended dock to chat-container -->
+    <!-- <link rel="stylesheet" href="/static/css/widget-system.css?v=20261130-1"> -->
+    <link rel="stylesheet" href="/static/css/tool-icons.css?v=20261130-1">
+    <link rel="stylesheet" href="/static/css/rich-tool-cards.css?v=20261201-1">
+    <!-- sound-fx: disabled — control never mounts (.chat-header-actions missing); body-wide MutationObserver -->
+    <!-- <link rel="stylesheet" href="/static/css/sound-fx.css?v=20261130-1"> -->
+    <link rel="stylesheet" href="/static/css/attack-graph-3d.css?v=20261130-1">
     <script src="/static/js/router.js?v=20261117-reinit"></script>
 </head>
 <body>
@@ -636,77 +667,6 @@
                                     <div class="dashboard-overview-body" id="dashboard-activity-body">-</div>
                                 </div>
                             </div>
-                            <!-- Testing Activity Heatmap (Strix-style) -->
-                            <section class="dashboard-section dashboard-section-heatmap" id="dashboard-section-heatmap">
-                                <div class="dashboard-section-header">
-                                    <h3 class="dashboard-section-title">Testing Activity</h3>
-                                    <div class="dashboard-heatmap-legend">
-                                        <span class="dashboard-heatmap-legend-label">Less</span>
-                                        <span class="dashboard-heatmap-legend-cell" style="background:var(--heatmap-0)"></span>
-                                        <span class="dashboard-heatmap-legend-cell" style="background:var(--heatmap-1)"></span>
-                                        <span class="dashboard-heatmap-legend-cell" style="background:var(--heatmap-2)"></span>
-                                        <span class="dashboard-heatmap-legend-cell" style="background:var(--heatmap-3)"></span>
-                                        <span class="dashboard-heatmap-legend-cell" style="background:var(--heatmap-4)"></span>
-                                        <span class="dashboard-heatmap-legend-label">More</span>
-                                    </div>
-                                </div>
-                                <div class="dashboard-heatmap-wrap">
-                                    <div class="dashboard-heatmap-days">
-                                        <span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span>
-                                    </div>
-                                    <div class="dashboard-heatmap-grid-outer">
-                                        <div class="dashboard-heatmap-months" id="dashboard-heatmap-months"></div>
-                                        <div class="dashboard-heatmap-grid" id="dashboard-heatmap-grid"></div>
-                                    </div>
-                                </div>
-                            </section>
-
-                            <!-- Full-width detection counters + recent tests row -->
-                            <div class="dashboard-detection-row">
-                                <section class="dashboard-section dashboard-detection-card">
-                                    <div class="dashboard-detection-head">
-                                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
-                                        <span class="dashboard-detection-label">Newest vulnerability detections</span>
-                                    </div>
-                                    <div class="dashboard-detection-counts">
-                                        <div class="dashboard-detection-stat">
-                                            <span class="dashboard-detection-value" id="dashboard-detect-7d">0</span>
-                                            <span class="dashboard-detection-period">In last 7 days</span>
-                                        </div>
-                                        <div class="dashboard-detection-stat">
-                                            <span class="dashboard-detection-value" id="dashboard-detect-30d">0</span>
-                                            <span class="dashboard-detection-period">In last 30 days</span>
-                                        </div>
-                                    </div>
-                                </section>
-                                <section class="dashboard-section dashboard-recent-tests-card">
-                                    <div class="dashboard-section-header">
-                                        <h3 class="dashboard-section-title">Recent Tests</h3>
-                                        <a class="dashboard-section-link" onclick="switchPage('engagements')">View all →</a>
-                                    </div>
-                                    <div class="dashboard-recent-tests-body" id="dashboard-recent-tests-body">
-                                        <div class="dashboard-recent-tests-empty">
-                                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.5"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>
-                                            <p>No tests yet</p>
-                                            <p style="font-size:12px;color:var(--text-muted);">Run your first pentest to see results here</p>
-                                        </div>
-                                    </div>
-                                </section>
-                            </div>
-
-                            <!-- CVE Feed (Strix-style "What's New in Cyber") -->
-                            <section class="dashboard-section dashboard-section-cve-feed" id="dashboard-section-cve-feed">
-                                <div class="dashboard-section-header">
-                                    <h3 class="dashboard-section-title">What's New in Cyber</h3>
-                                    <a class="dashboard-section-link" onclick="switchPage('cve-feed')">CVE tracker →</a>
-                                </div>
-                                <div class="dashboard-cve-feed-body" id="dashboard-cve-feed-body">
-                                    <div class="dashboard-cve-feed-empty" style="color:var(--text-muted);font-size:13px;padding:16px 0;">
-                                        Loading CVE feed...
-                                    </div>
-                                </div>
-                            </section>
-
                             <!-- Two-column main content area -->
                             <div class="dashboard-grid">
                                 <div class="dashboard-main">
@@ -938,15 +898,6 @@
                                             <div class="dashboard-webshell-recent" id="dashboard-webshell-recent" hidden></div>
                                         </div>
                                     </section>
-                                    <!-- Recommended actions: intelligently generated from current data (e.g. fix 4 pending critical vulns, approve 2 HITL items),
-                                         more meaningful than static navigation; entire section hidden when no recommendations -->
-                                    <section class="dashboard-section dashboard-section-recommend" id="dashboard-section-recommend" hidden>
-                                        <div class="dashboard-section-header">
-                                            <h3 class="dashboard-section-title" data-i18n="dashboard.recommendedActions">Recommended Actions</h3>
-                                            <span class="dashboard-section-hint" data-i18n="dashboard.recommendedActionsHint">Generated based on current state</span>
-                                        </div>
-                                        <div class="dashboard-recommend-list" id="dashboard-recommend-list"></div>
-                                    </section>
                                 </div>
                                 <div class="dashboard-side">
                                     <section class="dashboard-section dashboard-section-batch-side">
@@ -1050,6 +1001,89 @@
                                     </section>
                                 </div>
                             </div>
+                            <!-- Testing Activity Heatmap -->
+                            <section class="dashboard-section dashboard-section-heatmap" id="dashboard-section-heatmap">
+                                <div class="dashboard-section-header">
+                                    <h3 class="dashboard-section-title">Testing Activity</h3>
+                                    <div class="dashboard-heatmap-legend">
+                                        <span class="dashboard-heatmap-legend-label">Less</span>
+                                        <span class="dashboard-heatmap-legend-cell" style="background:var(--heatmap-0)"></span>
+                                        <span class="dashboard-heatmap-legend-cell" style="background:var(--heatmap-1)"></span>
+                                        <span class="dashboard-heatmap-legend-cell" style="background:var(--heatmap-2)"></span>
+                                        <span class="dashboard-heatmap-legend-cell" style="background:var(--heatmap-3)"></span>
+                                        <span class="dashboard-heatmap-legend-cell" style="background:var(--heatmap-4)"></span>
+                                        <span class="dashboard-heatmap-legend-label">More</span>
+                                    </div>
+                                </div>
+                                <div class="dashboard-heatmap-wrap">
+                                    <div class="dashboard-heatmap-days">
+                                        <span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span>
+                                    </div>
+                                    <div class="dashboard-heatmap-grid-outer">
+                                        <div class="dashboard-heatmap-months" id="dashboard-heatmap-months"></div>
+                                        <div class="dashboard-heatmap-grid" id="dashboard-heatmap-grid"></div>
+                                    </div>
+                                </div>
+                            </section>
+
+                            <!-- Detection counters + recent tests row -->
+                            <div class="dashboard-detection-row">
+                                <section class="dashboard-section dashboard-detection-card">
+                                    <div class="dashboard-detection-head">
+                                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+                                        <span class="dashboard-detection-label">Newest vulnerability detections</span>
+                                    </div>
+                                    <div class="dashboard-detection-counts">
+                                        <div class="dashboard-detection-stat">
+                                            <span class="dashboard-detection-value" id="dashboard-detect-7d">0</span>
+                                            <span class="dashboard-detection-period">In last 7 days</span>
+                                        </div>
+                                        <div class="dashboard-detection-stat">
+                                            <span class="dashboard-detection-value" id="dashboard-detect-30d">0</span>
+                                            <span class="dashboard-detection-period">In last 30 days</span>
+                                        </div>
+                                    </div>
+                                    <div class="dashboard-detection-chart-wrap" style="margin-top:12px;">
+                                        <canvas id="dashboard-detection-chart" height="100"></canvas>
+                                    </div>
+                                </section>
+                                <section class="dashboard-section dashboard-recent-tests-card">
+                                    <div class="dashboard-section-header">
+                                        <h3 class="dashboard-section-title">Recent Tests</h3>
+                                        <a class="dashboard-section-link" onclick="switchPage('engagements')">View all →</a>
+                                    </div>
+                                    <div class="dashboard-recent-tests-body" id="dashboard-recent-tests-body">
+                                        <div class="dashboard-recent-tests-empty">
+                                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.5"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>
+                                            <p>No tests yet</p>
+                                            <p style="font-size:12px;color:var(--text-muted);">Run your first pentest to see results here</p>
+                                        </div>
+                                    </div>
+                                </section>
+                            </div>
+
+                            <!-- CVE Feed ("What's New in Cyber") -->
+                            <section class="dashboard-section dashboard-section-cve-feed" id="dashboard-section-cve-feed" style="overflow:hidden;">
+                                <div class="dashboard-section-header">
+                                    <h3 class="dashboard-section-title">What's New in Cyber</h3>
+                                    <a class="dashboard-section-link" onclick="switchPage('cve-feed')">CVE tracker →</a>
+                                </div>
+                                <div class="dashboard-cve-feed-body" id="dashboard-cve-feed-body" style="overflow-x:auto;max-width:100%;">
+                                    <div class="dashboard-cve-feed-empty" style="color:var(--text-muted);font-size:13px;padding:16px 0;">
+                                        Loading CVE feed...
+                                    </div>
+                                </div>
+                            </section>
+
+                            <!-- Recommended actions -->
+                            <section class="dashboard-section dashboard-section-recommend" id="dashboard-section-recommend" hidden>
+                                <div class="dashboard-section-header">
+                                    <h3 class="dashboard-section-title" data-i18n="dashboard.recommendedActions">Recommended Actions</h3>
+                                    <span class="dashboard-section-hint" data-i18n="dashboard.recommendedActionsHint">Generated based on current state</span>
+                                </div>
+                                <div class="dashboard-recommend-list" id="dashboard-recommend-list"></div>
+                            </section>
+
                             <!-- "Start your security journey" CTA: shown by default; hidden by JS once user has data (tasks/vulns/calls) -->
                             <div class="dashboard-cta-block" id="dashboard-cta-block">
                                 <div class="dashboard-cta-content">
@@ -1398,6 +1432,15 @@
                                     </div>
                                     <input type="hidden" id="agent-mode-select" value="eino_single" autocomplete="off">
                                 </div>
+                                <button type="button" id="rich-mode-toggle" class="role-selector-btn rich-mode-toggle-btn" onclick="window.richMode && window.richMode.set(!window.richMode.isEnabled())" title="Toggle rich mode" aria-label="Toggle rich mode" aria-pressed="false">
+                                    <span class="role-selector-icon" aria-hidden="true">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                                            <path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+                                            <path d="M18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                                        </svg>
+                                    </span>
+                                    <span class="role-selector-text">Rich</span>
+                                </button>
                                 </div>
                                 </div>
                                 <section id="chat-hitl-approval-dock" class="chat-hitl-approval-dock" aria-label="Pending approval actions" aria-live="polite" hidden></section>
@@ -4039,6 +4082,7 @@
                                                                 <label for="openai-provider" data-i18n="settingsBasic.apiProvider">API Provider</label>
                                                                 <select id="openai-provider">
                                                                     <option value="openai_compatible" data-i18n="settingsBasic.providerOpenAI">OpenAI / OpenAI-compatible API</option>
+                                                                    <option value="silkcompute" data-i18n="settingsBasic.providerSilk">Silk Compute</option>
                                                                     <option value="claude" data-i18n="settingsBasic.providerClaude">Claude (Anthropic Messages API)</option>
                                                                 </select>
                                                             </div>
@@ -5589,7 +5633,7 @@
                             <p class="page-desc" style="color:var(--text-muted);font-size:13px;margin-top:4px;">Browse the ATT&CK technique catalog and map findings to techniques for standardized reporting.</p>
                         </div>
                     </div>
-                    <div style="max-width:960px;padding:0 16px;">
+                    <div style="padding:0 16px;">
                         <div style="margin-bottom:16px;">
                             <select id="mitre-tactic-filter" class="form-input" style="max-width:280px;padding:8px 10px;" onchange="loadMitreTechniques()">
                                 <option value="">All Tactics</option>
@@ -5618,7 +5662,7 @@
                             <p class="page-desc" style="color:var(--text-muted);font-size:13px;margin-top:4px;">WSTG-based test case library. Initialize tests per engagement and track completion status.</p>
                         </div>
                     </div>
-                    <div style="max-width:960px;padding:0 16px;">
+                    <div style="padding:0 16px;">
                         <div style="margin-bottom:16px;">
                             <select id="owasp-category-filter" class="form-input" style="max-width:280px;padding:8px 10px;" onchange="loadOwaspTestCases()">
                                 <option value="">All Categories</option>
@@ -5635,10 +5679,18 @@
                             <p class="page-desc" style="color:var(--text-muted);font-size:13px;margin-top:4px;">Auto-synced from NVD. Triaged by technology, scored with CVSS/EPSS, matched against your targets during recon.</p>
                         </div>
                     </div>
-                    <div style="max-width:1100px;padding:0 16px;">
-                        <!-- Search bar -->
-                        <div style="display:flex;gap:12px;margin-bottom:16px;align-items:center;">
-                            <input id="cve-feed-search" class="form-input" placeholder="Search CVE ID, product, or keyword..." style="flex:1;max-width:500px;padding:8px 10px;" onkeydown="if(event.key==='Enter')loadCVEFeedPage()">
+                    <div class="page-content-full" style="padding:0 16px;overflow-y:auto;">
+                        <!-- Search bar + filters -->
+                        <div style="display:flex;gap:12px;margin-bottom:16px;align-items:center;flex-wrap:wrap;">
+                            <input id="cve-feed-search" class="form-input" placeholder="Search CVE ID, product, or keyword..." style="flex:1;min-width:200px;max-width:500px;padding:8px 10px;" onkeydown="if(event.key==='Enter')loadCVEFeedPage()">
+                            <select id="cve-feed-month-filter" class="form-input" style="width:160px;padding:8px 10px;" onchange="filterCVEMonth(this.value)">
+                                <option value="">All months</option>
+                            </select>
+                            <select class="form-input" style="width:150px;padding:8px 10px;" onchange="sortCVEFeed(this.value)">
+                                <option value="published_at">Newest first</option>
+                                <option value="cvss_score">CVSS score</option>
+                                <option value="cve_id">CVE ID</option>
+                            </select>
                             <button class="btn-primary btn-small" onclick="loadCVEFeedPage()" style="height:36px;">Search</button>
                         </div>
                         <!-- Category triage filter -->
@@ -5657,7 +5709,7 @@
                             <p class="page-desc" style="color:var(--text-muted);font-size:13px;margin-top:4px;">Track proof-of-concept exploit validations for findings. Confirm vulnerabilities before reporting.</p>
                         </div>
                     </div>
-                    <div style="max-width:960px;padding:0 16px;">
+                    <div style="padding:0 16px;">
                         <p style="color:var(--text-muted);font-size:13px;">Select a vulnerability to view its PoC validations, or manage them from the vulnerability detail page.</p>
                         <div id="poc-overview-list" style="margin-top:16px;display:flex;flex-direction:column;gap:8px;"></div>
                     </div>
@@ -5670,7 +5722,7 @@
                             <p class="page-desc" style="color:var(--text-muted);font-size:13px;margin-top:4px;">Dual knowledge graph: target topology + test progress. Visualize attack chains and discovered assets per engagement.</p>
                         </div>
                     </div>
-                    <div style="max-width:960px;padding:0 16px;">
+                    <div style="padding:0 16px;">
                         <div style="margin-bottom:16px;">
                             <select id="kg-engagement-select" class="form-input" style="max-width:320px;padding:8px 10px;" onchange="loadKnowledgeGraph()">
                                 <option value="">Select Engagement</option>
@@ -5688,7 +5740,7 @@
                             <p class="page-desc" style="color:var(--text-muted);font-size:13px;margin-top:4px;">Per-engagement scope rules (allow/deny by IP, CIDR, domain, URL, port) and agent noise limits.</p>
                         </div>
                     </div>
-                    <div style="max-width:960px;padding:0 16px;">
+                    <div style="padding:0 16px;">
                         <div style="margin-bottom:16px;">
                             <select id="scope-engagement-select" class="form-input" style="max-width:320px;padding:8px 10px;" onchange="loadScopeGates()">
                                 <option value="">Select Engagement</option>
@@ -5716,7 +5768,7 @@
                         </div>
                         <button class="btn-primary btn-small" onclick="showCreateCICDTokenModal()">New Token</button>
                     </div>
-                    <div style="max-width:960px;padding:0 16px;">
+                    <div style="padding:0 16px;">
                         <h3 style="margin:0 0 12px;font-size:15px;">Tokens</h3>
                         <div id="cicd-tokens-list" style="display:flex;flex-direction:column;gap:8px;margin-bottom:24px;"></div>
                         <h3 style="margin:0 0 12px;font-size:15px;">Recent Runs</h3>
@@ -5731,7 +5783,7 @@
                             <p class="page-desc" style="color:var(--text-muted);font-size:13px;margin-top:4px;">AI-generated code fix suggestions for discovered vulnerabilities. Review diffs and accept/reject before applying.</p>
                         </div>
                     </div>
-                    <div style="max-width:960px;padding:0 16px;">
+                    <div style="padding:0 16px;">
                         <p style="color:var(--text-muted);font-size:13px;">Auto-fix suggestions are generated per vulnerability. View them from the vulnerability detail page or browse all pending fixes here.</p>
                         <div id="autofix-overview-list" style="margin-top:16px;display:flex;flex-direction:column;gap:8px;"></div>
                     </div>
@@ -5744,7 +5796,7 @@
                             <p class="page-desc" style="color:var(--text-muted);font-size:13px;margin-top:4px;">Goal-driven task decomposition. Set high-level objectives and let the planner break them into sub-tasks automatically.</p>
                         </div>
                     </div>
-                    <div style="max-width:960px;padding:0 16px;">
+                    <div style="padding:0 16px;">
                         <div style="margin-bottom:16px;">
                             <select id="goals-engagement-select" class="form-input" style="max-width:320px;padding:8px 10px;" onchange="loadAutonomousGoals()">
                                 <option value="">Select Engagement</option>
@@ -5813,16 +5865,26 @@
                                 <div id="cve-detail-cwes" class="cve-detail-tags"></div>
                             </section>
 
-                            <!-- Affected Products -->
-                            <section class="cve-detail-section" id="cve-detail-cpe-section">
-                                <h3>Affected Products</h3>
-                                <div id="cve-detail-cpes" class="cve-detail-cpe-list"></div>
-                            </section>
-
                             <!-- CVSS Vector Breakdown -->
                             <section class="cve-detail-section" id="cve-detail-vector-section">
                                 <h3>CVSS Vector</h3>
                                 <div id="cve-detail-vector-breakdown" class="cve-detail-vector-grid"></div>
+                            </section>
+
+                            <!-- AI Insights (populated from AI responses) -->
+                            <section class="cve-detail-section cve-ai-insights" id="cve-ai-insights-section" style="display:none;">
+                                <h3 style="display:flex;align-items:center;gap:8px;">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a4 4 0 0 1 4 4c0 1.95-1.4 3.58-3.25 3.93"/><path d="M8 6a4 4 0 0 1 8 0"/><path d="M12 18v4"/><path d="M8 22h8"/><path d="M5 10a7 7 0 0 0 14 0"/><circle cx="12" cy="14" r="1"/></svg>
+                                    AI Insights
+                                    <span style="font-size:11px;font-weight:400;color:var(--text-muted);margin-left:auto;" id="cve-ai-insights-source"></span>
+                                </h3>
+                                <div id="cve-ai-insights-body" class="cve-ai-insights-content"></div>
+                            </section>
+
+                            <!-- Affected Products -->
+                            <section class="cve-detail-section" id="cve-detail-cpe-section">
+                                <h3>Affected Products</h3>
+                                <div id="cve-detail-cpes" class="cve-detail-cpe-list"></div>
                             </section>
 
                             <!-- References -->
@@ -5846,6 +5908,11 @@
                                         <p style="font-size:12px;color:var(--text-muted);">Click below to generate an AI-powered threat assessment</p>
                                         <button class="btn-primary btn-small" id="cve-detail-ai-btn" onclick="generateCVEAnalysis()" style="margin-top:8px;">Generate Analysis</button>
                                     </div>
+                                </div>
+                                <div id="cve-chat-messages" class="cve-chat-messages"></div>
+                                <div class="cve-chat-input-row">
+                                    <input type="text" id="cve-chat-input" class="cve-chat-input" placeholder="Ask about this CVE..." onkeydown="if(event.key==='Enter')sendCVEChatMessage()">
+                                    <button class="btn-primary btn-small" onclick="sendCVEChatMessage()" style="padding:8px 14px;white-space:nowrap;">Send</button>
                                 </div>
                             </div>
 
@@ -5888,6 +5955,7 @@
                                     <option value="openrouter">OpenRouter</option>
                                     <option value="google">Google</option>
                                     <option value="deepseek">DeepSeek</option>
+                                    <option value="silkcompute">Silk Compute</option>
                                     <option value="custom">Custom</option>
                                 </select>
                             </div>
@@ -6166,6 +6234,7 @@
                                                         <option value="openrouter">OpenRouter</option>
                                                         <option value="google">Google</option>
                                                         <option value="deepseek">DeepSeek</option>
+                                                        <option value="silkcompute">Silk Compute</option>
                                                         <option value="custom">Custom</option>
                                                     </select>
                                                 </div>
@@ -6176,6 +6245,12 @@
                                                 <button type="button" class="btn-primary btn-small" onclick="saveBYOKKey()" style="height:36px;">Save Key</button>
                                             </div>
                                             <div id="byok-keys-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+                                            <div id="admin-byok-section" style="margin-top:28px;display:none;">
+                                                <h4 style="margin-bottom:8px;">All Users' API Keys</h4>
+                                                <p class="rbac-muted" style="font-size:13px;margin-bottom:12px;">Manage API keys across all platform users. Remove keys during abuse or offboarding.</p>
+                                                <div id="admin-byok-keys-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+                                            </div>
                                         </div>
                                     </div>
 
@@ -7801,12 +7876,15 @@ Enumerate subdomains of example.com" style="font-family: 'Monaco', 'Menlo', 'Ubu
     <script src="/static/js/info-collect.js?v=20260717-1"></script>
     <script src="/static/js/assets.js?v=20260717-7"></script>
     <script src="/static/js/agents.js"></script>
-    <script src="/static/js/dashboard.js?v=20261011-token-settings-cache-only"></script>
-    <script src="/static/js/dashboard-widgets.js?v=20261117-strix"></script>
+    <script src="/static/js/dashboard.js?v=20261201-7"></script>
+    <script src="/static/js/dashboard-widgets.js?v=20261201-7"></script>
     <script src="/static/js/chat-scroll.js?v=20260815-1"></script>
-    <script src="/static/js/monitor.js?v=20261011-token-usage-pagination-20261027"></script>
+    <script src="/static/js/monitor.js?v=20261201-usage-card"></script>
     <script src="/static/js/attack-chain-context.js?v=20261012-summary-2"></script>
-    <script src="/static/js/chat.js?v=20261016-context-memory-token-usage-pagination-20261027"></script>
+    <script src="/static/js/cyber-theme.js?v=20261130-1"></script>
+    <!-- glitch-text: disabled — observes nonexistent #progress-timeline; cosmetic only -->
+    <!-- <script src="/static/js/glitch-text.js?v=20261130-1"></script> -->
+    <script src="/static/js/chat.js?v=20261201-usage-card"></script>
     <script src="/static/js/chat-plan-progress.js?v=20260815-1"></script>
     <script src="/static/js/hitl.js?v=20260819-1-pagination-20261027"></script>
     <script src="/static/js/tool-guard.js?v=20261010-conflict"></script>
@@ -7835,8 +7913,37 @@ Enumerate subdomains of example.com" style="font-family: 'Monaco', 'Menlo', 'Ubu
     <script src="/static/js/rbac.js?v=20261117-byok"></script>
     <script src="/static/js/c2.js?v=20261027-pagination-custom-select"></script>
     <script src="/static/js/advanced.js?v=20261117-features"></script>
-    <script src="/static/js/cve-detail.js?v=20261117-triage"></script>
+    <script src="/static/js/cve-detail.js?v=20261201-16"></script>
     <script src="/static/js/rbac-guards.js?v=20260907-1"></script>
+    <!-- <script src="/static/js/tool-sidebar.js?v=20261201-fix"></script> -->
+    <script src="/static/js/chat-event-bus.js?v=20261201-1"></script>
+    <script src="/static/js/rich-mode.js?v=20261201-1"></script>
+    <script src="/static/js/inline-mitre-heatmap.js?v=20261201-1"></script>
+    <script src="/static/js/inline-attack-path.js?v=20261201-1"></script>
+    <!-- <script src="/static/js/inline-geoip-map.js?v=20261201-3"></script> -->
+    <script src="/static/js/vuln-cards.js?v=20261130-1"></script>
+    <script src="/static/js/agent-tabs.js?v=20261130-1"></script>
+    <script src="/static/js/multi-agent-view.js?v=20261201-1"></script>
+    <script src="/static/js/replay-mode.js?v=20261130-1"></script>
+    <script src="/static/js/particles-bg.js?v=20261130-1"></script>
+    <script src="/static/js/tool-icons.js?v=20261130-1"></script>
+    <script src="/static/js/rich-tool-cards.js?v=20261201-1"></script>
+    <!-- <script src="/static/js/geoip-map.js?v=20261201-3"></script> -->
+    <script src="/static/js/inline-port-matrix.js?v=20261201-1"></script>
+    <script src="/static/js/inline-network-topology.js?v=20261201-1"></script>
+    <script src="/static/js/inline-evidence-chain.js?v=20261201-1"></script>
+    <script src="/static/js/inline-assessment-summary.js?v=20261201-1"></script>
+    <script src="/static/js/inline-cert-chain.js?v=20261201-1"></script>
+    <script src="/static/js/port-matrix.js?v=20261130-1"></script>
+    <script src="/static/js/mitre-heatmap.js?v=20261130-1"></script>
+    <!-- connection-lines: disabled — only useful with tool-sidebar, which is disabled -->
+    <!-- <script src="/static/js/connection-lines.js?v=20261130-1"></script> -->
+    <!-- <script src="/static/js/widget-system.js?v=20261130-1"></script> -->
+    <!-- sound-fx: disabled — control never mounts (.chat-header-actions missing); body-wide MutationObserver -->
+    <!-- <script src="/static/js/sound-fx.js?v=20261130-1"></script> -->
+    <script src="/static/js/attack-graph-3d.js?v=20261130-1"></script>
+    <!-- chat-enhancements: disabled — monkey-patched handleStreamEvent and addMessage, depended on tool-sidebar+widget-system -->
+    <!-- <script src="/static/js/chat-enhancements.js?v=20261130-1"></script> -->
     <!-- MobileInteraction layer: must load last, wraps window.switchPage and injects Mobile DOM -->
     <script src="/static/js/mobile-ui.js?v=20261006-9"></script>
 </body>

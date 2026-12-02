@@ -1,0 +1,29 @@
+#particles-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.6s ease;
+}
+
+body.cyber-mode #particles-canvas {
+    opacity: 1;
+}
+
+body.cyber-mode .chat-container {
+    overflow: hidden;
+}
+
+body.cyber-mode .chat-messages,
+body.cyber-mode .chat-input-container,
+body.cyber-mode .conversation-header,
+body.cyber-mode .active-tasks-bar,
+body.cyber-mode .chat-turn-rail,
+body.cyber-mode .chat-return-latest {
+    position: relative;
+    z-index: 1;
+}
