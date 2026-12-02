@@ -64,22 +64,6 @@
                 }
             }
 
-            // GeoIP map - scan tool results and responses for IPs
-            if (window.geoipMap) {
-                if (data.type === 'tool_result') {
-                    var text = data.result || data.text || '';
-                    if (text && typeof window.geoipMap.scanText === 'function') {
-                        window.geoipMap.scanText(text);
-                    }
-                }
-                if (data.type === 'response' || data.type === 'response_delta') {
-                    var respText = data.text || data.content || '';
-                    if (respText && typeof window.geoipMap.scanText === 'function') {
-                        window.geoipMap.scanText(respText);
-                    }
-                }
-            }
-
             // Connection lines - connect tool calls to sidebar cards
             if (window.connectionLines && window.toolSidebar) {
                 if (data.type === 'tool_call' && data.toolCallId) {
@@ -134,9 +118,6 @@
                 try {
                     var content = arguments[0];
                     var role = arguments[1];
-                    if (role === 'assistant' && content && window.geoipMap) {
-                        window.geoipMap.scanText(typeof content === 'string' ? content : '');
-                    }
                     if (role === 'assistant' && content && window.portMatrix) {
                         window.portMatrix.parseResponseText(
                             typeof content === 'string' ? content : '', ''

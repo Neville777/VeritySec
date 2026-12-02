@@ -538,6 +538,15 @@
                             <span>API Keys</span>
                         </div>
                     </div>
+                    <div class="nav-item" data-page="academy">
+                        <div class="nav-item-content" data-title="Academy" onclick="switchPage('academy')">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+                                <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+                            </svg>
+                            <span>Academy</span>
+                        </div>
+                    </div>
                     <div class="nav-item" data-page="settings">
                         <div class="nav-item-content" data-title="System settings" onclick="switchPage('settings')" data-i18n="nav.settings" data-i18n-attr="data-title" data-i18n-skip-text="true">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -5969,6 +5978,37 @@
                     </div>
                 </div>
 
+                <!-- Academy page -->
+                <div id="page-academy" class="page">
+                    <div class="page-header">
+                        <div>
+                            <h2>Security Academy</h2>
+                            <p class="page-desc" style="color:var(--text-muted);font-size:13px;margin-top:4px;">Learn offensive and defensive security through structured paths, courses, and hands-on labs.</p>
+                        </div>
+                        <div class="page-header-actions">
+                            <button class="btn-secondary" type="button" onclick="academyRefresh()">Refresh</button>
+                        </div>
+                    </div>
+                    <div class="page-content" style="padding:0 16px;">
+                        <!-- Dashboard stats -->
+                        <div id="academy-stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:24px;"></div>
+                        <!-- Tab bar -->
+                        <div style="display:flex;gap:4px;border-bottom:1px solid var(--border-color);margin-bottom:16px;" id="academy-tabs">
+                            <button class="btn-tab active" data-tab="paths" onclick="academySwitchTab('paths')">Learning Paths</button>
+                            <button class="btn-tab" data-tab="enrollments" onclick="academySwitchTab('enrollments')">My Enrollments</button>
+                            <button class="btn-tab" data-tab="progress" onclick="academySwitchTab('progress')">Progress</button>
+                            <button class="btn-tab" data-tab="labs" onclick="academySwitchTab('labs')">Labs</button>
+                        </div>
+                        <!-- Tab content -->
+                        <div id="academy-tab-paths" class="academy-tab-content"></div>
+                        <div id="academy-tab-enrollments" class="academy-tab-content" style="display:none;"></div>
+                        <div id="academy-tab-progress" class="academy-tab-content" style="display:none;"></div>
+                        <div id="academy-tab-labs" class="academy-tab-content" style="display:none;"></div>
+                        <!-- Course detail drill-down (hidden by default) -->
+                        <div id="academy-detail" style="display:none;"></div>
+                    </div>
+                </div>
+
                 <!-- Platform permissions page -->
                 <div id="page-platform-rbac" class="page platform-rbac-page">
                                 <div class="page-header">
@@ -7911,6 +7951,7 @@ Enumerate subdomains of example.com" style="font-family: 'Monaco', 'Menlo', 'Ubu
     <script src="/static/js/update.js?v={{.Version}}"></script>
     <script src="/static/js/roles.js?v=20261027-pagination-custom-select"></script>
     <script src="/static/js/rbac.js?v=20261117-byok"></script>
+    <script src="/static/js/academy.js?v=20261202-1"></script>
     <script src="/static/js/c2.js?v=20261027-pagination-custom-select"></script>
     <script src="/static/js/advanced.js?v=20261117-features"></script>
     <script src="/static/js/cve-detail.js?v=20261201-16"></script>
