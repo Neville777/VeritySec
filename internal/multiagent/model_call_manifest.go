@@ -6,6 +6,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"veritysec/internal/multiagent/toolregistry"
+
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/schema"
 )
@@ -22,6 +24,10 @@ type ModelCallManifest struct {
 	SystemChars      int            `json:"system_chars"`
 	ToolDefChars     int            `json:"tool_def_chars"`
 	ToolDefCount     int            `json:"tool_def_count"`
+	ToolClassChars   map[string]int `json:"tool_class_chars,omitempty"`
+	ToolClassCounts  map[string]int `json:"tool_class_counts,omitempty"`
+	StaticToolCount  int            `json:"static_tool_count,omitempty"`
+	DynamicToolCount int            `json:"dynamic_tool_count,omitempty"`
 	UserMessages     int            `json:"user_messages"`
 	AssistantMsgs    int            `json:"assistant_messages"`
 	ToolMessages     int            `json:"tool_messages"`
@@ -56,24 +62,51 @@ func (m *ModelCallManifest) addToolResult(name string, chars int) {
 func toolInfoChars(tools []*schema.ToolInfo) int {
 	n := 0
 	for _, t := range tools {
-		if t == nil {
-			continue
-		}
-		n += utf8.RuneCountInString(t.Name) + utf8.RuneCountInString(t.Desc)
-		if t.ParamsOneOf != nil {
-			if js, err := t.ParamsOneOf.ToJSONSchema(); err == nil && js != nil {
-				if b, err := json.Marshal(js); err == nil {
-					n += utf8.RuneCount(b)
-				}
+		n += singleToolInfoChars(t)
+	}
+	return n
+}
+
+func singleToolInfoChars(t *schema.ToolInfo) int {
+	if t == nil {
+		return 0
+	}
+	n := utf8.RuneCountInString(t.Name) + utf8.RuneCountInString(t.Desc)
+	if t.ParamsOneOf != nil {
+		if js, err := t.ParamsOneOf.ToJSONSchema(); err == nil && js != nil {
+			if b, err := json.Marshal(js); err == nil {
+				n += utf8.RuneCount(b)
 			}
 		}
 	}
 	return n
 }
 
+func (m *ModelCallManifest) addToolClassBreakdown(tools []*schema.ToolInfo) {
+	for _, t := range tools {
+		if t == nil {
+			continue
+		}
+		class := toolregistry.CategoryFor(t.Name, t.Desc)
+		if m.ToolClassChars == nil {
+			m.ToolClassChars = map[string]int{}
+			m.ToolClassCounts = map[string]int{}
+		}
+		m.ToolClassChars[class] += singleToolInfoChars(t)
+		m.ToolClassCounts[class]++
+		dynamic, _ := t.Extra["toolregistry_dynamic"].(bool)
+		if dynamic {
+			m.DynamicToolCount++
+		} else {
+			m.StaticToolCount++
+		}
+	}
+}
+
 // BuildMessageManifest computes the manifest for a classic message list and tool definitions.
 func BuildMessageManifest(msgs []*schema.Message, tools []*schema.ToolInfo) ModelCallManifest {
 	m := ModelCallManifest{ToolDefChars: toolInfoChars(tools), ToolDefCount: len(tools)}
+	m.addToolClassBreakdown(tools)
 	for _, msg := range msgs {
 		if msg == nil {
 			continue
@@ -97,6 +130,7 @@ func BuildMessageManifest(msgs []*schema.Message, tools []*schema.ToolInfo) Mode
 // BuildAgenticManifest computes the manifest for an agentic message list.
 func BuildAgenticManifest(msgs []*schema.AgenticMessage, tools []*schema.ToolInfo) ModelCallManifest {
 	m := ModelCallManifest{ToolDefChars: toolInfoChars(tools), ToolDefCount: len(tools)}
+	m.addToolClassBreakdown(tools)
 	for _, msg := range msgs {
 		if msg == nil {
 			continue

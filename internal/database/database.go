@@ -167,6 +167,10 @@ func NewDB(dbPath string, logger *zap.Logger) (*DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := database.initInvestigations(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := database.migrateLegacyToolGuardBlocks(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to migrate legacy security block records: %w", err)

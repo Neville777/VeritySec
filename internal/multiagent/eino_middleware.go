@@ -9,10 +9,10 @@ import (
 
 	"veritysec/internal/config"
 	"veritysec/internal/mcp/builtin"
+	"veritysec/internal/multiagent/toolregistry"
 
 	localbk "github.com/cloudwego/eino-ext/adk/backend/local"
 	"github.com/cloudwego/eino/adk"
-	"github.com/cloudwego/eino/adk/middlewares/dynamictool/toolsearch"
 	"github.com/cloudwego/eino/adk/middlewares/patchtoolcalls"
 	"github.com/cloudwego/eino/adk/middlewares/plantask"
 	"github.com/cloudwego/eino/adk/middlewares/reduction"
@@ -97,8 +97,9 @@ func mergeAlwaysVisibleToolNames(configured []string) []string {
 	for _, n := range configured {
 		add(n)
 	}
-	// Always include hardcoded backend builtin MCP tools from constants.
-	for _, n := range builtin.GetAllBuiltinTools() {
+	// Keep only the essential built-ins in the initial context. The rest stay registered and are
+	// discovered through tool_search, so every call does not resend the full built-in schema set.
+	for _, n := range builtin.GetEssentialBuiltinTools() {
 		add(n)
 	}
 	return merged
@@ -117,6 +118,21 @@ func reductionCacheRootDir(configuredBase, projectID, conversationID string) str
 		conv = "default"
 	}
 	return filepath.Join(base, "conversations", sanitizeEinoPathSegment(conv))
+}
+
+func toolRegistryStateDir(mw *config.MultiAgentEinoMiddlewareConfig, projectID, conversationID string) string {
+	if mw == nil {
+		return ""
+	}
+	conv := strings.TrimSpace(conversationID)
+	if conv == "" {
+		conv = "default"
+	}
+	return filepath.Join(
+		reductionCacheRootDir(mw.ReductionRootDir, projectID, conversationID),
+		"tool_registry",
+		sanitizeEinoPathSegment(conv),
+	)
 }
 
 func buildReductionMiddleware(ctx context.Context, mw config.MultiAgentEinoMiddlewareConfig, projectID, convID string, loc *localbk.Local, logger *zap.Logger) (adk.ChatModelAgentMiddleware, error) {
@@ -237,7 +253,13 @@ func prependEinoMiddlewares(
 	if mw.ToolSearchEnable && len(tools) >= minTools {
 		static, dynamic, split := splitToolsForToolSearchByNames(tools, mergeAlwaysVisibleToolNames(mw.ToolSearchAlwaysVisibleTools), alwaysVis)
 		if split && len(dynamic) > 0 {
-			ts, terr := toolsearch.New(ctx, &toolsearch.Config{DynamicTools: dynamic})
+			ts, terr := toolregistry.New(ctx, &toolregistry.Config{
+				DynamicTools: dynamic,
+				MaxLoaded:    mw.ToolSearchMaxDynamicToolsEffective(),
+				MaxResults:   mw.ToolSearchMaxResultsEffective(),
+				StateDir:     toolRegistryStateDir(mw, projectID, conversationID),
+				Logger:       logger,
+			})
 			if terr != nil {
 				return nil, nil, false, fmt.Errorf("toolsearch: %w", terr)
 			}
@@ -247,7 +269,8 @@ func prependEinoMiddlewares(
 			if logger != nil {
 				logger.Info("eino middleware: tool_search enabled",
 					zap.Int("static_tools", len(static)),
-					zap.Int("dynamic_tools", len(dynamic)))
+					zap.Int("dynamic_tools", len(dynamic)),
+					zap.Strings("static_tool_names", collectToolNames(ctx, static)))
 			}
 		}
 	}
@@ -340,7 +363,13 @@ func prependEinoAgenticMiddlewares(
 		}
 		static, dynamic, split := splitToolsForToolSearchByNames(tools, visibleNames, alwaysVis)
 		if split && len(dynamic) > 0 {
-			ts, terr := toolsearch.NewTyped[*schema.AgenticMessage](ctx, &toolsearch.Config{DynamicTools: dynamic})
+			ts, terr := toolregistry.NewTyped[*schema.AgenticMessage](ctx, &toolregistry.Config{
+				DynamicTools: dynamic,
+				MaxLoaded:    mw.ToolSearchMaxDynamicToolsEffective(),
+				MaxResults:   mw.ToolSearchMaxResultsEffective(),
+				StateDir:     toolRegistryStateDir(mw, projectID, conversationID),
+				Logger:       logger,
+			})
 			if terr != nil {
 				return nil, nil, false, fmt.Errorf("agentic toolsearch: %w", terr)
 			}
@@ -350,7 +379,8 @@ func prependEinoAgenticMiddlewares(
 			if logger != nil {
 				logger.Info("eino middleware: agentic tool_search enabled",
 					zap.Int("static_tools", len(static)),
-					zap.Int("dynamic_tools", len(dynamic)))
+					zap.Int("dynamic_tools", len(dynamic)),
+					zap.Strings("static_tool_names", collectToolNames(ctx, static)))
 			}
 		}
 	}

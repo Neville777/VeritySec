@@ -1116,8 +1116,7 @@ func robotCommandPermission(text string) (string, bool) {
 		return "config:read", true
 	case text == robotCmdProjects || text == robotCmdProjectsList || text == "projects":
 		return "project:read", true
-	case text == robotCmdVulnAlerts || strings.HasPrefix(text, robotCmdVulnAlerts+" "),
-		text == "vuln alerts" || strings.HasPrefix(text, "vuln alerts "):
+	case isVulnerabilityAlertsCommand(text):
 		return "vulnerability:read", true
 	case text == robotCmdUnbindProject || text == "unbind project",
 		strings.HasPrefix(text, robotCmdNewProject+" "), strings.HasPrefix(text, "new project "),
@@ -1126,6 +1125,25 @@ func robotCommandPermission(text string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// vulnerabilityAlertsArg accepts the canonical spaced command and the hyphen/underscore aliases
+// used by the usage text and older clients.
+func vulnerabilityAlertsArg(text string) (string, bool) {
+	for _, prefix := range []string{robotCmdVulnAlerts, "vuln alerts", "vuln-alert", "vuln_alert"} {
+		if text == prefix {
+			return "", true
+		}
+		if strings.HasPrefix(text, prefix+" ") {
+			return strings.TrimSpace(text[len(prefix)+1:]), true
+		}
+	}
+	return "", false
+}
+
+func isVulnerabilityAlertsCommand(text string) bool {
+	_, ok := vulnerabilityAlertsArg(text)
+	return ok
 }
 
 func (h *RobotHandler) cmdBindUser(platform, userID, code string) string {
@@ -1262,12 +1280,9 @@ func (h *RobotHandler) handleRobotCommand(platform, userID, text string) (string
 		}
 	}
 	switch {
-	case text == robotCmdVulnAlerts || text == "vuln alerts":
-		return h.cmdVulnerabilityAlerts(platform, userID, ""), true
-	case strings.HasPrefix(text, robotCmdVulnAlerts+" "):
-		return h.cmdVulnerabilityAlerts(platform, userID, strings.TrimSpace(text[len(robotCmdVulnAlerts)+1:])), true
-	case strings.HasPrefix(text, "vuln alerts "):
-		return h.cmdVulnerabilityAlerts(platform, userID, strings.TrimSpace(text[len("vuln alerts "):])), true
+	case isVulnerabilityAlertsCommand(text):
+		arg, _ := vulnerabilityAlertsArg(text)
+		return h.cmdVulnerabilityAlerts(platform, userID, arg), true
 	case text == robotCmdHelp || text == "help" || text == "？" || text == "?":
 		return h.cmdHelp(platform, userID), true
 	case text == robotCmdIdentity || text == "whoami":

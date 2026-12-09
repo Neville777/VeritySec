@@ -390,6 +390,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 	var output string
 	var err error
 	spill := e.spillOptsFromContext(ctx)
+	spill.ToolName = toolName
 	// If the upper layer provided a stdout/stderr incremental callback, or we are inside an MCP execution, read and call back while executing.
 	if cb, ok := ctx.Value(ToolOutputCallbackCtxKey).(ToolOutputCallback); (ok && cb != nil) || mcp.MCPExecutionIDFromContext(ctx) != "" {
 		cb = e.wrapToolOutputCallback(ctx, cb)
@@ -1093,6 +1094,7 @@ func (e *Executor) executeSystemCommand(ctx context.Context, args map[string]int
 	var output string
 	var err error
 	spill := e.spillOptsFromContext(ctx)
+	spill.ToolName = "exec"
 	// If the upper layer provided a tool output incremental callback, or we are inside an MCP execution, read streaming while executing.
 	if cb, ok := ctx.Value(ToolOutputCallbackCtxKey).(ToolOutputCallback); (ok && cb != nil) || mcp.MCPExecutionIDFromContext(ctx) != "" {
 		cb = e.wrapToolOutputCallback(ctx, cb)
@@ -1298,6 +1300,10 @@ func finalizeJoinedBoundedOutputs(stdout, stderr *boundedOutputCollector, maxByt
 	}
 	if truncated && maxBytes > 0 {
 		if path != "" {
+			opts := tee.SpillOpts()
+			if summary, ok := tooloutput.SummarizeArtifact(opts.ToolName, path, maxBytes, opts); ok {
+				return summary
+			}
 			return tooloutput.FormatPersistedFromFile(path, seen, maxBytes)
 		}
 		if len(joined) > maxBytes {
@@ -1327,6 +1333,10 @@ func finalizeBoundedOutput(collector *boundedOutputCollector, maxBytes int, tee 
 	}
 	if collector.truncated && maxBytes > 0 {
 		if path != "" {
+			opts := tee.SpillOpts()
+			if summary, ok := tooloutput.SummarizeArtifact(opts.ToolName, path, maxBytes, opts); ok {
+				return summary
+			}
 			return tooloutput.FormatPersistedFromFile(path, collector.seenBytes, maxBytes)
 		}
 		return truncateStringBytes(collector.String(), maxBytes)

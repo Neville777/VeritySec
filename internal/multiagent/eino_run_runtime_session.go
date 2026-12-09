@@ -200,6 +200,39 @@ func (s *einoRunRuntimeSession) FinishTokenBudgetExhausted(used, budget int) *Ru
 	return res
 }
 
+// FinishTokenBudgetPaused ends the run cleanly when high token use coincides with stalled
+// progress. The partial result is preserved so the investigation can continue.
+func (s *einoRunRuntimeSession) FinishTokenBudgetPaused(used, budget int) *RunResult {
+	if s == nil || s.resultBuilder == nil {
+		return &RunResult{Status: RunStatusTokenBudgetPaused}
+	}
+	explanation := fmt.Sprintf("Run paused: token consumption is high (%d tokens used) and no new tool results arrived for several model calls (run_token_pause_budget=%d). Work completed so far is preserved; send a follow-up message to continue, or raise agent.run_token_pause_budget.", used, budget)
+	err := fmt.Errorf("%w: used %d, pause budget %d", errRunTokenBudgetPaused, used, budget)
+	if p := s.pending(); p != nil {
+		p.FlushAsFailed(err)
+	}
+	if s.progress != nil {
+		s.progress(RunStatusTokenBudgetPaused, explanation, map[string]interface{}{
+			"conversationId": s.conversationID,
+			"source":         "eino",
+			"orchestration":  s.orchMode,
+			"tokensUsed":     used,
+			"runPauseBudget": budget,
+		})
+	}
+	s.emitUsageSummary("token_budget_paused")
+	res := s.resultBuilder.BuildFinal()
+	if strings.TrimSpace(res.Response) == "" || res.Response == s.emptyHint {
+		res.Response = explanation
+	} else {
+		res.Response += "\n\n" + explanation
+	}
+	res.LastAgentTraceOutput = res.Response
+	res.Status = RunStatusTokenBudgetPaused
+	res.CompletionReason = RunStatusTokenBudgetPaused
+	return res
+}
+
 func (s *einoRunRuntimeSession) takePartial(err error) (*RunResult, error) {
 	if s == nil || s.resultBuilder == nil {
 		return nil, err

@@ -386,6 +386,85 @@ build_go_project_quiet() {
     rm -f "$GO_BUILD_LOG"
 }
 
+# Run via Docker with all required volume mounts and permissions
+run_docker() {
+    USE_HTTPS=0
+    DOCKER_ARGS=()
+    for arg in "$@"; do
+        if [ "$arg" = "--https" ]; then
+            USE_HTTPS=1
+            continue
+        fi
+        if [ "$arg" = "--http" ]; then
+            USE_HTTPS=0
+            continue
+        fi
+        DOCKER_ARGS+=("$arg")
+    done
+
+    if ! command -v docker >/dev/null 2>&1; then
+        error "docker not found; install Docker first"
+        exit 1
+    fi
+
+    # Ensure host directories exist
+    mkdir -p "$ROOT_DIR/data" "$ROOT_DIR/log" "$ROOT_DIR/chat_uploads"
+    mkdir -p "$ROOT_DIR/skills/.eino/plantask"
+    mkdir -p "$ROOT_DIR/tmp/reduction" "$ROOT_DIR/tmp/workspace" "$ROOT_DIR/tmp/c2"
+
+    # Reclaim any files written by the container as root back to the current user
+    info "Setting permissions on mounted directories..."
+    sudo chown -R "$(id -u):$(id -g)" \
+        "$ROOT_DIR/data" "$ROOT_DIR/log" "$ROOT_DIR/chat_uploads" \
+        "$ROOT_DIR/skills" "$ROOT_DIR/agents" "$ROOT_DIR/tmp" 2>/dev/null || true
+
+    chmod o+r  "$ROOT_DIR/config.yaml"
+    chmod -R o+rwx "$ROOT_DIR/data" "$ROOT_DIR/log" "$ROOT_DIR/chat_uploads" \
+                   "$ROOT_DIR/skills" "$ROOT_DIR/agents" \
+                   "$ROOT_DIR/tmp" 2>/dev/null || true
+    success "Permissions set"
+
+    # Build image
+    info "Building Docker image..."
+    docker build -t veritysec "$ROOT_DIR"
+    success "Image built"
+
+    # Remove existing container if present
+    docker rm -f veritysec 2>/dev/null || true
+
+    # Compose the run command
+    DOCKER_CMD=(
+        docker run -d
+        --name veritysec
+        -p 8765:8765
+        -e TLS_ENABLED=false
+        -v "$ROOT_DIR/config.yaml:/app/config.yaml:ro"
+        -v "$ROOT_DIR/data:/app/data"
+        -v "$ROOT_DIR/log:/app/log"
+        -v "$ROOT_DIR/skills:/app/skills"
+        -v "$ROOT_DIR/agents:/app/agents"
+        -v "$ROOT_DIR/chat_uploads:/app/chat_uploads"
+        -v "$ROOT_DIR/tmp:/app/tmp"
+        -v /var/run/docker.sock:/var/run/docker.sock
+        -e "SILK_API_KEY=${SILK_API_KEY}"
+    )
+
+    if [ "${#DOCKER_ARGS[@]}" -gt 0 ]; then
+        DOCKER_CMD+=("${DOCKER_ARGS[@]}")
+    fi
+
+    DOCKER_CMD+=(veritysec)
+
+    "${DOCKER_CMD[@]}"
+
+    sleep 3
+    echo ""
+    info "Container logs:"
+    docker logs veritysec 2>&1 | tail -20
+    echo ""
+    success "VeritySec running at http://localhost:8765"
+}
+
 # Check whether a rebuild is needed
 need_rebuild() {
     if [ ! -f "$BINARY_NAME" ]; then
@@ -409,6 +488,11 @@ main() {
     RESET_ADMIN_PASSWORD=0
     FORWARD_ARGS=()
     for arg in "$@"; do
+        if [ "$arg" = "--docker" ]; then
+            shift
+            run_docker "$@"
+            exit 0
+        fi
         if [ "$arg" = "--http" ]; then
             USE_HTTPS=0
             continue

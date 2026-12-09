@@ -296,6 +296,9 @@ func runEinoADKAgentLoop(ctx context.Context, args *einoADKRunLoopArgs, baseMsgs
 			continue
 		}
 		if ev.Err != nil {
+			if used, budget, paused := args.TokenGuard.Paused(); paused {
+				return session.FinishTokenBudgetPaused(used, budget), nil
+			}
 			if used, budget, tripped := args.TokenGuard.Tripped(); tripped {
 				return session.FinishTokenBudgetExhausted(used, budget), nil
 			}
@@ -319,6 +322,9 @@ func runEinoADKAgentLoop(ctx context.Context, args *einoADKRunLoopArgs, baseMsgs
 
 		if handledStream, streamRecvErr := drain.HandleAssistantStream(mv, ev.AgentName); handledStream {
 			if streamRecvErr != nil {
+				if used, budget, paused := args.TokenGuard.Paused(); paused {
+					return session.FinishTokenBudgetPaused(used, budget), nil
+				}
 				if used, budget, tripped := args.TokenGuard.Tripped(); tripped {
 					return session.FinishTokenBudgetExhausted(used, budget), nil
 				}
@@ -402,6 +408,8 @@ func isMCPBackgroundWaitResult(content string) bool {
 		strings.Contains(text, `"status": "queued"`) || strings.Contains(text, `"status":"queued"`)
 	hasSoftWaitSignal := strings.Contains(text, "tool has been submitted for background execution") ||
 		strings.Contains(text, "this wait has reached") ||
+		strings.Contains(text, "current wait has reached") ||
+		strings.Contains(text, "wait has reached") ||
 		strings.Contains(text, "wait_timeout:") ||
 		strings.Contains(text, "background execution") ||
 		strings.Contains(text, "still running") ||

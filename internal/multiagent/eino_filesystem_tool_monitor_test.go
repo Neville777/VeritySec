@@ -161,8 +161,14 @@ func TestEinoAgenticFilesystemWrapperCapturesArgumentsAndSpillsResult(t *testing
 	if args["file_path"] != "/tmp/requirements.txt" {
 		t.Fatalf("captured args = %#v", args)
 	}
-	if !strings.Contains(result, "<persisted-output>") || !strings.Contains(result, "Full output saved to:") {
-		t.Fatalf("expected persisted-output summary, got %q", result)
+	if strings.Contains(result, "<persisted-output>") {
+		t.Fatalf("read_file must return an in-place bounded view, not a new pointer: %q", result)
+	}
+	if !strings.Contains(result, "offset=") || !strings.Contains(result, "limit=200") {
+		t.Fatalf("expected offset/limit guidance, got %q", result)
+	}
+	if !strings.Contains(result, "/tmp/requirements.txt") {
+		t.Fatalf("expected the original file path in guidance, got %q", result)
 	}
 	if len(result) > 400 {
 		t.Fatalf("summary exceeded max bytes: len=%d", len(result))

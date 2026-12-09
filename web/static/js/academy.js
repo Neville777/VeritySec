@@ -4,10 +4,12 @@
     var currentTab = 'paths';
     var loaded = false;
     var navStack = [];
+    var currentLesson = null; // { id, courseId, pathId }
 
     function api(method, path, body) {
         var opts = { method: method, headers: { 'Content-Type': 'application/json' } };
-        var token = localStorage.getItem('auth_token');
+        var _stored = localStorage.getItem('veritysec-auth');
+        var token = _stored ? (JSON.parse(_stored).token || null) : null;
         if (token) opts.headers['Authorization'] = 'Bearer ' + token;
         if (body) opts.body = JSON.stringify(body);
         return fetch('/api/academy' + path, opts).then(function (r) {
@@ -228,9 +230,14 @@
     // ===== Lesson Detail =====
     function openLesson(id, courseId, pathId) {
         showDetail('<div style="color:var(--text-muted);padding:20px;">Loading lesson...</div>');
-        Promise.all([api('GET', '/lessons/' + id), api('GET', '/lessons/' + id + '/exercises')]).then(function (r) {
+        currentLesson = { id: id, courseId: courseId, pathId: pathId };
+        Promise.all([api('GET', '/lessons/' + id), api('GET', '/lessons/' + id + '/exercises'), api('GET', '/progress')]).then(function (r) {
             var l = r[0].lesson || r[0];
             var exercises = r[1].exercises || [];
+            var allProgress = r[2].progress || [];
+            // Build a map of exercise_id -> progress record for quick lookup
+            var progressMap = {};
+            allProgress.forEach(function (p) { progressMap[p.exercise_id] = p; });
             var content = jsonParse(l.content_json, {});
 
             var html = backBtn('Back to course', "academyOpenCourse('" + courseId + "','" + pathId + "')");
@@ -296,8 +303,16 @@
 
                     // Action buttons
                     html += '<div style="display:flex;gap:6px;margin-top:10px;">';
-                    html += btn('Start Exercise', "academyStartExercise('" + ex.id + "')", 'btn-primary btn-small');
-                    html += btn('Submit', "academySubmitExercise('" + ex.id + "')", 'btn-secondary btn-small');
+                    var prog = progressMap[ex.id];
+                    var progStatus = prog ? prog.status : 'not_started';
+                    if (progStatus === 'completed' || progStatus === 'passed') {
+                        html += '<span style="font-size:12px;padding:4px 10px;border-radius:4px;background:#22c55e22;color:#22c55e;font-weight:600;">&#10003; Completed</span>';
+                        html += btn('Review', "academyOpenExercise('" + ex.id + "','" + id + "','" + courseId + "','" + pathId + "')", 'btn-secondary btn-small');
+                    } else if (progStatus === 'in_progress') {
+                        html += btn('&#9654; Continue Exercise', "academyOpenExercise('" + ex.id + "','" + id + "','" + courseId + "','" + pathId + "')", 'btn-primary btn-small');
+                    } else {
+                        html += btn('Start Exercise', "academyStartExercise('" + ex.id + "','" + id + "','" + courseId + "','" + pathId + "')", 'btn-primary btn-small');
+                    }
                     html += btn('Practice in Chat', "academyStartChat('" + esc(ex.title).replace(/'/g, "\\'") + "')", 'btn-secondary btn-small');
                     html += '</div>';
                     html += '</div>';
@@ -633,8 +648,99 @@
     }
 
     // Exercise actions
-    function startExercise(id) {
-        api('POST', '/exercises/' + id + '/start', {}).then(function () { notify('Exercise started — good luck!', 'success'); }).catch(function (e) { notify(e.message, 'error'); });
+    function startExercise(id, lessonId, courseId, pathId) {
+        api('POST', '/exercises/' + id + '/start', {}).then(function () {
+            var lid = lessonId || (currentLesson && currentLesson.id);
+            var cid = courseId || (currentLesson && currentLesson.courseId);
+            var pid = pathId || (currentLesson && currentLesson.pathId);
+            openExercise(id, lid, cid, pid);
+        }).catch(function (e) { notify(e.message, 'error'); });
+    }
+
+    function openExercise(id, lessonId, courseId, pathId) {
+        showDetail('<div style="color:var(--text-muted);padding:20px;">Loading exercise...</div>');
+        Promise.all([api('GET', '/exercises/' + id), api('GET', '/exercises/' + id + '/progress')]).then(function (r) {
+            var ex = r[0].exercise || r[0];
+            var prog = r[1].progress || r[1] || {};
+            var hints = jsonParse(ex.hints_json, []);
+            var tools = jsonParse(ex.expected_tools_json, []);
+            var instructions = jsonParse(ex.instructions_json, []);
+            var status = prog.status || 'in_progress';
+            var statusColor = { completed: '#22c55e', passed: '#22c55e', in_progress: '#f59e0b', failed: '#ef4444' }[status] || '#94a3b8';
+
+            var html = backBtn('Back to lesson', "academyOpenLesson('" + lessonId + "','" + courseId + "','" + pathId + "')");
+
+            // Header
+            html += '<div style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:12px;padding:24px;margin-bottom:16px;">';
+            html += '<div style="display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap;">';
+            html += '<div style="flex:1;">';
+            html += '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-muted);margin-bottom:6px;">Exercise</div>';
+            html += '<h2 style="margin:0 0 6px;font-size:20px;">' + esc(ex.title) + '</h2>';
+            if (ex.description) html += '<p style="font-size:14px;color:var(--text-secondary);margin:0 0 10px;">' + esc(ex.description) + '</p>';
+            html += '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">';
+            if (ex.exercise_type) html += '<span style="font-size:12px;padding:2px 8px;border-radius:4px;background:var(--border-color);color:var(--text-secondary);">' + esc(ex.exercise_type) + '</span>';
+            if (ex.points) html += '<span style="font-size:13px;font-weight:600;color:var(--accent-color);">&#9733; ' + ex.points + ' pts</span>';
+            if (ex.max_attempts) html += '<span style="font-size:12px;color:var(--text-muted);">max ' + ex.max_attempts + ' attempts</span>';
+            if (prog.attempts) html += '<span style="font-size:12px;color:var(--text-muted);">attempt ' + prog.attempts + '</span>';
+            html += '</div></div>';
+            // Status badge
+            html += '<div style="text-align:center;min-width:80px;">';
+            html += '<div style="font-size:28px;margin-bottom:4px;">' + ({ completed: '✅', passed: '✅', in_progress: '⚡', failed: '❌' }[status] || '⚡') + '</div>';
+            html += '<div style="font-size:11px;font-weight:600;color:' + statusColor + ';text-transform:uppercase;">' + status.replace('_', ' ') + '</div>';
+            html += '</div></div></div>';
+
+            // Objective
+            if (ex.objective) {
+                html += '<div style="background:var(--accent-color)11;border-left:3px solid var(--accent-color);border-radius:0 8px 8px 0;padding:12px 16px;margin-bottom:16px;">';
+                html += '<div style="font-size:11px;font-weight:600;color:var(--accent-color);text-transform:uppercase;margin-bottom:4px;">Objective</div>';
+                html += '<div style="font-size:14px;">' + esc(ex.objective) + '</div></div>';
+            }
+
+            // Instructions
+            if (instructions.length) {
+                html += '<div style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:8px;padding:16px;margin-bottom:16px;">';
+                html += '<div style="font-size:13px;font-weight:600;margin-bottom:10px;">Instructions</div>';
+                html += '<ol style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;">';
+                instructions.forEach(function (inst) {
+                    html += '<li style="font-size:14px;color:var(--text-secondary);">' + esc(typeof inst === 'string' ? inst : inst.text || JSON.stringify(inst)) + '</li>';
+                });
+                html += '</ol></div>';
+            }
+
+            // Tools
+            if (tools.length) {
+                html += '<div style="margin-bottom:16px;">';
+                html += '<div style="font-size:12px;font-weight:600;color:var(--text-muted);margin-bottom:6px;">SUGGESTED TOOLS</div>';
+                html += '<div style="display:flex;gap:6px;flex-wrap:wrap;">';
+                tools.forEach(function (t) {
+                    html += '<span style="font-size:12px;padding:4px 10px;border-radius:4px;background:var(--accent-color)22;color:var(--accent-color);font-weight:500;">' + esc(typeof t === 'string' ? t : t.name || JSON.stringify(t)) + '</span>';
+                });
+                html += '</div></div>';
+            }
+
+            // Hints
+            if (hints.length) {
+                html += '<details style="margin-bottom:16px;background:var(--card-bg);border:1px solid var(--border-color);border-radius:8px;padding:12px 16px;">';
+                html += '<summary style="font-size:13px;font-weight:600;cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;">&#128161; Show hints (' + hints.length + ')</summary>';
+                html += '<ul style="margin:10px 0 0;padding-left:20px;display:flex;flex-direction:column;gap:6px;">';
+                hints.forEach(function (h) {
+                    html += '<li style="font-size:13px;color:var(--text-secondary);">' + esc(typeof h === 'string' ? h : h.text || JSON.stringify(h)) + '</li>';
+                });
+                html += '</ul></details>';
+            }
+
+            // Action buttons
+            html += '<div style="display:flex;gap:10px;flex-wrap:wrap;">';
+            if (status !== 'completed' && status !== 'passed') {
+                html += btn('&#128221; Submit Answer', "academySubmitExercise('" + id + "')", 'btn-primary');
+            } else {
+                html += '<div style="padding:8px 16px;border-radius:6px;background:#22c55e22;color:#22c55e;font-weight:600;font-size:14px;">&#10003; Exercise Complete</div>';
+            }
+            html += btn('&#128172; Practice in Chat', "academyStartChat('" + esc(ex.title).replace(/'/g, "\\'") + "')", 'btn-secondary');
+            html += '</div>';
+
+            showDetail(html);
+        }).catch(function (e) { showDetail('<div style="color:var(--danger-color);padding:20px;">Failed: ' + esc(e.message) + '</div>'); });
     }
 
     function submitExercise(id) {
@@ -664,7 +770,8 @@
 
     // Chat integration
     function startLearningChat(title, promptText) {
-        var token = localStorage.getItem('auth_token');
+        var _stored = localStorage.getItem('veritysec-auth');
+        var token = _stored ? (JSON.parse(_stored).token || null) : null;
         var headers = { 'Content-Type': 'application/json' };
         if (token) headers['Authorization'] = 'Bearer ' + token;
         fetch('/api/conversations', { method: 'POST', headers: headers, body: JSON.stringify({ title: 'Learn: ' + title }) })
@@ -721,6 +828,7 @@
     window.academyOpenPath = openPath;
     window.academyOpenCourse = openCourse;
     window.academyOpenLesson = openLesson;
+    window.academyOpenExercise = openExercise;
     window.academyBackToList = showTabs;
     window.academyEnroll = enroll;
     window.academyCreatePath = createPath;

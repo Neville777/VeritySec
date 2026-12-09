@@ -1,0 +1,109 @@
+package multiagent
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+const (
+	// readFilePointerMaxHops bounds <persisted-output> pointer chasing. Real chains are one
+	// hop (clear -> trunc); the extra hops cover older artifacts written by earlier builds.
+	readFilePointerMaxHops = 4
+	persistedSavedToMarker = "saved to: "
+)
+
+// readFilePathArg extracts the read_file file_path argument recorded by the execution binder.
+func readFilePathArg(args map[string]interface{}) string {
+	if len(args) == 0 {
+		return ""
+	}
+	for _, key := range []string{"file_path", "path"} {
+		if v, ok := args[key].(string); ok {
+			if p := strings.TrimSpace(v); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// persistedOutputPath extracts the target path from a <persisted-output> pointer. Both the
+// truncation notice ("Full output saved to:") and the clear notice ("Tool result saved to:")
+// share the "saved to: " marker.
+func persistedOutputPath(content string) (string, bool) {
+	if !strings.Contains(content, "<persisted-output>") {
+		return "", false
+	}
+	idx := strings.Index(content, persistedSavedToMarker)
+	if idx < 0 {
+		return "", false
+	}
+	rest := content[idx+len(persistedSavedToMarker):]
+	if nl := strings.IndexAny(rest, "\r\n<"); nl >= 0 {
+		rest = rest[:nl]
+	}
+	path := strings.TrimSpace(rest)
+	if path == "" {
+		return "", false
+	}
+	return path, true
+}
+
+// resolvePersistedOutput follows persisted-output pointers to the real content. Clearing an
+// already-spilled tool result stores the pointer itself in clear/<id>, so one read can land on
+// a pointer-of-pointer; resolving here keeps read_file from returning a path instead of content.
+func resolvePersistedOutput(content string, maxHops int) (string, string, bool) {
+	resolved := false
+	lastPath := ""
+	for hop := 0; hop < maxHops; hop++ {
+		path, ok := persistedOutputPath(content)
+		if !ok {
+			return content, lastPath, resolved
+		}
+		lastPath = path
+		data, err := os.ReadFile(path)
+		if err != nil || len(data) == 0 {
+			return content, lastPath, resolved
+		}
+		content = string(data)
+		resolved = true
+	}
+	return content, lastPath, resolved
+}
+
+// boundReadFileToolResult returns at most maxBytes for a read_file result. Unlike the generic
+// spill path, it does not create a new artifact: the file already exists on disk, so the model is
+// told to request another section of the same file with offset/limit. Re-reading without
+// offset/limit therefore yields the same bounded view instead of a fresh pointer each round.
+func boundReadFileToolResult(path, result string, maxBytes int) string {
+	if maxBytes <= 0 || result == "" {
+		return result
+	}
+	if resolved, finalPath, ok := resolvePersistedOutput(result, readFilePointerMaxHops); ok {
+		result = resolved
+		if finalPath != "" {
+			path = finalPath
+		}
+	} else if pointerPath, isPointer := persistedOutputPath(result); isPointer {
+		// The artifact is recorded but unreadable. Say so explicitly instead of handing the
+		// model another pointer to chase.
+		return fmt.Sprintf(
+			"Artifact unavailable: the persisted file at %q could not be read. Do not re-read this path. Continue without this output, or retrieve it by execution ID with query_execution_result / read_evidence.",
+			pointerPath,
+		)
+	}
+	if len(result) <= maxBytes {
+		return result
+	}
+	lines := strings.Count(result, "\n") + 1
+	target := strings.TrimSpace(path)
+	if target == "" {
+		target = "(the file you just read)"
+	}
+	marker := fmt.Sprintf(
+		"\n\n...[file view truncated: %d bytes, %d lines total. To read more, call read_file with file_path=%q, offset=<1-based line>, limit=200; do not re-read the whole file without offset/limit]...\n\n",
+		len(result), lines, target,
+	)
+	return truncateBytesWithMarker(result, maxBytes, marker)
+}

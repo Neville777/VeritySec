@@ -2534,6 +2534,9 @@ func updateMultiAgentConfig(doc *yaml.Node, cfg config.MultiAgentConfig) {
 	setFlowStringSliceInMap(mwNode, "model_failover_channels", dedupeTrimmedStringList(cfg.EinoMiddleware.ModelFailoverChannels))
 	setIntInMap(mwNode, "model_failover_max_retries", cfg.EinoMiddleware.ModelFailoverMaxRetries)
 	setFlowStringSliceInMap(mwNode, "tool_search_always_visible_tools", dedupeToolNameList(cfg.EinoMiddleware.ToolSearchAlwaysVisibleTools))
+	setIntInMap(mwNode, "tool_search_max_dynamic_tools", cfg.EinoMiddleware.ToolSearchMaxDynamicToolsEffective())
+	setIntInMap(mwNode, "tool_search_max_results", cfg.EinoMiddleware.ToolSearchMaxResultsEffective())
+	setIntInMap(mwNode, "investigation_action_gate_after", cfg.EinoMiddleware.InvestigationActionGateAfterEffective())
 }
 
 func dedupeToolNameList(in []string) []string {

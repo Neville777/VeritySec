@@ -172,13 +172,17 @@ func truncateRoundMessagesToTokenBudget(
 }
 
 type compactMessagesOpts struct {
-	maxTokens    int
-	counter      summarization.TokenCounterFunc
-	toolMaxBytes int
-	spillRef     string
-	aggressive   bool
-	logger       *zap.Logger
-	phase        string
+	maxTokens      int
+	counter        summarization.TokenCounterFunc
+	toolMaxBytes   int
+	spillRef       string
+	aggressive     bool
+	logger         *zap.Logger
+	phase          string
+	conversationID string
+	modelName      string
+	provider       string
+	trigger        string
 }
 
 func compactMessagesByDroppingRounds(
@@ -240,6 +244,11 @@ func compactMessagesByDroppingRounds(
 			if opts.logger != nil {
 				opts.logger.Warn("eino context compacted by dropping older rounds",
 					zap.String("phase", opts.phase),
+					zap.String("conversation_id", opts.conversationID),
+					zap.String("model", opts.modelName),
+					zap.String("provider", opts.provider),
+					zap.String("trigger", opts.trigger),
+					zap.Bool("reduced", true),
 					zap.Int("tokens_before", before),
 					zap.Int("tokens_after", after),
 					zap.Int("max_tokens", opts.maxTokens),
@@ -265,6 +274,11 @@ func compactMessagesByDroppingRounds(
 		if opts.logger != nil {
 			opts.logger.Warn("eino context still above budget after round compaction; passing through without local error",
 				zap.String("phase", opts.phase),
+				zap.String("conversation_id", opts.conversationID),
+				zap.String("model", opts.modelName),
+				zap.String("provider", opts.provider),
+				zap.String("trigger", opts.trigger),
+				zap.Bool("reduced", false),
 				zap.Int("tokens_before", before),
 				zap.Int("max_tokens", opts.maxTokens),
 				zap.Bool("aggressive", opts.aggressive),
@@ -286,6 +300,11 @@ func compactMessagesByDroppingRounds(
 	if opts.logger != nil {
 		opts.logger.Warn("eino context compacted by truncating latest round tool output",
 			zap.String("phase", opts.phase),
+			zap.String("conversation_id", opts.conversationID),
+			zap.String("model", opts.modelName),
+			zap.String("provider", opts.provider),
+			zap.String("trigger", opts.trigger),
+			zap.Bool("reduced", true),
 			zap.Int("tokens_before", before),
 			zap.Int("tokens_after", after),
 			zap.Int("max_tokens", opts.maxTokens),

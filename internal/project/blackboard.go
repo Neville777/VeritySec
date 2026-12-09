@@ -53,9 +53,9 @@ func BuildFactIndexBlock(db *database.DB, projectID string, cfg config.ProjectCo
 	allEdges, _ := db.ListProjectFactEdgesByProject(projectID)
 	allEdges = FilterCheckpointEdges(allEdges, facts)
 	_, incomingByTarget := indexEdgeGroupMaps(allEdges)
-	resume := buildResumeSection(db, projectID, facts)
 
 	maxRunes := cfg.FactIndexMaxRunesEffective()
+	resume := buildResumeSection(maxRunes, db, projectID, facts)
 	header := fmt.Sprintf("## Project Blackboard Index (project: %s, id: %s)\n", indexField(proj.Name), proj.ID)
 	if len(facts) == 0 {
 		content := header + "(no facts yet)\n" + factIndexFooterEmpty

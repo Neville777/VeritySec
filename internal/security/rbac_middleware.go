@@ -228,6 +228,18 @@ func permissionForRequest(method, fullPath string) string {
 		return "fofa:execute"
 	case strings.HasPrefix(path, "/user/api-keys"):
 		return "auth:self"
+	case strings.HasPrefix(path, "/admin/api-keys"):
+		// Installation-wide BYOK keys are configuration, not per-user keys.
+		return "config:write"
+	case path == "/access-requests":
+		// Listing pending access requests is an RBAC read; submission is handled by the public route.
+		return "rbac:read"
+	case strings.HasPrefix(path, "/access-requests/"):
+		// Reviewing an access request creates a user and grants a role.
+		return "rbac:write"
+	case strings.HasPrefix(path, "/tool-executions/"):
+		// Deterministic tool observations are engagement evidence; the handler enforces project access.
+		return "project:read"
 	case strings.HasPrefix(path, "/cves"):
 		return crudPermission(method, "vulnerability")
 	case strings.HasPrefix(path, "/mitre"):
@@ -237,6 +249,10 @@ func permissionForRequest(method, fullPath string) string {
 	case strings.HasPrefix(path, "/poc-validations"):
 		return crudPermission(method, "vulnerability")
 	case strings.HasPrefix(path, "/cicd"):
+		if method == http.MethodDelete {
+			// CI/CD tokens are configuration; there is no separate config:delete capability.
+			return "config:write"
+		}
 		return crudPermission(method, "config")
 	case strings.HasPrefix(path, "/autofix"):
 		return crudPermission(method, "vulnerability")
@@ -244,6 +260,11 @@ func permissionForRequest(method, fullPath string) string {
 		return crudPermission(method, "project")
 	case strings.HasPrefix(path, "/hypotheses"):
 		return crudPermission(method, "project")
+	case strings.HasPrefix(path, "/investigations"):
+		if method == http.MethodGet || method == http.MethodHead {
+			return "project:read"
+		}
+		return "project:write"
 	case strings.HasPrefix(path, "/academy"):
 		return "dashboard:read"
 	default:

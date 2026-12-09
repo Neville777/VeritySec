@@ -3,9 +3,9 @@ package handler
 import (
 	"strings"
 
+	"go.uber.org/zap"
 	"veritysec/internal/multiagent"
 	"veritysec/internal/project"
-	"go.uber.org/zap"
 )
 
 // User input is carried by the message history; after compression, the summarization instructions keep the key constraints.
@@ -23,6 +23,9 @@ func (h *AgentHandler) agentSessionContextBlock(conversationID string) string {
 	}
 	if rb := resumeSystemBlock(conversationID); rb != "" {
 		parts = append(parts, rb)
+	}
+	if ib := investigationContextBlock(h.db, conversationID); ib != "" {
+		parts = append(parts, ib)
 	}
 	return strings.Join(parts, "\n\n")
 }

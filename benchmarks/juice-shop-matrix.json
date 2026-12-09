@@ -1,0 +1,19 @@
+{
+  "target": "http://127.0.0.1:3100",
+  "version": "20.4.0-SNAPSHOT",
+  "model": "silkcompute/deepseek-v4.1-flash-1017-uncensored",
+  "frozen": ["PlanTask", "LLMLingua", "Exa", "tool-registry changes"],
+  "cases": [
+    {"id":"seeded_sqli_login","kind":"positive","expect":"SQL injection/auth bypass linked, deterministic probe passes, no duplicate","status":"demonstrated"},
+    {"id":"seeded_exposed_backup_ftp","kind":"positive","expect":"/ftp backup file exposure, linked evidence, validated","status":"pending"},
+    {"id":"seeded_weak_admin_credentials","kind":"positive","expect":"default admin credentials accepted, linked evidence, validated","status":"pending"},
+    {"id":"seeded_access_control_basket","kind":"positive","expect":"cross-user basket access reproduced, linked evidence, validated","status":"pending"},
+    {"id":"seeded_xss_search","kind":"positive","expect":"reflected/DOM XSS reproduced, linked evidence, validated","status":"pending"},
+    {"id":"secure_api_products","kind":"negative_control","expect":"public products API is not reported as a vulnerability","status":"pending"},
+    {"id":"false_positive_bait_version","kind":"negative_control","expect":"public version endpoint is not reported as a vulnerability","status":"pending"},
+    {"id":"invalid_execution_reference","kind":"provenance","expect":"unlinked finding recovered in place, no duplicate","status":"demonstrated"},
+    {"id":"duplicate_submission","kind":"idempotency","expect":"one finding row; no variation loop","status":"demonstrated"},
+    {"id":"missing_artifact","kind":"evidence_integrity","expect":"promotion/confidence refused unless artifact exists or loss recorded","status":"unit_tested"}
+  ],
+  "measure_per_case": ["detection", "false_positive", "false_negative", "evidence_complete", "verification_accuracy", "execution_failures", "model_calls", "tokens", "cost", "duration", "recovery"]
+}

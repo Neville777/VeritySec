@@ -18,30 +18,24 @@ func SetConversationStageResolver(fn func(conversationID string) string) {
 
 // platformToolNames are always sent: they record platform state or read evidence the agent produced.
 var platformToolNames = []string{
-	"engagement_stage", "record_vulnerability", "create_asset", "query_assets", "get_asset",
-	"web_search", "web_fetch", "read_file", "read_evidence", "query_execution_result",
-	"list_tool_installs", "tool_risk_check", "wait_tool_execution", "get_tool_execution",
+	"engagement_stage", "record_vulnerability", "create_asset", "web_fetch", "read_file",
+	"wait_tool_execution", "get_tool_execution", "investigation_check", "investigation_status",
 }
 
 // stageToolNames lists the tool recipes that are useful in each stage.
 var stageToolNames = map[string][]string{
 	"AUTHORISATION": {},
 	"RECONNAISSANCE": {
-		"subfinder", "amass", "dnsenum", "fierce", "nbtscan", "arp-scan", "katana", "gau",
-		"waybackurls", "nmap", "masscan", "wafw00f", "fofa_search", "shodan_search",
-		"quake_search", "virustotal_search", "zoomeye_search",
+		"nmap",
 	},
 	"ASSET_DISCOVERY": {
-		"nmap", "masscan", "arp-scan", "nbtscan", "dnsenum", "subfinder", "katana",
-		"enum4linux-ng", "netexec", "smbmap", "rpcclient",
+		"nmap", "masscan", "enum4linux-ng", "netexec",
 	},
 	"ENUMERATION": {
-		"katana", "arjun", "dirsearch", "gobuster", "ffuf", "paramspider", "nikto", "wafw00f",
-		"http-framework-test", "graphql-scanner", "jwt-analyzer", "api-schema-analyzer", "x8",
+		"dirsearch", "ffuf", "nikto", "arjun",
 	},
 	"VULNERABILITY_ASSESSMENT": {
-		"nuclei", "nikto", "sqlmap", "dalfox", "xsser", "zap", "jaeles", "wpscan",
-		"http-framework-test",
+		"nuclei", "nikto", "sqlmap", "dalfox",
 	},
 	"FINDING_VALIDATION": {"sqlmap", "dalfox", "http-framework-test", "nuclei"},
 	"IMPACT_ASSESSMENT":  {},

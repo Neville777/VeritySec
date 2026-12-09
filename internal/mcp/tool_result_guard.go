@@ -7,6 +7,7 @@ const DefaultToolResultMaxBytes = 12000
 // ToolResultSpillConfig controls where oversized tool results are written on disk
 // before the in-memory/DB/agent-facing payload is truncated.
 type ToolResultSpillConfig struct {
+	ToolName       string
 	RootDir        string
 	ProjectID      string
 	ConversationID string
@@ -38,12 +39,24 @@ func NormalizeToolResultForStorageWithSpill(result *ToolResult, maxBytes int, sp
 			total += len(c.Text)
 		}
 	}
-	if total <= maxBytes {
+	if total <= maxBytes && total < tooloutput.SummaryMinBytes {
 		return out
 	}
-
 	full := ToolResultPlainText(out)
-	bound := tooloutput.BoundWithSpill(full, maxBytes, tooloutput.SpillOpts{
+	if out.IsError {
+		// Error and policy-block results must stay readable (the block marker may live at the
+		// tail), so bound them with the generic head/tail notice instead of summarizing.
+		if len(full) > maxBytes {
+			out.Content = []Content{{Type: "text", Text: tooloutput.BoundWithSpill(full, maxBytes, tooloutput.SpillOpts{
+				RootDir:        spill.RootDir,
+				ProjectID:      spill.ProjectID,
+				ConversationID: spill.ConversationID,
+				ExecutionID:    spill.ExecutionID,
+			})}}
+		}
+		return out
+	}
+	bound := tooloutput.SummarizeOrBound(spill.ToolName, full, maxBytes, tooloutput.SpillOpts{
 		RootDir:        spill.RootDir,
 		ProjectID:      spill.ProjectID,
 		ConversationID: spill.ConversationID,

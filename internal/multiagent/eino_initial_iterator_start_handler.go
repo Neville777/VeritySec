@@ -45,7 +45,7 @@ func (h *einoInitialIteratorStartHandler) emitTurnLoopTakeover() {
 	if h == nil || h.cfg.Progress == nil {
 		return
 	}
-	h.cfg.Progress("progress", "Eino TurnLoop persistent multi-turn runtime has taken over this conversation turn.", map[string]interface{}{
+	h.cfg.Progress("progress", "Eino TurnLoop persistent multi-turn runtime has taken over the current session.", map[string]interface{}{
 		"conversationId": h.cfg.ConversationID,
 		"source":         "eino",
 		"orchestration":  h.cfg.OrchMode,

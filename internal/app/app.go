@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
-	"veritysec/internal/toolinstall"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"github.com/cloudwego/eino/schema"
 	"net"
@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"veritysec/internal/toolinstall"
 
 	"veritysec/internal/agent"
 	"veritysec/internal/audit"
@@ -24,9 +25,9 @@ import (
 	"veritysec/internal/c2"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
-	"veritysec/internal/email"
 	"veritysec/internal/einomcp"
 	"veritysec/internal/einoobserve"
+	"veritysec/internal/email"
 	"veritysec/internal/handler"
 	"veritysec/internal/hitl"
 	"veritysec/internal/knowledge"
@@ -137,6 +138,64 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		if err := db.RecordModelCallUsageCost(conversationID, callIndex, usage, manifestJSON, costUSD); err != nil {
 			log.Logger.Warn("failed to record model call usage", zap.Error(err))
 		}
+		inputCap := cfg.Agent.MaxInputTokensPerCall
+		if inputCap <= 0 {
+			inputCap = cfg.OpenAI.MaxTotalTokens
+		}
+		cached := 0
+		reasoning := 0
+		prompt, completion, total := 0, 0, 0
+		if usage != nil {
+			prompt = usage.PromptTokens
+			completion = usage.CompletionTokens
+			total = usage.TotalTokens
+			cached = usage.PromptTokenDetails.CachedTokens
+			reasoning = usage.CompletionTokensDetails.ReasoningTokens
+		}
+		cost := 0.0
+		if costUSD != nil {
+			cost = *costUSD
+		}
+		var manifest struct {
+			SystemChars      int            `json:"system_chars"`
+			ToolDefChars     int            `json:"tool_def_chars"`
+			ToolDefCount     int            `json:"tool_def_count"`
+			ToolClassChars   map[string]int `json:"tool_class_chars"`
+			ToolClassCounts  map[string]int `json:"tool_class_counts"`
+			StaticToolCount  int            `json:"static_tool_count"`
+			DynamicToolCount int            `json:"dynamic_tool_count"`
+		}
+		_ = json.Unmarshal([]byte(manifestJSON), &manifest)
+		systemTokensEst := (manifest.SystemChars + 3) / 4
+		toolSchemaTokensEst := (manifest.ToolDefChars + 3) / 4
+		conversationTokensEst := prompt - systemTokensEst - toolSchemaTokensEst
+		if conversationTokensEst < 0 {
+			conversationTokensEst = 0
+		}
+		log.Logger.Info("model call usage",
+			zap.String("conversation_id", conversationID),
+			zap.Int("call_index", callIndex),
+			zap.String("model", cfg.OpenAI.Model),
+			zap.String("provider", cfg.OpenAI.Provider),
+			zap.Int("prompt_tokens", prompt),
+			zap.Int("cached_input_tokens", cached),
+			zap.Int("completion_tokens", completion),
+			zap.Int("reasoning_tokens", reasoning),
+			zap.Int("total_tokens", total),
+			zap.Int("input_cap_tokens", inputCap),
+			zap.Bool("over_input_cap", inputCap > 0 && prompt > inputCap),
+			zap.Int("system_tokens_est", systemTokensEst),
+			zap.Int("tool_schema_tokens_est", toolSchemaTokensEst),
+			zap.Int("tool_schema_count", manifest.ToolDefCount),
+			zap.Int("tool_schema_static_count", manifest.StaticToolCount),
+			zap.Int("tool_schema_dynamic_count", manifest.DynamicToolCount),
+			zap.Any("tool_schema_class_chars", manifest.ToolClassChars),
+			zap.Any("tool_schema_class_counts", manifest.ToolClassCounts),
+			zap.Int("conversation_tokens_est", conversationTokensEst),
+			zap.Float64("cost_usd", cost),
+			zap.String("context_manifest", manifestJSON),
+		)
+		_ = db.RecordInvestigationUsage(conversationID, prompt, completion, cached, total, cost)
 	}
 
 	// auth manager (mount RBAC after database init)
@@ -217,6 +276,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 
 	// register vulnerability recording tools
 	registerVulnerabilityTools(mcpServer, db, log.Logger)
+	registerInvestigationTools(mcpServer, db)
 	registerHypothesisTools(mcpServer, db, log.Logger)
 	registerAssetTools(mcpServer, db, log.Logger)
 	registerProjectFactTools(mcpServer, db, cfg, log.Logger)
@@ -480,6 +540,11 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 
 	// create handlers
 	agentHandler := handler.NewAgentHandler(agent, db, cfg, log.Logger)
+	SetInvestigationCompletionHook(func(conversationID string) {
+		if agentHandler != nil && agentHandler.TaskManager() != nil {
+			_, _ = agentHandler.TaskManager().CancelTask(conversationID, handler.ErrTaskCancelled)
+		}
+	})
 	agentHandler.SetAudit(auditSvc)
 	agentHandler.SetAgentsMarkdownDir(agentsDir)
 	// if the knowledge base is enabled, set the knowledge base manager on the AgentHandler so retrieval logs can be recorded
@@ -497,6 +562,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	authHandler.SetAudit(auditSvc)
 	attackChainHandler := handler.NewAttackChainHandler(db, &cfg.OpenAI, log.Logger)
 	vulnerabilityHandler := handler.NewVulnerabilityHandler(db, log.Logger)
+	investigationHandler := handler.NewInvestigationHandler(db)
 	vulnerabilityHandler.SetTaskStateProvider(agentHandler)
 	vulnerabilityHandler.SetVerifier(&database.EvidenceStore{Root: filepath.Join(filepath.Dir(dbPath), "evidence")}, cfg)
 	assetHandler := handler.NewAssetHandler(db, log.Logger)
@@ -633,6 +699,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	// set the vulnerability tool registrar (built-in tool, must be set)
 	vulnerabilityRegistrar := func() error {
 		registerVulnerabilityTools(mcpServer, db, log.Logger)
+		registerInvestigationTools(mcpServer, db)
 		registerHypothesisTools(mcpServer, db, log.Logger)
 		registerAssetTools(mcpServer, db, log.Logger)
 		registerProjectFactTools(mcpServer, db, cfg, log.Logger)
@@ -739,6 +806,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		attackChainHandler,
 		app, // pass the App instance so knowledgeHandler can be fetched dynamically
 		vulnerabilityHandler,
+		investigationHandler,
 		assetHandler,
 		projectHandler,
 		engagementHandler,
@@ -1059,6 +1127,7 @@ func setupRoutes(
 	attackChainHandler *handler.AttackChainHandler,
 	app *App, // pass the App instance so knowledgeHandler can be fetched dynamically
 	vulnerabilityHandler *handler.VulnerabilityHandler,
+	investigationHandler *handler.InvestigationHandler,
 	assetHandler *handler.AssetHandler,
 	projectHandler *handler.ProjectHandler,
 	engagementHandler *handler.EngagementHandler,
@@ -1511,6 +1580,16 @@ func setupRoutes(
 		protected.POST("/vulnerabilities/:id/claims/:claimId/evidence", vulnerabilityHandler.LinkClaimEvidence)
 		protected.PUT("/vulnerabilities/:id/claims/:claimId", vulnerabilityHandler.UpdateClaim)
 		protected.POST("/vulnerabilities/:id/verify", vulnerabilityHandler.VerifyFinding)
+		protected.POST("/vulnerabilities/:id/verify-http", vulnerabilityHandler.VerifyFindingHTTP)
+		protected.POST("/investigations", security.RequirePermission("project:write"), investigationHandler.Create)
+		protected.GET("/investigations/:id", security.RequirePermission("project:read"), investigationHandler.Get)
+		protected.POST("/investigations/:id/checks/:checkId", security.RequirePermission("project:write"), investigationHandler.SetCheck)
+		protected.POST("/investigations/:id/finalize", security.RequirePermission("project:write"), investigationHandler.Finalize)
+		protected.GET("/investigations/:id/events", security.RequirePermission("project:read"), investigationHandler.ListEvents)
+		protected.GET("/investigations/:id/objectives", security.RequirePermission("project:read"), investigationHandler.ListObjectives)
+		protected.POST("/investigations/:id/objectives", security.RequirePermission("project:write"), investigationHandler.AddObjective)
+		protected.POST("/investigations/:id/objectives/:objectiveId/approve", security.RequirePermission("project:write"), investigationHandler.ApproveObjective)
+		protected.POST("/investigations/:id/assess", security.RequirePermission("project:read"), investigationHandler.Assess)
 		protected.GET("/vulnerabilities/:id/verification", vulnerabilityHandler.GetVerification)
 
 		// project management and fact blackboard

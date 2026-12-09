@@ -7,34 +7,78 @@ import (
 	"sync/atomic"
 
 	"veritysec/internal/config"
+	"veritysec/internal/database"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/prebuilt/planexecute"
 	"github.com/cloudwego/eino/schema"
+	"go.uber.org/zap"
 )
+
+// runBudgetReserveTokens is held back for final reporting/checkpointing. The guard trips before
+// the investigation can knowingly spend the reserve on another full model call.
+const runBudgetReserveTokens = 8192
+
+// investigationBudgetConfig applies the remaining investigation-wide budget to a run segment. A
+// continuation therefore consumes from the same investigation budget instead of resetting it.
+func investigationBudgetConfig(cfg *config.Config, db *database.DB, conversationID string) *config.Config {
+	if cfg == nil || db == nil {
+		return cfg
+	}
+	budget, used, ok := db.InvestigationRemainingBudget(conversationID)
+	if !ok {
+		return cfg
+	}
+	remaining := budget - used
+	if remaining < 1 {
+		remaining = 1
+	}
+	cp := *cfg
+	cp.Agent.RunTokenBudget = remaining
+	cp.Agent.RunTokenWarningBudget = remaining * 7 / 10
+	cp.Agent.RunTokenPauseBudget = remaining * 84 / 100
+	return &cp
+}
 
 // RunStatusTokenBudgetExhausted is the RunResult.Status / progress event name used when a run is
 // ended because its cumulative provider-reported tokens exceeded agent.run_token_budget.
 const RunStatusTokenBudgetExhausted = "token_budget_exhausted"
 
+// RunStatusTokenBudgetPaused ends a run when consumption is high and tool-result progress has
+// stalled for several consecutive model calls. It is recoverable: the user can continue the run.
+const RunStatusTokenBudgetPaused = "token_budget_paused"
+
 var errRunTokenBudgetExhausted = errors.New("run token budget exhausted")
+var errRunTokenBudgetPaused = errors.New("run paused: token consumption is high and investigation progress has stalled")
 
 // runTokenGuard enforces agent.run_token_budget. One guard exists per run; it reads the run's
 // einoRunUsageAccumulator (provider-reported usage, never estimated from characters), which the
 // run loop binds once the event drain exists. All methods are nil-safe (nil = budget off).
 type runTokenGuard struct {
-	budget  int
-	usage   atomic.Pointer[einoRunUsageAccumulator]
-	tripped atomic.Bool
-	used    atomic.Int64
+	budget       int
+	warnBudget   int
+	pauseBudget  int
+	logger       *zap.Logger
+	usage        atomic.Pointer[einoRunUsageAccumulator]
+	tripped      atomic.Bool
+	paused       atomic.Bool
+	used         atomic.Int64
+	warned       atomic.Bool
+	lastProgress int
+	stagnant     int
 }
 
 // newRunTokenGuard returns nil when agent.run_token_budget is 0 (off) or unset.
-func newRunTokenGuard(appCfg *config.Config) *runTokenGuard {
+func newRunTokenGuard(appCfg *config.Config, logger *zap.Logger) *runTokenGuard {
 	if appCfg == nil || appCfg.Agent.RunTokenBudget <= 0 {
 		return nil
 	}
-	return &runTokenGuard{budget: appCfg.Agent.RunTokenBudget}
+	return &runTokenGuard{
+		budget:      appCfg.Agent.RunTokenBudget,
+		warnBudget:  appCfg.Agent.RunTokenWarningBudget,
+		pauseBudget: appCfg.Agent.RunTokenPauseBudget,
+		logger:      logger,
+	}
 }
 
 func (g *runTokenGuard) Bind(acc *einoRunUsageAccumulator) {
@@ -46,21 +90,63 @@ func (g *runTokenGuard) Bind(acc *einoRunUsageAccumulator) {
 // Check returns errRunTokenBudgetExhausted (wrapped) when the cumulative provider-reported total
 // tokens of this run already exceed the budget; it is called before every model call.
 func (g *runTokenGuard) Check() error {
+	return g.CheckWithProgress(-1)
+}
+
+// CheckWithProgress is Check plus a monotonic progress signal (number of tool results observed).
+// Progress resets the stagnation counter; repeated calls without new tool results while above the
+// pause budget pause the run instead of silently burning tokens.
+func (g *runTokenGuard) CheckWithProgress(progress int) error {
 	if g == nil {
 		return nil
 	}
 	if g.tripped.Load() {
 		return fmt.Errorf("%w: used %d of %d tokens", errRunTokenBudgetExhausted, g.used.Load(), g.budget)
 	}
+	if g.paused.Load() {
+		return errRunTokenBudgetPaused
+	}
 	acc := g.usage.Load()
 	if acc == nil {
 		return nil
 	}
 	total := acc.Summary().TotalTokens
-	if total > g.budget {
+	limit := g.budget - runBudgetReserveTokens
+	if limit < 1 {
+		limit = 1
+	}
+	if total >= limit {
 		g.used.Store(int64(total))
 		g.tripped.Store(true)
 		return fmt.Errorf("%w: used %d of %d tokens", errRunTokenBudgetExhausted, total, g.budget)
+	}
+	if progress >= 0 {
+		if progress > g.lastProgress {
+			g.lastProgress = progress
+			g.stagnant = 0
+		} else {
+			g.stagnant++
+		}
+	}
+	if g.warnBudget > 0 && total >= g.warnBudget && g.warned.CompareAndSwap(false, true) && g.logger != nil {
+		g.logger.Warn("run token budget warning",
+			zap.Int("tokens_used", total),
+			zap.Int("warn_budget", g.warnBudget),
+			zap.Int("run_token_budget", g.budget),
+			zap.Int("stagnant_calls", g.stagnant),
+		)
+	}
+	if g.pauseBudget > 0 && total >= g.pauseBudget && g.stagnant >= 3 {
+		g.used.Store(int64(total))
+		g.paused.Store(true)
+		if g.logger != nil {
+			g.logger.Warn("run paused: high token use without investigation progress",
+				zap.Int("tokens_used", total),
+				zap.Int("pause_budget", g.pauseBudget),
+				zap.Int("stagnant_calls", g.stagnant),
+			)
+		}
+		return errRunTokenBudgetPaused
 	}
 	return nil
 }
@@ -71,6 +157,14 @@ func (g *runTokenGuard) Tripped() (used, budget int, ok bool) {
 		return 0, 0, false
 	}
 	return int(g.used.Load()), g.budget, true
+}
+
+// Paused reports whether high usage with stalled progress paused the run.
+func (g *runTokenGuard) Paused() (used, budget int, ok bool) {
+	if g == nil || !g.paused.Load() {
+		return 0, 0, false
+	}
+	return int(g.used.Load()), g.pauseBudget, true
 }
 
 // Middleware returns the agentic handler that calls Check in BeforeModelRewriteState (i.e. before
@@ -96,10 +190,25 @@ func (m *runTokenGuardMiddleware) BeforeModelRewriteState(
 	mc *adk.TypedModelContext[*schema.AgenticMessage],
 ) (context.Context, *adk.TypedChatModelAgentState[*schema.AgenticMessage], error) {
 	_ = mc
-	if err := m.guard.Check(); err != nil {
+	if err := m.guard.CheckWithProgress(agenticToolResultCount(state.Messages)); err != nil {
 		return ctx, state, err
 	}
 	return ctx, state, nil
+}
+
+func agenticToolResultCount(msgs []*schema.AgenticMessage) int {
+	n := 0
+	for _, msg := range msgs {
+		if msg == nil {
+			continue
+		}
+		for _, block := range msg.ContentBlocks {
+			if block != nil && block.FunctionToolResult != nil {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 func runTokenBudgetExplanation(used, budget int) string {

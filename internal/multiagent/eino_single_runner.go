@@ -47,8 +47,9 @@ func RunEinoSingleChatModelAgent(
 	}
 	// agent.max_input_tokens_per_call (0 = off) lowers the per-call input window used by compaction/summarization.
 	appCfg = capMaxTotalTokens(appCfg)
+	appCfg = investigationBudgetConfig(appCfg, db, conversationID)
 	// agent.run_token_budget (0 = off): per-run guard checked before every model call (see run_token_budget.go).
-	tokenGuard := newRunTokenGuard(appCfg)
+	tokenGuard := newRunTokenGuard(appCfg, logger)
 	runtimeUserMessage := prepareLatestUserMessageForModel(userMessage, appCfg, &ma.EinoMiddleware, conversationID, logger)
 
 	einoLoc, einoSkillMW, einoFSTools, skillsRoot, einoErr := prepareEinoAgenticSkills(ctx, appCfg.SkillsDir, ma, logger)
@@ -150,6 +151,7 @@ func RunEinoSingleChatModelAgent(
 		phase:                "eino_single",
 		agenticSummarization: mainSumMw,
 		modelName:            appCfg.OpenAI.Model,
+		provider:             appCfg.OpenAI.Provider,
 		maxTotalTokens:       appCfg.OpenAI.MaxTotalTokens,
 		toolMaxBytes:         toolMaxBytesFromMW(&ma.EinoMiddleware),
 		conversationID:       conversationID,
@@ -165,6 +167,7 @@ func RunEinoSingleChatModelAgent(
 			UnknownToolsHandler: einomcp.UnknownToolReminderHandler(),
 			ToolCallMiddlewares: []compose.ToolMiddleware{
 				modelOutputExecutionGuardMiddleware(),
+				investigationActionGateMiddleware(db, conversationID, ma.EinoMiddleware.InvestigationActionGateAfterEffective()),
 				localToolRBACMiddleware(),
 				hitlToolCallMiddleware(),
 				softRecoveryToolMiddleware(),

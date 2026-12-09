@@ -21,10 +21,19 @@ const (
 
 // SpillOpts scopes where a trunc file is written (mirrors reduction RootDir layout).
 type SpillOpts struct {
+	ToolName       string
 	RootDir        string // reduction_root_dir or empty → tmp/reduction
 	ProjectID      string
 	ConversationID string
 	ExecutionID    string // preferred file name; empty → uuid
+}
+
+// SpillOpts returns a copy of the tee's spill options.
+func (t *Tee) SpillOpts() SpillOpts {
+	if t == nil {
+		return SpillOpts{}
+	}
+	return t.opts
 }
 
 // SessionRoot returns the conversation/project-scoped reduction cache root.

@@ -37,6 +37,10 @@ const (
 	ToolWaitToolExecution   = "wait_tool_execution"
 	ToolCancelToolExecution = "cancel_tool_execution"
 
+	// Investigation controller
+	ToolInvestigationCheck  = "investigation_check"
+	ToolInvestigationStatus = "investigation_status"
+
 	// WebShell assistant tools (used by the AI in WebShell management - AI assistant)
 	ToolWebshellExec      = "webshell_exec"
 	ToolWebshellFileList  = "webshell_file_list"
@@ -93,10 +97,10 @@ const (
 	ToolQueryKnowledgeGraph = "query_knowledge_graph"
 
 	// Learned methodology tools (cross-engagement)
-	ToolRecordMethodology  = "record_methodology"
-	ToolSearchMethodology  = "search_methodology"
-	ToolRateMethodology       = "rate_methodology"
-	ToolDeprecateMethodology  = "deprecate_methodology"
+	ToolRecordMethodology    = "record_methodology"
+	ToolSearchMethodology    = "search_methodology"
+	ToolRateMethodology      = "rate_methodology"
+	ToolDeprecateMethodology = "deprecate_methodology"
 )
 
 // IsBuiltinTool checks whether a tool name is a built-in tool
@@ -255,5 +259,21 @@ func GetAllBuiltinTools() []string {
 		ToolSearchMethodology,
 		ToolRateMethodology,
 		ToolDeprecateMethodology,
+	}
+}
+
+// GetEssentialBuiltinTools returns the built-ins that should stay in the initial context when
+// tools are lazily discovered. Everything else is still registered and reachable via tool_search.
+func GetEssentialBuiltinTools() []string {
+	return []string{
+		ToolRecordVulnerability,
+		ToolUpsertProjectFact,
+		ToolGetProjectFact,
+		ToolSearchProjectFacts,
+		ToolGetToolExecution,
+		ToolWaitToolExecution,
+		ToolCreateAsset,
+		ToolInvestigationCheck,
+		ToolInvestigationStatus,
 	}
 }

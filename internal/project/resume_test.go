@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"go.uber.org/zap"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
-	"go.uber.org/zap"
 )
 
 func TestProjectResumeSurvivesRestartAndStaysProjectScoped(t *testing.T) {
@@ -99,7 +99,7 @@ func TestResumeSupplementBudgetAndIndependentResultQuotas(t *testing.T) {
 		}
 	}
 	facts = append(facts, &database.ProjectFact{FactKey: "test/negative", Summary: "bounded-negative", Body: "not found under tested conditions", Confidence: "confirmed"})
-	block := buildResumeSection(db, p.ID, facts)
+	block := buildResumeSection(6000, db, p.ID, facts)
 	if n := len([]rune(block)); n > resumeSupplementMaxRunes {
 		t.Fatalf("budget exceeded: %d", n)
 	}

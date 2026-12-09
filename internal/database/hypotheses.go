@@ -292,7 +292,10 @@ func (db *DB) PromoteHypothesis(id, severity string) (*Vulnerability, error) {
 		JOIN tool_executions t ON t.id = e.tool_execution_id
 		WHERE he.hypothesis_id=? AND he.stance='supports' AND e.origin='tool' AND e.engagement_id=?
 		  AND COALESCE(e.tool_execution_id,'') != ''
-		ORDER BY e.created_at, e.id LIMIT 1`, id, h.EngagementID).Scan(&supporting, &execID)
+		  AND t.status='completed'
+		  AND (COALESCE(e.storage_path,'') != '' OR COALESCE(e.storage_deleted,0) = 1)
+		  AND (COALESCE(t.conversation_id,'') = '' OR ? = '' OR t.conversation_id = ?)
+		ORDER BY e.created_at, e.id LIMIT 1`, id, h.EngagementID, h.ConversationID, h.ConversationID).Scan(&supporting, &execID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, hypRule("no supporting evidence is tool-origin with a real tool_execution_id; refusing to create a finding")
 	}

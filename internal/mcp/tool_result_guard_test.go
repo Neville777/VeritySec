@@ -15,6 +15,39 @@ type inMemoryMonitorStorage struct {
 	executions map[string]*ToolExecution
 }
 
+func TestNormalizeStructuredNmapResultSummarizesAndKeepsRaw(t *testing.T) {
+	full := `Nmap scan report for 62.12.115.253
+Host is up (0.01s latency).
+PORT     STATE SERVICE VERSION
+22/tcp   open  ssh     OpenSSH 8.2p1
+80/tcp   open  http    nginx 1.18.0
+443/tcp  open  ssl/http nginx 1.18.0
+Nmap done: 1 IP address (1 host up) scanned in 10.00 seconds
+` + strings.Repeat("Not shown: 1 filtered tcp port (no-response)\n", 60)
+	original := &ToolResult{Content: []Content{{Type: "text", Text: full}}}
+	bounded := NormalizeToolResultForStorageWithSpill(original, 12000, ToolResultSpillConfig{
+		ToolName: "nmap", RootDir: t.TempDir(), ExecutionID: "exec-nmap", ConversationID: "c",
+	})
+	text := ToolResultPlainText(bounded)
+	for _, want := range []string{"<result-summary>", `"open_ports"`, "<persisted-output>", "Full output saved to:"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("summary missing %q: %s", want, text[:300])
+		}
+	}
+	path := ""
+	if i := strings.Index(text, "saved to: "); i >= 0 {
+		rest := text[i+len("saved to: "):]
+		if j := strings.IndexAny(rest, "\r\n<"); j >= 0 {
+			rest = rest[:j]
+		}
+		path = strings.TrimSpace(rest)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(data)) != strings.TrimSpace(full) {
+		t.Fatalf("raw artifact mismatch: %v", err)
+	}
+}
+
 func newInMemoryMonitorStorage() *inMemoryMonitorStorage {
 	return &inMemoryMonitorStorage{executions: map[string]*ToolExecution{}}
 }

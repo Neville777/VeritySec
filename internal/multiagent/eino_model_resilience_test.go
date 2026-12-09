@@ -354,7 +354,11 @@ func TestNewEinoAgenticChatModelFactoryBuildsNativeClaudeBackend(t *testing.T) {
 	if m == nil {
 		t.Fatal("claude agentic factory returned nil model")
 	}
-	if _, ok := m.(*agenticclaude.Model); !ok {
+	native := m
+	if u, ok := m.(interface{ Unwrap() model.AgenticModel }); ok {
+		native = u.Unwrap()
+	}
+	if _, ok := native.(*agenticclaude.Model); !ok {
 		t.Fatalf("claude agentic factory returned %T, want native agenticclaude.Model", m)
 	}
 	gate := evaluateEinoAgenticModelGate(agenticModelGateFactory(factory, config.OpenAIConfig{

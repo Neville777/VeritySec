@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -114,7 +115,7 @@ func (g *unixGroup) Close(ctx context.Context) error {
 	}
 	for {
 		for pid := range g.pids {
-			if syscall.Kill(-pid, 0) == syscall.ESRCH {
+			if !processGroupAlive(pid) {
 				delete(g.pids, pid)
 			}
 		}
@@ -127,6 +128,40 @@ func (g *unixGroup) Close(ctx context.Context) error {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// processGroupAlive ignores zombies: a killed child waiting for its reaper no longer consumes
+// resources and must not keep the group open until the caller's context expires.
+func processGroupAlive(pid int) bool {
+	if pid <= 0 || syscall.Kill(-pid, 0) == syscall.ESRCH {
+		return false
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return true
+	}
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		data, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+		if err != nil {
+			continue
+		}
+		closeParen := strings.LastIndexByte(string(data), ')')
+		if closeParen < 0 || closeParen+2 >= len(data) {
+			continue
+		}
+		fields := strings.Fields(string(data[closeParen+2:]))
+		if len(fields) < 3 {
+			continue
+		}
+		pgrp, _ := strconv.Atoi(fields[2])
+		if pgrp == pid && fields[0] != "Z" {
+			return true
+		}
+	}
+	return false
 }
 func gatedChildMain(args []string) error {
 	if len(args) != 2 {

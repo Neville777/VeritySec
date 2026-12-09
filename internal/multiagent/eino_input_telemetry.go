@@ -16,7 +16,9 @@ type einoModelInputTelemetryMiddleware struct {
 	adk.BaseChatModelAgentMiddleware
 	logger         *zap.Logger
 	modelName      string
+	provider       string
 	conversationID string
+	inputCap       int
 	phase          string
 }
 
@@ -24,6 +26,8 @@ func newEinoModelInputTelemetryMiddleware(
 	logger *zap.Logger,
 	modelName string,
 	conversationID string,
+	provider string,
+	inputCap int,
 	phase string,
 ) adk.ChatModelAgentMiddleware {
 	if logger == nil {
@@ -32,7 +36,9 @@ func newEinoModelInputTelemetryMiddleware(
 	return &einoModelInputTelemetryMiddleware{
 		logger:         logger,
 		modelName:      strings.TrimSpace(modelName),
+		provider:       strings.TrimSpace(provider),
 		conversationID: strings.TrimSpace(conversationID),
+		inputCap:       inputCap,
 		phase:          strings.TrimSpace(phase),
 	}
 }
@@ -46,12 +52,17 @@ func (m *einoModelInputTelemetryMiddleware) BeforeModelRewriteState(
 		return ctx, state, nil
 	}
 	tokens := estimateTokensForMessagesAndTools(ctx, m.modelName, state.Messages, mcTools(mc))
+	overCap := m.inputCap > 0 && tokens > m.inputCap
 	m.logger.Info("eino model input estimated",
 		zap.String("phase", m.phase),
 		zap.String("conversation_id", m.conversationID),
+		zap.String("model", m.modelName),
+		zap.String("provider", m.provider),
 		zap.Int("messages", len(state.Messages)),
 		zap.Int("tools", len(mcTools(mc))),
 		zap.Int("input_tokens_estimated", tokens),
+		zap.Int("input_cap_tokens", m.inputCap),
+		zap.Bool("over_input_cap", overCap),
 	)
 	return ctx, state, nil
 }
@@ -130,4 +141,3 @@ func logPlanExecuteModelInputEstimate(
 		zap.Int("input_tokens_estimated", tokens),
 	)
 }
-

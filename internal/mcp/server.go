@@ -284,7 +284,6 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-
 	// Set up execution context for direct MCP HTTP call
 	userID := ""
 	if principal, ok := authctx.PrincipalFromContext(r.Context()); ok {
@@ -1134,6 +1133,7 @@ func (s *Server) FinishToolExecution(ctx context.Context, executionID, toolName 
 	exec.Duration = now.Sub(exec.StartTime)
 
 	spill := ToolResultSpillConfig{
+		ToolName:       exec.ToolName,
 		RootDir:        spillRoot,
 		ProjectID:      MCPProjectIDFromContext(ctx),
 		ConversationID: exec.ConversationID,
@@ -1221,6 +1221,7 @@ func (s *Server) UpdateToolExecutionResult(executionID string, result *ToolResul
 		ExecutionID: executionID,
 	}
 	if exec, ok := s.executions[executionID]; ok && exec != nil {
+		spill.ToolName = exec.ToolName
 		spill.ConversationID = exec.ConversationID
 		result = NormalizeToolResultForStorageWithSpill(result, s.toolResultMaxBytes, spill)
 		exec.Result = result

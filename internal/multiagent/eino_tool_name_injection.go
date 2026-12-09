@@ -31,9 +31,9 @@ func injectToolNamesOnlyInstruction(ctx context.Context, instruction string, too
 	}
 
 	var sb strings.Builder
-	if !skipToolNameList {
+	listNames := !skipToolNameList && !hasToolSearch
+	if listNames {
 		sb.WriteString("The following is the tool name index bound to the current session (names only, no parameter JSON Schema).\n")
-		sb.WriteString("Note: if tool_search is enabled, the list may contain \"non-resident\" tools; they may not appear in the tool definitions sent to the model in the current turn. Until you see a tool's full schema, do not guess its parameters from the name alone.\n")
 		for _, name := range names {
 			sb.WriteString("- ")
 			sb.WriteString(name)
@@ -42,20 +42,18 @@ func injectToolNamesOnlyInstruction(ctx context.Context, instruction string, too
 		sb.WriteString("\n")
 	}
 	sb.WriteString("Usage rules:\n")
-	if skipToolNameList {
-		sb.WriteString("1) The available tools list is provided via the conversation context. Do not guess parameter names, types, enum values, or whether they are required.\n")
-	} else {
-		sb.WriteString("1) The table above is only a name index and contains no parameter definitions. Do not guess parameter names, types, enum values, or whether they are required.\n")
-	}
 	if hasToolSearch {
-		sb.WriteString("[MANDATORY / HIGHEST PRIORITY] tool_search (dynamic tool pool) is enabled for this session. For any tool that appears in the name index but whose full parameter schema you cannot see in the \"tools definitions attached to the current request\", you must call tool_search first; skipping tool_search and calling business tools directly to save tokens or hurry is an explicitly forbidden error flow.\n")
-		sb.WriteString("2) Default policy: whenever there is any uncertainty about a target tool's parameter definition, call tool_search first; it is better to call tool_search one extra time than to blindly invoke a business tool without having seen its schema.\n")
-		sb.WriteString("3) Call order: first tool_search (the only required parameter regex_pattern: a regex matching tool names, such as the substring nuclei or ^exact_tool_name$) → in a subsequent turn, confirm the target tool has appeared in the tools list and that its schema has been read → then make the real call to that tool.\n")
-		sb.WriteString("4) The result of tool_search is only a list of matched tool names; the schema is sent in the next turn after unlocking. Do not fabricate JSON parameters when the schema has not appeared.\n")
-		sb.WriteString("5) Do not invent non-existent tool names.\n\n")
-	} else {
+		sb.WriteString("1) Only a small set of tool definitions is resident. Deferred tools must be loaded with tool_search before use; do not guess parameters for a tool whose schema you have not seen.\n")
+		sb.WriteString("2) tool_search takes {\"query\": string, \"max_results\": int?}. Query modes: \"catalog\" for categories, \"category:<name> <keywords>\" to find tools in a category, plain keywords, or \"select:<tool1,tool2>\" for exact names.\n")
+		sb.WriteString("3) Tools returned by tool_search become callable on the next turn. At most 12 dynamic tools stay loaded; older ones are evicted and can be reselected.\n")
+		sb.WriteString("4) The deferred tool catalog is provided in the conversation context. Do not invent non-existent tool names.\n\n")
+	} else if listNames {
+		sb.WriteString("1) The table above is only a name index and contains no parameter definitions. Do not guess parameter names, types, enum values, or whether they are required.\n")
 		sb.WriteString("2) Before calling a specific tool, confirm its parameter requirements (based on the tool definitions in the current request); when unsure, clarify before calling.\n")
 		sb.WriteString("3) Do not invent non-existent tool names.\n\n")
+	} else {
+		sb.WriteString("1) Do not guess parameter names, types, enum values, or whether they are required.\n")
+		sb.WriteString("2) Do not invent non-existent tool names.\n\n")
 	}
 	if s := strings.TrimSpace(injectShellToolGuidance("", names)); s != "" {
 		sb.WriteString(s)
@@ -94,4 +92,3 @@ func collectToolNames(ctx context.Context, tools []tool.BaseTool) []string {
 	}
 	return out
 }
-

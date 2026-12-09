@@ -130,6 +130,7 @@ func buildPlanExecuteAgenticExecutorHandlers(ctx context.Context, a *PlanExecute
 			phase:                "plan_execute_executor",
 			agenticSummarization: sumMw,
 			modelName:            a.ModelName,
+			provider:             a.AppCfg.OpenAI.Provider,
 			maxTotalTokens:       a.AppCfg.OpenAI.MaxTotalTokens,
 			toolMaxBytes:         toolMaxBytesFromMW(a.MwCfg),
 			conversationID:       a.ConversationID,

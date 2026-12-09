@@ -86,8 +86,9 @@ func RunDeepAgent(
 
 	// agent.max_input_tokens_per_call (0 = off) lowers the per-call input window used by compaction/summarization.
 	appCfg = capMaxTotalTokens(appCfg)
+	appCfg = investigationBudgetConfig(appCfg, db, conversationID)
 	// agent.run_token_budget (0 = off): per-run guard checked before every model call, on every agent of the run.
-	tokenGuard := newRunTokenGuard(appCfg)
+	tokenGuard := newRunTokenGuard(appCfg, logger)
 	runtimeUserMessage := prepareLatestUserMessageForModel(userMessage, appCfg, &ma.EinoMiddleware, conversationID, logger)
 
 	effectiveSubs := ma.SubAgents
@@ -257,6 +258,7 @@ func RunDeepAgent(
 				phase:                "sub_agent:" + id,
 				agenticSummarization: subSumMw,
 				modelName:            appCfg.OpenAI.Model,
+				provider:             appCfg.OpenAI.Provider,
 				maxTotalTokens:       appCfg.OpenAI.MaxTotalTokens,
 				toolMaxBytes:         toolMaxBytesFromMW(&ma.EinoMiddleware),
 				conversationID:       conversationID,
@@ -289,6 +291,7 @@ func RunDeepAgent(
 						UnknownToolsHandler: einomcp.UnknownToolReminderHandler(),
 						ToolCallMiddlewares: []compose.ToolMiddleware{
 							modelOutputExecutionGuardMiddleware(),
+							investigationActionGateMiddleware(db, conversationID, ma.EinoMiddleware.InvestigationActionGateAfterEffective()),
 							localToolRBACMiddleware(),
 							hitlToolCallMiddleware(),
 							softRecoveryToolMiddleware(),
@@ -451,6 +454,7 @@ func RunDeepAgent(
 		phase:                "deep_orchestrator",
 		agenticSummarization: mainSumMw,
 		modelName:            appCfg.OpenAI.Model,
+		provider:             appCfg.OpenAI.Provider,
 		maxTotalTokens:       appCfg.OpenAI.MaxTotalTokens,
 		toolMaxBytes:         toolMaxBytesFromMW(&ma.EinoMiddleware),
 		conversationID:       conversationID,
@@ -475,6 +479,7 @@ func RunDeepAgent(
 		phase:                "supervisor_orchestrator",
 		agenticSummarization: mainSumMw,
 		modelName:            appCfg.OpenAI.Model,
+		provider:             appCfg.OpenAI.Provider,
 		maxTotalTokens:       appCfg.OpenAI.MaxTotalTokens,
 		toolMaxBytes:         toolMaxBytesFromMW(&ma.EinoMiddleware),
 		conversationID:       conversationID,
@@ -488,6 +493,7 @@ func RunDeepAgent(
 			UnknownToolsHandler: einomcp.UnknownToolReminderHandler(),
 			ToolCallMiddlewares: []compose.ToolMiddleware{
 				modelOutputExecutionGuardMiddleware(),
+				investigationActionGateMiddleware(db, conversationID, ma.EinoMiddleware.InvestigationActionGateAfterEffective()),
 				localToolRBACMiddleware(),
 				hitlToolCallMiddleware(),
 				softRecoveryToolMiddleware(),
@@ -556,6 +562,7 @@ func RunDeepAgent(
 				phase:            "plan_execute_planner_replanner",
 				summarization:    planRewriteSumMw,
 				modelName:        appCfg.OpenAI.Model,
+				provider:         appCfg.OpenAI.Provider,
 				maxTotalTokens:   appCfg.OpenAI.MaxTotalTokens,
 				toolMaxBytes:     toolMaxBytesFromMW(&ma.EinoMiddleware),
 				conversationID:   conversationID,

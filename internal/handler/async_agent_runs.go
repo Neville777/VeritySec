@@ -11,11 +11,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"veritysec/internal/database"
 	"veritysec/internal/mcp"
 	"veritysec/internal/security"
-	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 )
 
 func (h *AgentHandler) SubmitSingleAgentRun(c *gin.Context) { h.submitAgentRun(c, false) }
@@ -187,6 +187,11 @@ func (h *AgentHandler) executeAcceptedRunBody(ctx, base context.Context, cancel 
 			if finished.RunID == record.RunID {
 				status = finished.Status
 				break
+			}
+		}
+		if inv, ierr := h.db.ActiveInvestigationForConversation(prep.ConversationID); ierr == nil && inv != nil {
+			if _, ferr := h.db.FinalizeInvestigation(inv.ID, status); ferr != nil {
+				h.logger.Warn("finalize investigation", zap.String("investigationId", inv.ID), zap.Error(ferr))
 			}
 		}
 		if err := h.db.FinishAgentRun(record.RunID, status, result); err != nil {

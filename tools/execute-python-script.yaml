@@ -35,7 +35,13 @@ args:
       if [ -z "$requested" ] || [ "$requested" = "default" ]; then
         local root
         root="$(detect_project_root)"
-        printf '%s/venv\n' "$root"
+        if [ -w "$root" ]; then
+          printf '%s/venv\n' "$root"
+        else
+          # The sandbox may mount the workspace read-only for the tool UID; use the writable HOME.
+          mkdir -p "$BASE_DIR"
+          printf '%s/default\n' "$BASE_DIR"
+        fi
         return
       fi
       printf '%s/%s\n' "$BASE_DIR" "$requested"

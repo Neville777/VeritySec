@@ -40,12 +40,31 @@ func requireProcessGone(t *testing.T, pid int) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if syscall.Kill(pid, 0) == syscall.ESRCH {
+		if processGone(pid) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("process %d survived task cleanup", pid)
+}
+
+func processGone(pid int) bool {
+	if pid <= 0 {
+		return true
+	}
+	if syscall.Kill(pid, 0) == syscall.ESRCH {
+		return true
+	}
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	closeParen := strings.LastIndexByte(string(data), ')')
+	if closeParen < 0 || closeParen+2 >= len(data) {
+		return false
+	}
+	fields := strings.Fields(string(data[closeParen+2:]))
+	return len(fields) > 0 && fields[0] == "Z"
 }
 
 func TestProcessScope_BackgroundSurvivesToolButEndsWithTask(t *testing.T) {

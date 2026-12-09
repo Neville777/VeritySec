@@ -175,6 +175,27 @@ RUN nuclei -update-templates -update-template-dir /opt/nuclei-templates >/dev/nu
 ENV HOME=/tmp
 ENV PATH=/usr/local/sbin:/usr/local/bin:/opt/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# Default wordlist expected by the ffuf/gobuster recipes. Keep it small and deterministic:
+# large wordlists can be supplied per call when a deeper enumeration is justified.
+RUN mkdir -p /usr/share/wordlists/dirb && printf '%s\n' \
+      admin login logout register signup signin api api/v1 api/v2 v1 v2 \
+      health healthz status ping version info metrics debug \
+      .git/HEAD .git/config .env .env.local .htaccess robots.txt sitemap.xml \
+      crossdomain.xml security.txt well-known openapi.json swagger.json swagger-ui \
+      graphql graphiql backup backups bak old tmp temp test tests dev staging uat \
+      upload uploads files file download downloads assets static media images img css js \
+      server-status phpinfo phpmyadmin adminer console dashboard panel manage manager \
+      config config.json config.php wp-admin wp-login.php wp-content xmlrpc.php \
+      cgi-bin cpanel webmail mail ftp ssh .svn .hg .DS_Store \
+      index index.html index.php home default main \
+      user users account accounts profile settings password reset \
+      search results report reports logs log private public internal \
+      > /usr/share/wordlists/dirb/common.txt \
+    && chmod 0644 /usr/share/wordlists/dirb/common.txt
+
+# http-framework-test imports httpx from the tools venv.
+RUN /opt/tools/venv/bin/pip install --no-cache-dir httpx
+
 # Files created by root are world-readable already; a recursive chmod here would
 # copy the whole tool tree into one more layer.
 RUN useradd --uid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin tools

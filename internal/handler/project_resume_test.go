@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"go.uber.org/zap"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
 	"veritysec/internal/project"
-	"go.uber.org/zap"
 )
 
 func TestSessionContextReloadsProjectResultsEveryTurn(t *testing.T) {
@@ -53,7 +53,7 @@ func TestSessionContextReloadsProjectResultsEveryTurn(t *testing.T) {
 	}
 	for _, id := range ids {
 		block := h.agentSessionContextBlock(id)
-		for _, want := range []string{"artifacts/parse_capture.py", "input capture.txt", v.ID, "tracked-finding", "restore results first"} {
+		for _, want := range []string{"artifacts/parse_capture.py", "input capture.txt", v.ID, "tracked-finding", "restore artifacts first"} {
 			if !strings.Contains(block, want) {
 				t.Errorf("conversation %s missing %s", id, want)
 			}

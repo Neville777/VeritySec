@@ -1,0 +1,3 @@
+# Archietect project policy — edit protected prefixes as needed.
+[policy]
+decision_required_paths = ["."]

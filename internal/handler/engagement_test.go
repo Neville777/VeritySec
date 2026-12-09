@@ -399,11 +399,17 @@ func TestStageCompletionOverHTTPNeedsToolEvidence(t *testing.T) {
 	var manual2 database.Evidence
 	f.json("POST", base+"/evidence", map[string]string{"kind": "note", "content": "c2"}, &manual2)
 	rec := f.do("POST", base+"/stages/RECONNAISSANCE/complete", "application/json", []byte(`{"evidence_ids":["`+manual2.ID+`"]}`))
-	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "cite at least one tool evidence row recorded during this stage") {
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), database.ErrNoStageToolEvidence) {
 		t.Fatalf("manual evidence completed a stage: %d %s", rec.Code, rec.Body.String())
+	}
+	execID := "exec-stage-nmap"
+	if _, err := f.db.Exec(`INSERT INTO tool_executions (id, tool_name, arguments, status, start_time, conversation_id) VALUES (?, 'nmap', '{}', 'completed', ?, '')`, execID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
 	}
 	tool := database.NewEvidenceRecord(e.ID)
 	tool.Kind, tool.StoragePath, tool.SHA256, tool.Origin = database.EvidenceToolOutput, "x", "y", database.EvidenceOriginTool
+	tool.ToolExecutionID = execID
+	tool.SourceTool = "nmap"
 	if err := f.db.InsertEvidence(tool); err != nil {
 		t.Fatal(err)
 	}

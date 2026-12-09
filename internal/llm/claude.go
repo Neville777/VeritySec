@@ -82,6 +82,15 @@ type claudeRefusalDetector struct {
 	inner model.AgenticModel
 }
 
+// Unwrap returns the wrapped native model so callers (including the agentic model gate)
+// can inspect the concrete backend that actually serves requests.
+func (m *claudeRefusalDetector) Unwrap() model.AgenticModel {
+	if m == nil {
+		return nil
+	}
+	return m.inner
+}
+
 func (m *claudeRefusalDetector) Generate(ctx context.Context, input []*schema.AgenticMessage, opts ...model.Option) (*schema.AgenticMessage, error) {
 	out, err := m.inner.Generate(ctx, input, opts...)
 	if err != nil {

@@ -13,6 +13,9 @@ func TestModelCallUsageManifestColumnIsAddedOnceToOldTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if _, err := db.Exec(`DROP TABLE IF EXISTS model_call_usage`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`CREATE TABLE model_call_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL, call_index INTEGER NOT NULL,
 		prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL)`); err != nil {
 		t.Fatal(err)

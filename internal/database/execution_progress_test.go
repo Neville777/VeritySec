@@ -9,6 +9,7 @@ func TestExecutionProgressLifecycle(t *testing.T) {
 	db := newTestDB(t)
 
 	execID := "exec-progress-test-1"
+	seedExecution(t, db, execID)
 
 	// Initially not found.
 	_, err := db.GetExecutionProgress(execID)
@@ -53,6 +54,7 @@ func TestExecutionProgressRecoveryBound(t *testing.T) {
 	db := newTestDB(t)
 
 	execID := "exec-recovery-bound-1"
+	seedExecution(t, db, execID)
 
 	// Seed the row.
 	if err := db.UpsertExecutionProgress(execID, EvidenceStateRetrievalFailed, "initial failure"); err != nil {
@@ -90,14 +92,23 @@ func TestExecutionProgressRecoveryBound(t *testing.T) {
 	}
 }
 
+func seedExecution(t *testing.T, db *DB, id string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO tool_executions (id, tool_name, arguments, status, start_time) VALUES (?, 'nmap', '{}', 'completed', ?)`, id, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestExecutionProgressListBlocked(t *testing.T) {
 	db := newTestDB(t)
 
 	// Create an engagement, conversation, and execution for the join.
 	engID := createTestEngagement(t, db)
 	convID := "conv-blocked-test"
-	db.Exec(`INSERT INTO conversations (id, title, engagement_id, created_at) VALUES (?, 'test', ?, ?)`,
-		convID, engID, time.Now())
+	if _, err := db.Exec(`INSERT INTO conversations (id, title, engagement_id, created_at, updated_at) VALUES (?, 'test', ?, ?, ?)`,
+		convID, engID.ID, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	execID := "exec-blocked-list-1"
 	db.Exec(`INSERT INTO tool_executions (id, tool_name, arguments, status, start_time, conversation_id, created_at) VALUES (?, 'nmap', '{}', 'completed', ?, ?, ?)`,
 		execID, time.Now(), convID, time.Now())
@@ -108,7 +119,7 @@ func TestExecutionProgressListBlocked(t *testing.T) {
 		db.RecordRecoveryAttempt(execID)
 	}
 
-	blocked, err := db.ListBlockedExecutions(engID, 10)
+	blocked, err := db.ListBlockedExecutions(engID.ID, 10)
 	if err != nil {
 		t.Fatalf("list blocked: %v", err)
 	}

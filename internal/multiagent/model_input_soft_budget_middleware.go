@@ -13,17 +13,22 @@ import (
 // round, but never fails locally — API context limits are handled by overflow retry.
 type modelInputSoftBudgetMiddleware struct {
 	adk.BaseChatModelAgentMiddleware
-	maxTokens    int
-	toolMaxBytes int
-	counter      summarization.TokenCounterFunc
-	logger       *zap.Logger
-	phase        string
+	maxTokens      int
+	toolMaxBytes   int
+	counter        summarization.TokenCounterFunc
+	logger         *zap.Logger
+	phase          string
+	conversationID string
+	modelName      string
+	provider       string
 }
 
 func newModelInputSoftBudgetMiddleware(
 	maxTotalTokens int,
 	toolMaxBytes int,
 	modelName string,
+	conversationID string,
+	provider string,
 	logger *zap.Logger,
 	phase string,
 ) adk.ChatModelAgentMiddleware {
@@ -34,11 +39,14 @@ func newModelInputSoftBudgetMiddleware(
 		toolMaxBytes = 12000
 	}
 	return &modelInputSoftBudgetMiddleware{
-		maxTokens:    maxTotalTokens,
-		toolMaxBytes: toolMaxBytes,
-		counter:      einoSummarizationTokenCounter(modelName),
-		logger:       logger,
-		phase:        phase,
+		maxTokens:      maxTotalTokens,
+		toolMaxBytes:   toolMaxBytes,
+		counter:        einoSummarizationTokenCounter(modelName),
+		logger:         logger,
+		phase:          phase,
+		conversationID: conversationID,
+		modelName:      modelName,
+		provider:       provider,
 	}
 }
 
@@ -51,11 +59,15 @@ func (m *modelInputSoftBudgetMiddleware) BeforeModelRewriteState(
 		return ctx, state, nil
 	}
 	compacted, changed := compactMessagesByDroppingRounds(ctx, state.Messages, compactMessagesOpts{
-		maxTokens:    m.maxTokens,
-		counter:      m.counter,
-		toolMaxBytes: m.toolMaxBytes,
-		phase:        m.phase,
-		logger:       m.logger,
+		maxTokens:      m.maxTokens,
+		counter:        m.counter,
+		toolMaxBytes:   m.toolMaxBytes,
+		phase:          m.phase,
+		logger:         m.logger,
+		conversationID: m.conversationID,
+		modelName:      m.modelName,
+		provider:       m.provider,
+		trigger:        "model_input_soft_budget",
 	})
 	if !changed {
 		return ctx, state, nil

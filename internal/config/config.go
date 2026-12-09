@@ -58,7 +58,7 @@ type Config struct {
 	Evidence    EvidenceConfig        `yaml:"evidence,omitempty" json:"evidence,omitempty"`
 
 	ToolExecution ToolExecutionConfig `yaml:"tool_execution,omitempty" json:"tool_execution,omitempty"`
-	Email         EmailConfig          `yaml:"email,omitempty" json:"email,omitempty"`
+	Email         EmailConfig         `yaml:"email,omitempty" json:"email,omitempty"`
 }
 
 type EmailConfig struct {
@@ -404,6 +404,13 @@ type MultiAgentEinoMiddlewareConfig struct {
 	ToolSearchAlwaysVisible int  `yaml:"tool_search_always_visible,omitempty" json:"tool_search_always_visible,omitempty"` // default 12; first N tools stay always visible
 	// ToolSearchAlwaysVisibleTools keeps specified tool names always visible (never hidden by tool_search).
 	ToolSearchAlwaysVisibleTools []string `yaml:"tool_search_always_visible_tools,omitempty" json:"tool_search_always_visible_tools,omitempty"`
+	// ToolSearchMaxDynamicTools bounds how many dynamically discovered tool schemas stay loaded (default 12).
+	ToolSearchMaxDynamicTools int `yaml:"tool_search_max_dynamic_tools,omitempty" json:"tool_search_max_dynamic_tools,omitempty"`
+	// ToolSearchMaxResults bounds one tool_search result (default 8, hard cap 10).
+	ToolSearchMaxResults int `yaml:"tool_search_max_results,omitempty" json:"tool_search_max_results,omitempty"`
+	// InvestigationActionGateAfter requires a checklist update after this many substantive tool
+	// executions (default 6). The platform refuses further tools until the investigation is updated.
+	InvestigationActionGateAfter int `yaml:"investigation_action_gate_after,omitempty" json:"investigation_action_gate_after,omitempty"`
 	// Plantask adds TaskCreate/Get/Update/List (file-backed under skills dir); requires eino_skills + local backend.
 	PlantaskEnable bool `yaml:"plantask_enable,omitempty" json:"plantask_enable,omitempty"`
 	// PlantaskRelDir relative to skills_dir for per-conversation task boards (default .eino/plantask).
@@ -650,6 +657,29 @@ func (c MultiAgentEinoMiddlewareConfig) PatchToolCallsEffective() bool {
 	return true
 }
 
+// ToolSearchMaxDynamicToolsEffective returns the dynamic tool schema budget (default 12).
+func (c MultiAgentEinoMiddlewareConfig) ToolSearchMaxDynamicToolsEffective() int {
+	if c.ToolSearchMaxDynamicTools > 0 {
+		return c.ToolSearchMaxDynamicTools
+	}
+	return 12
+}
+
+// ToolSearchMaxResultsEffective returns the per-search result limit (default 8).
+func (c MultiAgentEinoMiddlewareConfig) ToolSearchMaxResultsEffective() int {
+	if c.ToolSearchMaxResults > 0 {
+		return c.ToolSearchMaxResults
+	}
+	return 8
+}
+
+func (c MultiAgentEinoMiddlewareConfig) InvestigationActionGateAfterEffective() int {
+	if c.InvestigationActionGateAfter > 0 {
+		return c.InvestigationActionGateAfter
+	}
+	return 6
+}
+
 // MultiAgentSubConfig is a sub-agent (Eino ChatModelAgent): scheduled by task under deep; delegated by transfer under supervisor; plan_execute does not use the sub-agent list.
 type MultiAgentSubConfig struct {
 	ID            string   `yaml:"id" json:"id"`
@@ -681,6 +711,8 @@ type MultiAgentPublic struct {
 	ModelFailoverMaxRetries                    int      `json:"model_failover_max_retries"`
 	ToolSearchAlwaysVisibleTools               []string `json:"tool_search_always_visible_tools,omitempty"`
 	ToolSearchAlwaysVisibleEffectiveTools      []string `json:"tool_search_always_visible_effective_tools,omitempty"`
+	ToolSearchMaxDynamicTools                  int      `json:"tool_search_max_dynamic_tools,omitempty"`
+	ToolSearchMaxResults                       int      `json:"tool_search_max_results,omitempty"`
 }
 
 // NormalizeAgentMode parses the agent mode (eino_single | deep | plan_execute | supervisor); empty defaults to eino_single.
@@ -1349,7 +1381,12 @@ type AgentConfig struct {
 	// MaxInputTokensPerCall caps the input window used for context compaction/summarization of every model call (never above openai.max_total_tokens); 0 = off.
 	MaxInputTokensPerCall int `yaml:"max_input_tokens_per_call,omitempty" json:"max_input_tokens_per_call,omitempty"`
 	// RunTokenBudget ends a run (status token_budget_exhausted) before a model call once the run's cumulative provider-reported total tokens exceed it; 0 = off.
-	RunTokenBudget                     int `yaml:"run_token_budget,omitempty" json:"run_token_budget,omitempty"`
+	RunTokenBudget int `yaml:"run_token_budget,omitempty" json:"run_token_budget,omitempty"`
+	// RunTokenWarningBudget emits a warning once the run's cumulative tokens reach it; 0 = off.
+	RunTokenWarningBudget int `yaml:"run_token_warning_budget,omitempty" json:"run_token_warning_budget,omitempty"`
+	// RunTokenPauseBudget pauses a run (status token_budget_paused) when cumulative tokens reach it
+	// and no new tool results have arrived for several consecutive model calls; 0 = off.
+	RunTokenPauseBudget                int `yaml:"run_token_pause_budget,omitempty" json:"run_token_pause_budget,omitempty"`
 	ToolTimeoutMinutes                 int `yaml:"tool_timeout_minutes" json:"tool_timeout_minutes"`                                     // maximum duration of a single tool execution (minutes); terminated automatically on timeout to prevent long hangs; 0 = unlimited (not recommended)
 	ToolWaitTimeoutSeconds             int `yaml:"tool_wait_timeout_seconds" json:"tool_wait_timeout_seconds"`                           // tool wait seconds for this round; on timeout returns execution_id and the worker keeps running in the background; 0 = wait until completion
 	ExternalMCPMaxConcurrentPerServer  int `yaml:"external_mcp_max_concurrent_per_server" json:"external_mcp_max_concurrent_per_server"` // number of tools that may run concurrently per external MCP server; 0 = default 2

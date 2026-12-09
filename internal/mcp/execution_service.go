@@ -301,6 +301,7 @@ func (s *ExecutionService) finishEntry(ctx context.Context, entry *executionEntr
 	now := time.Now()
 	s.mu.Lock()
 	spill := ToolResultSpillConfig{
+		ToolName:       entry.exec.ToolName,
 		RootDir:        s.spillRootDir,
 		ConversationID: entry.exec.ConversationID,
 		ExecutionID:    id,
@@ -320,7 +321,16 @@ func (s *ExecutionService) finishEntry(ctx context.Context, entry *executionEntr
 	if result != nil && result.IsError {
 		spillMax = 0 // error results must reach the agent directly so it can read the failure cause
 	}
+	beforeText := ToolResultPlainText(result)
 	result = NormalizeToolResultForStorageWithSpill(result, spillMax, spill)
+	afterText := ToolResultPlainText(result)
+	if s.logger != nil && strings.Contains(afterText, "<result-summary>") && len(afterText) < len(beforeText) {
+		s.logger.Info("tool output summarized",
+			zap.String("tool", entry.exec.ToolName),
+			zap.String("execution_id", id),
+			zap.Int("raw_bytes", len(beforeText)),
+			zap.Int("summary_bytes", len(afterText)))
+	}
 	entry.result = result
 	entry.err = err
 	entry.exec.EndTime = &now

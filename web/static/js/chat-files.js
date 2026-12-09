@@ -2226,7 +2226,8 @@ function closeFileViewer() {
 }
 
 function fvDownload(relativePath) {
-    var token = localStorage.getItem('auth_token') || '';
+    var _stored = localStorage.getItem('veritysec-auth');
+    var token = _stored ? (JSON.parse(_stored).token || '') : '';
     var url = getApiBase() + '/api/chat-uploads/download?path=' + encodeURIComponent(relativePath);
     var a = document.createElement('a');
     a.href = url + '&token=' + encodeURIComponent(token);
@@ -2247,7 +2248,8 @@ function fvCopyContent() {
 }
 
 function fvShowImage(relativePath, body) {
-    var token = localStorage.getItem('auth_token') || '';
+    var _stored = localStorage.getItem('veritysec-auth');
+    var token = _stored ? (JSON.parse(_stored).token || '') : '';
     var url = getApiBase() + '/api/chat-uploads/download?path=' + encodeURIComponent(relativePath) + '&token=' + encodeURIComponent(token);
     body.innerHTML = '<div class="fv-image-wrap"><img src="' + fvEscHtml(url) + '" alt="Preview" /></div>';
 }

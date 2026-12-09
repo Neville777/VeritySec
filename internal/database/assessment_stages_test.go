@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -278,6 +279,13 @@ func addEvidenceAs(t *testing.T, db *DB, engID, origin, stage string) string {
 	ev := NewEvidenceRecord(engID)
 	ev.Kind, ev.StoragePath, ev.SHA256 = EvidenceToolOutput, "x", "y"
 	ev.Origin, ev.Stage = origin, stage
+	if origin == EvidenceOriginTool {
+		execID := "exec-" + ev.ID
+		if _, err := db.Exec(`INSERT INTO tool_executions (id, tool_name, arguments, status, start_time) VALUES (?, 'nmap', '{}', 'completed', ?)`, execID, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		ev.ToolExecutionID = execID
+	}
 	if err := db.InsertEvidence(ev); err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +317,7 @@ func TestStageCompletionNeedsToolEvidenceFromThisStage(t *testing.T) {
 	foreign := addEvidenceAs(t, db, other.ID, EvidenceOriginTool, StageReconnaissance)
 	for name, ids := range map[string][]string{"manual": {manual}, "other stage": {otherStage}, "none": nil, "manual+other stage": {manual, otherStage}} {
 		err := complete(ids...)
-		if !isConflict(err) || err.Error() != "cite at least one tool evidence row recorded during this stage" {
+		if !isConflict(err) || !strings.Contains(err.Error(), ErrNoStageToolEvidence) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
@@ -338,8 +346,12 @@ func TestEvidenceToolExecutionIDStoredAndNullable(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	var n int
-	id2 := addEvidenceAs(t, db, e.ID, EvidenceOriginTool, "")
-	if err := db.QueryRow(`SELECT COUNT(*) FROM evidence WHERE id = ? AND tool_execution_id IS NULL`, id2).Scan(&n); err != nil || n != 1 {
+	id2 := NewEvidenceRecord(e.ID)
+	id2.Kind, id2.StoragePath, id2.SHA256, id2.Origin = EvidenceToolOutput, "x", "y", EvidenceOriginTool
+	if err := db.InsertEvidence(id2); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM evidence WHERE id = ? AND tool_execution_id IS NULL`, id2.ID).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("expected NULL execution id: %d %v", n, err)
 	}
 	bad := NewEvidenceRecord(e.ID)

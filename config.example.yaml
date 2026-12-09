@@ -366,33 +366,17 @@ multi_agent:
   # plan_execute: the patch/reduction/tool_search/plantask etc. below also apply to the Executor (via ExecPreMiddlewares); Planner/Replanner do not mount the MCP pre-middleware.
   eino_middleware:
     patch_tool_calls: true # true: patch dangling tool_calls with no tool_result in history (more stable after stream interruption/retry); false: disabled; when the field is omitted it defaults to true
-    tool_search_enable: true # true: when the number of tools >= min, enable tool_search; only the first N tools stay resident and the rest are unlocked on demand by regex, saving tokens and reducing mis-selection; false: all tools go into the context
+    tool_search_enable: true # true: when the number of tools >= min, enable bounded category-aware tool_search; only the always-visible tools stay resident, the rest are loaded on demand and capped
     tool_search_min_tools: 20 # tool_search is enabled only once this number is reached (avoids needless work when there are few tools); used together with always_visible
     tool_search_always_visible: 12 # Number of tools always exposed directly to the model (order follows the role tool list); the remaining tools go into a dynamic pool and require tool_search to unlock
     tool_search_always_visible_tools:
       - read_file
-      - glob
-      - grep
-      - analyze_image
-      - write_file
-      - edit_file
-      - execute
-      - task
-      - transfer_to_agent
-      - exit
-      - write_todos
-      - skill
       - tool_search
-      - TaskCreate
-      - TaskGet
-      - TaskUpdate
-      - TaskList
-      - record_vulnerability
-      - list_vulnerabilities
-      - get_vulnerability
-      - get_tool_execution
-      - wait_tool_execution
-      - cancel_tool_execution
+      - web_fetch
+    # Cap dynamically loaded tool schemas and one discovery result. Older selections are evicted
+    # from the prompt and remain reachable by calling tool_search again.
+    tool_search_max_dynamic_tools: 12
+    tool_search_max_results: 8
       - list_knowledge_risk_types
       - search_knowledge_base
       - webshell_exec
