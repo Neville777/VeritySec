@@ -1,3 +1,11 @@
 # Archietect project policy — edit protected prefixes as needed.
 [policy]
 decision_required_paths = ["."]
+
+[[decision]]
+id = "investigation-scoped-sibling-tables"
+decision = "investigation_checks, investigation_usage and investigation_events are intentional investigation-scoped tables, not duplicates of applicability_checks, model_call_usage or run_events."
+because = "Each existing table operates at a different scope and grain: applicability_checks scores hypothesis applicability, model_call_usage logs every individual model call, and run_events is a streaming agent-run event log. The investigation-scoped siblings track checklist pass/fail results, aggregated token spend per investigation, and investigation lifecycle events respectively. Merging them would couple unrelated domains and make per-investigation queries require filtering across the full platform tables."
+rejected = ["Extending applicability_checks with investigation_id", "Extending model_call_usage with an investigation aggregate column", "Extending run_events with investigation lifecycle events"]
+links = ["investigation_checks", "investigation_usage", "investigation_events", "applicability_checks", "model_call_usage", "run_events"]
+proposed_by = "human"
