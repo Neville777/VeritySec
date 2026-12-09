@@ -29,6 +29,7 @@ skills/.eino/
 # Build outputs
 veritysec
 veritysec.exe
+server
 *.test
 bin/
 dist/
