@@ -11,7 +11,7 @@ func TestContainerScriptUsesToolsDir(t *testing.T) {
 
 	cases := map[string][]string{
 		"arjun":     {"install", "pipx install --force arjun"},
-		"subfinder": {"upgrade", "go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest"},
+		"subfinder": {"upgrade", "go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.17.0"},
 		"wpscan":    {"install", "gem install --no-document"},
 	}
 	for cmd, want := range cases {

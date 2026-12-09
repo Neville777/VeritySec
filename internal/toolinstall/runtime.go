@@ -104,8 +104,7 @@ func containerScript(s Spec, action string) (string, error) {
 	case MethodGo:
 		switch action {
 		case "install", "upgrade":
-			// go install of @latest replaces the binary in GOBIN.
-			return "go install " + s.Package, nil
+			return "go install " + s.pinnedPackage(), nil
 		}
 		return "rm -f " + sandboxToolsMount + "/bin/" + s.Command, nil
 	}

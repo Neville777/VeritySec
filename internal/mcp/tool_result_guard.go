@@ -29,6 +29,18 @@ func NormalizeToolResultForStorageWithSpill(result *ToolResult, maxBytes int, sp
 		return nil
 	}
 	out := cloneToolResult(result)
+
+	// Scan for prompt injection in every text content block before any further
+	// processing. Error results and already-blocked results are exempt — they
+	// carry platform-generated text, not external data.
+	if !out.IsError && !out.Blocked {
+		for i, c := range out.Content {
+			if c.Type == "text" {
+				out.Content[i].Text = wrapIfInjection(c.Text)
+			}
+		}
+	}
+
 	if maxBytes <= 0 {
 		return out
 	}

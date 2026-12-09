@@ -32,9 +32,24 @@ const (
 
 // Spec describes one installable tool.
 type Spec struct {
-	Command string // binary name on PATH
-	Method  Method
-	Package string // pipx package, go module@version, gem name, or apt package
+	Command        string // binary name on PATH
+	Method         Method
+	Package        string // pipx package, go module@version, gem name, or apt package
+	PinnedVersion  string // non-empty: install this exact version; empty: use package manager default
+}
+
+// pinnedPackage returns the package reference to pass to the installer.
+// For Go tools it replaces @latest with the pinned version tag when one is set.
+func (s Spec) pinnedPackage() string {
+	if s.PinnedVersion == "" || s.Method != MethodGo {
+		return s.Package
+	}
+	// Replace @latest (or any existing @version) with the pinned tag.
+	at := strings.LastIndex(s.Package, "@")
+	if at < 0 {
+		return s.Package + "@" + s.PinnedVersion
+	}
+	return s.Package[:at+1] + s.PinnedVersion
 }
 
 // specs is the fixed install table.
@@ -51,12 +66,12 @@ var specs = []Spec{
 	{Command: "paramspider", Method: MethodPipx, Package: "paramspider"},
 	{Command: "checkov", Method: MethodPipx, Package: "checkov"},
 	{Command: "prowler", Method: MethodPipx, Package: "prowler"},
-	// go
-	{Command: "subfinder", Method: MethodGo, Package: "github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest"},
-	{Command: "katana", Method: MethodGo, Package: "github.com/projectdiscovery/katana/cmd/katana@latest"},
-	{Command: "gau", Method: MethodGo, Package: "github.com/lc/gau/v2/cmd/gau@latest"},
-	{Command: "waybackurls", Method: MethodGo, Package: "github.com/tomnomnom/waybackurls@latest"},
-	{Command: "dalfox", Method: MethodGo, Package: "github.com/hahwul/dalfox/v2@latest"},
+	// go — pinned to known-good releases; bump PinnedVersion when you have verified the new release
+	{Command: "subfinder", Method: MethodGo, Package: "github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest", PinnedVersion: "v2.17.0"},
+	{Command: "katana", Method: MethodGo, Package: "github.com/projectdiscovery/katana/cmd/katana@latest", PinnedVersion: "v1.9.0"},
+	{Command: "gau", Method: MethodGo, Package: "github.com/lc/gau/v2/cmd/gau@latest", PinnedVersion: "v2.2.4"},
+	{Command: "waybackurls", Method: MethodGo, Package: "github.com/tomnomnom/waybackurls@latest", PinnedVersion: "v0.1.0"},
+	{Command: "dalfox", Method: MethodGo, Package: "github.com/hahwul/dalfox/v2@latest", PinnedVersion: "v3.3.0"},
 	// gem
 	{Command: "wpscan", Method: MethodGem, Package: "wpscan"},
 	{Command: "zsteg", Method: MethodGem, Package: "zsteg"},
@@ -84,12 +99,13 @@ var specs = []Spec{
 
 // Info is one row of the tool inventory.
 type Info struct {
-	Command     string `json:"command"`
-	Method      string `json:"method"`
-	Package     string `json:"package"`
-	Installed   bool   `json:"installed"`
-	Path        string `json:"path,omitempty"`
-	Installable bool   `json:"installable"` // false for manual (apt) entries
+	Command        string `json:"command"`
+	Method         string `json:"method"`
+	Package        string `json:"package"`
+	PinnedVersion  string `json:"pinned_version,omitempty"`
+	Installed      bool   `json:"installed"`
+	Path           string `json:"path,omitempty"`
+	Installable    bool   `json:"installable"` // false for manual (apt) entries
 }
 
 // Job is one background install or uninstall.
@@ -160,11 +176,12 @@ func Inventory() []Info {
 	for _, s := range specs {
 		path, err := exec.LookPath(s.Command)
 		info := Info{
-			Command:     s.Command,
-			Method:      string(s.Method),
-			Package:     s.Package,
-			Installed:   err == nil,
-			Installable: s.Method != MethodManual,
+			Command:       s.Command,
+			Method:        string(s.Method),
+			Package:       s.Package,
+			PinnedVersion: s.PinnedVersion,
+			Installed:     err == nil,
+			Installable:   s.Method != MethodManual,
 		}
 		if err == nil {
 			info.Path = path
@@ -260,8 +277,9 @@ func commandFor(s Spec, action string) ([]string, error) {
 	case MethodGo:
 		switch action {
 		case "install", "upgrade":
-			// go install of @latest replaces the binary with the latest release.
-			return []string{"go", "install", s.Package}, nil
+			// upgrade fetches latest when no pinned version is set; otherwise it installs
+			// the pinned version — a human must update PinnedVersion after verifying the release.
+			return []string{"go", "install", s.pinnedPackage()}, nil
 		}
 		return removeBinaryCmd(s.Command), nil
 	case MethodGem:
