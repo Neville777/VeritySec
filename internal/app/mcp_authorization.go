@@ -154,6 +154,23 @@ func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string
 			return authorizeProjectTool(ctx, principal, db, "project:read")
 		case builtin.ToolListKnowledgeRiskTypes, builtin.ToolSearchKnowledgeBase:
 			return require("knowledge:read")
+		case builtin.ToolSearchBreachIntel:
+			return require("knowledge:read")
+		case builtin.ToolIngestBreachReport:
+			return require("knowledge:write")
+		case builtin.ToolListHypotheses:
+			return require("project:read")
+		case builtin.ToolCreateHypothesis, builtin.ToolLinkHypothesisEvidence,
+			builtin.ToolAddApplicabilityCheck, builtin.ToolSetHypothesisStatus, builtin.ToolPromoteHypothesis:
+			return require("project:write")
+		case builtin.ToolQueryKnowledgeGraph:
+			return require("project:read")
+		case builtin.ToolAddKnowledgeNode, builtin.ToolAddKnowledgeEdge:
+			return require("project:write")
+		case builtin.ToolSearchMethodology, builtin.ToolRateMethodology:
+			return require("knowledge:read")
+		case builtin.ToolRecordMethodology, builtin.ToolDeprecateMethodology:
+			return require("knowledge:write")
 		case builtin.ToolAnalyzeImage:
 			return require("agent:execute")
 		case builtin.ToolGetToolExecution, builtin.ToolWaitToolExecution:
