@@ -7,11 +7,13 @@ import (
 	"strings"
 
 	"veritysec/internal/adaptive"
+	"veritysec/internal/config"
 	"veritysec/internal/database"
 	"veritysec/internal/investigation"
 	"veritysec/internal/security"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 type investigationCheckRequest struct {
@@ -181,7 +183,7 @@ func (h *InvestigationHandler) Assess(c *gin.Context) {
 			}
 		}
 	}
-	assessment, err := (adaptive.DeterministicEvaluator{}).EvaluateProgress(c.Request.Context(), state)
+	assessment, err := h.controller.Evaluator.EvaluateProgress(c.Request.Context(), state)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -193,11 +195,15 @@ func (h *InvestigationHandler) Assess(c *gin.Context) {
 
 // InvestigationHandler exposes the platform-owned investigation controller.
 type InvestigationHandler struct {
-	db *database.DB
+	db         *database.DB
+	controller *adaptive.DefaultController
 }
 
-func NewInvestigationHandler(db *database.DB) *InvestigationHandler {
-	return &InvestigationHandler{db: db}
+func NewInvestigationHandler(db *database.DB, cfg *config.OpenAIConfig, logger *zap.Logger) *InvestigationHandler {
+	return &InvestigationHandler{
+		db:         db,
+		controller: adaptive.NewController(cfg, logger),
+	}
 }
 
 func (h *InvestigationHandler) authorized(c *gin.Context) bool {

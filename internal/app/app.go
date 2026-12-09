@@ -562,7 +562,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	authHandler.SetAudit(auditSvc)
 	attackChainHandler := handler.NewAttackChainHandler(db, &cfg.OpenAI, log.Logger)
 	vulnerabilityHandler := handler.NewVulnerabilityHandler(db, log.Logger)
-	investigationHandler := handler.NewInvestigationHandler(db)
+	investigationHandler := handler.NewInvestigationHandler(db, &cfg.OpenAI, log.Logger)
 	vulnerabilityHandler.SetTaskStateProvider(agentHandler)
 	vulnerabilityHandler.SetVerifier(&database.EvidenceStore{Root: filepath.Join(filepath.Dir(dbPath), "evidence")}, cfg)
 	assetHandler := handler.NewAssetHandler(db, log.Logger)
