@@ -1,10 +1,12 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"veritysec/internal/adaptive"
 	"veritysec/internal/config"
@@ -154,6 +156,9 @@ func (h *InvestigationHandler) ApproveObjective(c *gin.Context) {
 // Assess exposes the platform-owned progress evaluator. It does not mutate the investigation
 // outcome; it appends an event and returns the current structured assessment.
 func (h *InvestigationHandler) Assess(c *gin.Context) {
+	if !h.authorized(c) {
+		return
+	}
 	inv, err := h.db.GetInvestigation(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -182,8 +187,24 @@ func (h *InvestigationHandler) Assess(c *gin.Context) {
 				state.Hypotheses = append(state.Hypotheses, investigation.Hypothesis{ID: hyp.ID, Statement: hyp.Title, Status: hyp.Status})
 			}
 		}
+		if execs, err := h.db.ListToolExecutionsByConversation(inv.ConversationID, 500); err == nil {
+			for _, ex := range execs {
+				outcome := "success"
+				if ex.Status == "failed" || ex.Status == "blocked" {
+					outcome = "failed"
+				}
+				state.Actions = append(state.Actions, investigation.ActionRecord{
+					ID:      ex.ID,
+					Name:    ex.ToolName,
+					Outcome: outcome,
+				})
+			}
+		}
 	}
-	assessment, err := h.controller.Evaluator.EvaluateProgress(c.Request.Context(), state)
+	// Bound the evaluator call so a slow or hung model cannot hold the HTTP request open.
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	assessment, err := h.controller.Evaluator.EvaluateProgress(ctx, state)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

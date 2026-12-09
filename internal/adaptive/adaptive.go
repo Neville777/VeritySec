@@ -59,7 +59,7 @@ func (c *DefaultController) Next(ctx context.Context, state *investigation.State
 	if err != nil {
 		return nil, err
 	}
-	if assessment.TokensRemaining <= 0 {
+	if assessment.TokensRemaining <= 0 && state.Usage.TokenBudget > 0 {
 		return &investigation.Decision{Action: "conclude", Reason: "investigation token budget exhausted"}, nil
 	}
 	switch assessment.RecommendedAction {

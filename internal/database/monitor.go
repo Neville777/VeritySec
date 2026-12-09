@@ -1341,3 +1341,29 @@ func (db *DB) DecreaseToolStats(toolName string, totalCalls, successCalls, faile
 
 	return nil
 }
+
+// ListToolExecutionsByConversation returns up to limit tool executions for a conversation,
+// ordered by start time descending. Used by the adaptive layer to populate action history.
+func (db *DB) ListToolExecutionsByConversation(conversationID string, limit int) ([]*mcp.ToolExecution, error) {
+	if strings.TrimSpace(conversationID) == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := db.Query(`SELECT id, tool_name, COALESCE(status,'') FROM tool_executions WHERE conversation_id = ? ORDER BY start_time DESC LIMIT ?`,
+		strings.TrimSpace(conversationID), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*mcp.ToolExecution
+	for rows.Next() {
+		ex := &mcp.ToolExecution{}
+		if err := rows.Scan(&ex.ID, &ex.ToolName, &ex.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, ex)
+	}
+	return out, rows.Err()
+}

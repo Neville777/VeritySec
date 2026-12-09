@@ -45,6 +45,19 @@ func (e ModelProgressEvaluator) EvaluateProgress(ctx context.Context, state *inv
 	default:
 		return nil, fmt.Errorf("adaptive: invalid recommended_action %q", a.RecommendedAction)
 	}
+	switch a.Progress {
+	case "high", "moderate", "low", "stalled":
+	default:
+		if a.Progress != "" {
+			return nil, fmt.Errorf("adaptive: invalid progress %q", a.Progress)
+		}
+		a.Progress = "moderate" // safe default for missing field
+	}
+	switch a.InformationGain {
+	case "high", "moderate", "minimal", "none", "unknown", "":
+	default:
+		a.InformationGain = "unknown"
+	}
 	a.UnresolvedQuestions = len(state.Unresolved)
 	a.TokensUsed = state.Usage.TokensUsed
 	a.TokensRemaining = state.Usage.TokensRemaining()
@@ -86,11 +99,35 @@ func (p ModelPlanner) GeneratePlan(ctx context.Context, state *investigation.Sta
 	if len(plan.Steps) > maxSteps {
 		plan.Steps = plan.Steps[:maxSteps]
 	}
-	for i := range plan.Steps {
-		if strings.TrimSpace(plan.Steps[i].ID) == "" {
-			plan.Steps[i].ID = fmt.Sprintf("step-%d", i+1)
-		}
+	// Validate steps: reject privileged tool/agent names and blank titles.
+	privilegedTools := map[string]bool{
+		"investigation_check": true, "investigation_status": true,
+		"admin": true, "root": true,
 	}
+	seen := map[string]bool{}
+	valid := plan.Steps[:0]
+	for i := range plan.Steps {
+		s := &plan.Steps[i]
+		if strings.TrimSpace(s.Title) == "" {
+			continue // drop blank steps
+		}
+		if privilegedTools[strings.ToLower(strings.TrimSpace(s.Tool))] {
+			continue // drop steps targeting governance tools
+		}
+		key := strings.ToLower(s.Tool + "|" + s.Title)
+		if seen[key] {
+			continue // drop duplicates
+		}
+		seen[key] = true
+		if strings.TrimSpace(s.ID) == "" {
+			s.ID = fmt.Sprintf("step-%d", i+1)
+		}
+		valid = append(valid, *s)
+	}
+	if len(valid) == 0 {
+		return nil, fmt.Errorf("adaptive: planner returned no valid steps after filtering")
+	}
+	plan.Steps = valid
 	return &plan, nil
 }
 
@@ -99,17 +136,53 @@ func compactStateJSON(state *investigation.State) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(b) > adaptivePromptMaxStateBytes {
-		b = b[:adaptivePromptMaxStateBytes]
+	if len(b) <= adaptivePromptMaxStateBytes {
+		return string(b), nil
 	}
-	return string(b), nil
+	// Truncate by omitting the least-critical fields rather than slicing raw bytes,
+	// which would produce malformed JSON. Drop action history first (largest), then
+	// observations, then evidence, keeping identity, checks, hypotheses and usage.
+	compact := *state
+	compact.Actions = nil
+	b2, err := json.Marshal(&compact)
+	if err != nil {
+		return string(b[:adaptivePromptMaxStateBytes]), nil // last resort: best effort
+	}
+	if len(b2) <= adaptivePromptMaxStateBytes {
+		return string(b2), nil
+	}
+	compact.Observations = nil
+	b3, err := json.Marshal(&compact)
+	if err != nil || len(b3) > adaptivePromptMaxStateBytes {
+		return string(b2[:min(len(b2), adaptivePromptMaxStateBytes)]), nil
+	}
+	return string(b3), nil
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func extractJSONObject(raw string) string {
-	start := strings.Index(raw, "{")
-	end := strings.LastIndex(raw, "}")
+	// Strip markdown code fences if present (```json ... ``` or ``` ... ```).
+	s := strings.TrimSpace(raw)
+	if idx := strings.Index(s, "```"); idx >= 0 {
+		s = s[idx+3:]
+		if strings.HasPrefix(s, "json") {
+			s = s[4:]
+		}
+		if end := strings.LastIndex(s, "```"); end > 0 {
+			s = s[:end]
+		}
+		s = strings.TrimSpace(s)
+	}
+	start := strings.Index(s, "{")
+	end := strings.LastIndex(s, "}")
 	if start >= 0 && end > start {
-		return raw[start : end+1]
+		return s[start : end+1]
 	}
 	return raw
 }
