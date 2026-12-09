@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -29,6 +30,7 @@ type Client struct {
 type APIError struct {
 	StatusCode int
 	Body       string
+	RetryAfter time.Duration // non-zero when the response included a Retry-After header
 }
 
 func (e *APIError) Error() string {
@@ -157,10 +159,16 @@ func (c *Client) ChatCompletion(ctx context.Context, payload interface{}, out in
 			zap.Int("status", resp.StatusCode),
 			zap.String("body", string(respBody)),
 		)
-		return &APIError{
+		apiErr := &APIError{
 			StatusCode: resp.StatusCode,
 			Body:       string(respBody),
 		}
+		if ra := resp.Header.Get("Retry-After"); ra != "" {
+			if secs, parseErr := strconv.Atoi(ra); parseErr == nil && secs > 0 {
+				apiErr.RetryAfter = time.Duration(secs) * time.Second
+			}
+		}
+		return apiErr
 	}
 
 	if out != nil {

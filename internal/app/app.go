@@ -30,6 +30,7 @@ import (
 	"veritysec/internal/email"
 	"veritysec/internal/handler"
 	"veritysec/internal/hitl"
+	"veritysec/internal/investigation"
 	"veritysec/internal/knowledge"
 	"veritysec/internal/logger"
 	"veritysec/internal/mcp"
@@ -563,6 +564,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	attackChainHandler := handler.NewAttackChainHandler(db, &cfg.OpenAI, log.Logger)
 	vulnerabilityHandler := handler.NewVulnerabilityHandler(db, log.Logger)
 	investigationHandler := handler.NewInvestigationHandler(db, &cfg.OpenAI, log.Logger)
+	investigationHandler.SetDispatcher(&investigation.MCPDispatcher{Server: mcpServer})
 	vulnerabilityHandler.SetTaskStateProvider(agentHandler)
 	vulnerabilityHandler.SetVerifier(&database.EvidenceStore{Root: filepath.Join(filepath.Dir(dbPath), "evidence")}, cfg)
 	assetHandler := handler.NewAssetHandler(db, log.Logger)
@@ -1590,6 +1592,9 @@ func setupRoutes(
 		protected.POST("/investigations/:id/objectives", security.RequirePermission("project:write"), investigationHandler.AddObjective)
 		protected.POST("/investigations/:id/objectives/:objectiveId/approve", security.RequirePermission("project:write"), investigationHandler.ApproveObjective)
 		protected.POST("/investigations/:id/assess", security.RequirePermission("project:read"), investigationHandler.Assess)
+		protected.POST("/investigations/:id/plan", security.RequirePermission("project:write"), investigationHandler.Plan)
+		protected.POST("/investigations/:id/next", security.RequirePermission("project:write"), investigationHandler.Next)
+		protected.POST("/investigations/:id/steps/:stepId/execute", security.RequirePermission("project:write"), investigationHandler.ExecuteStep)
 		protected.GET("/vulnerabilities/:id/verification", vulnerabilityHandler.GetVerification)
 
 		// project management and fact blackboard

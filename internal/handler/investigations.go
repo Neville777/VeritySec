@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -17,7 +18,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
-
 type investigationCheckRequest struct {
 	CheckID  string `json:"check_id"`
 	Question string `json:"question"`
@@ -156,22 +156,271 @@ func (h *InvestigationHandler) ApproveObjective(c *gin.Context) {
 // Assess exposes the platform-owned progress evaluator. It does not mutate the investigation
 // outcome; it appends an event and returns the current structured assessment.
 func (h *InvestigationHandler) Assess(c *gin.Context) {
-	if !h.authorized(c) {
+	if !h.authorizedRead(c) {
 		return
 	}
-	inv, err := h.db.GetInvestigation(c.Param("id"))
+	inv, state, err := h.loadState(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
-	checks, err := h.db.ListInvestigationChecks(inv.ID)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	assessment, err := h.controller.Evaluator.EvaluateProgress(ctx, state)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	payload, _ := json.Marshal(map[string]string{
+		"progress":           assessment.Progress,
+		"recommended_action": assessment.RecommendedAction,
+	})
+	if evErr := h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+		InvestigationID: inv.ID, Type: "ProgressEvaluated", Source: "platform",
+		PayloadJSON: string(payload),
+	}); evErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "assessment completed but failed to record event: " + evErr.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, assessment)
+}
+
+// InvestigationHandler exposes the platform-owned investigation controller.
+type InvestigationHandler struct {
+	db         *database.DB
+	controller *adaptive.DefaultController
+	dispatcher investigation.ToolDispatcher // nil when no MCP server is wired in
+}
+
+func NewInvestigationHandler(db *database.DB, cfg *config.OpenAIConfig, logger *zap.Logger) *InvestigationHandler {
+	return &InvestigationHandler{
+		db:         db,
+		controller: adaptive.NewController(cfg, logger),
+	}
+}
+
+// SetDispatcher wires the MCP tool dispatcher so the handler can execute plan steps.
+func (h *InvestigationHandler) SetDispatcher(d investigation.ToolDispatcher) {
+	h.dispatcher = d
+}
+
+// Plan runs the controller's planner against the current investigation state,
+// persists the canonical plan in the database, and records a PlanGenerated event.
+// Any previous active plan is superseded. Returns the new plan with its steps.
+func (h *InvestigationHandler) Plan(c *gin.Context) {
+	if !h.authorized(c) {
+		return
+	}
+	inv, state, err := h.loadState(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if inv.Status != "pending" && inv.Status != "running" {
+		c.JSON(http.StatusConflict, gin.H{"error": "investigation is not active"})
+		return
+	}
+	if h.controller.Planner == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "no planner is configured (requires a model channel)"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	plan, err := h.controller.Planner.GeneratePlan(ctx, state)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Validate every step before persisting — rejected steps are dropped, not stored.
+	var validSteps []database.InvestigationPlanStep
+	var rejectedKeys []string
+	for _, s := range plan.Steps {
+		if ve := investigation.ValidateStep(s, h.dispatcher); ve != nil {
+			rejectedKeys = append(rejectedKeys, fmt.Sprintf("%s: %s", s.ID, ve.Reason))
+			continue
+		}
+		validSteps = append(validSteps, database.InvestigationPlanStep{
+			StepKey:  s.ID,
+			Title:    s.Title,
+			Agent:    s.Agent,
+			Tool:     s.Tool,
+			Priority: s.Priority,
+		})
+	}
+	if len(validSteps) == 0 {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error":    "all proposed plan steps were rejected during validation",
+			"rejected": rejectedKeys,
+		})
+		return
+	}
+
+	dbPlan, err := h.db.UpsertInvestigationPlan(inv.ID, inv.Objective, plan.Reason, validSteps)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to persist plan: " + err.Error()})
+		return
+	}
+
+	steps, _ := h.db.ListPlanSteps(dbPlan.ID)
+	payload, _ := json.Marshal(map[string]interface{}{
+		"plan_id":  dbPlan.ID,
+		"version":  dbPlan.Version,
+		"steps":    len(validSteps),
+		"rejected": len(rejectedKeys),
+	})
+	if evErr := h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+		InvestigationID: inv.ID, Type: "PlanGenerated", Source: "planner",
+		PayloadJSON: string(payload),
+	}); evErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "plan persisted but failed to record event: " + evErr.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"plan":     dbPlan,
+		"steps":    steps,
+		"rejected": rejectedKeys,
+	})
+}
+
+// ExecuteStep dispatches one approved plan step through the platform's tool execution
+// infrastructure. The step must belong to the investigation's active plan.
+// Authorization is checked at the tool level by the existing MCP authorizer.
+func (h *InvestigationHandler) ExecuteStep(c *gin.Context) {
+	if !h.authorized(c) {
+		return
+	}
+	if h.dispatcher == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "tool dispatcher is not configured"})
+		return
+	}
+	invID := c.Param("id")
+	stepID := c.Param("stepId")
+
+	// Verify the step belongs to this investigation's active plan.
+	plan, err := h.db.ActivePlan(invID)
+	if err != nil || plan == nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "no active plan for this investigation"})
+		return
+	}
+	step, err := h.db.GetPlanStep(stepID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if step.PlanID != plan.ID {
+		c.JSON(http.StatusConflict, gin.H{"error": "step does not belong to the active plan"})
+		return
+	}
+	if step.Status != database.PlanStepStatusPending && step.Status != database.PlanStepStatusApproved {
+		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("step is in status %q and cannot be dispatched", step.Status)})
+		return
+	}
+
+	// Optional args from request body.
+	var args map[string]interface{}
+	_ = c.ShouldBindJSON(&args)
+	if args == nil {
+		args = map[string]interface{}{}
+	}
+
+	// Validate before dispatching.
+	planStep := investigation.PlanStep{ID: step.StepKey, Title: step.Title, Tool: step.Tool, Agent: step.Agent}
+	if ve := investigation.ValidateStep(planStep, h.dispatcher); ve != nil {
+		_ = h.db.AdvancePlanStep(step.ID, database.PlanStepStatusRejected, "", "", ve.Reason)
+		_ = h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+			InvestigationID: invID, Type: "StepRejected", Source: "platform",
+			PayloadJSON: fmt.Sprintf(`{"step_id":%q,"reason":%q}`, step.ID, ve.Reason),
+		})
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": ve.Error()})
+		return
+	}
+
+	// Mark running.
+	if err := h.db.AdvancePlanStep(step.ID, database.PlanStepStatusRunning, "", "", ""); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
+	defer cancel()
+
+	executionID, execErr := investigation.ExecuteStep(ctx, planStep, args, h.dispatcher)
+	if execErr != nil {
+		_ = h.db.AdvancePlanStep(step.ID, database.PlanStepStatusFailed, executionID, "", execErr.Error())
+		_ = h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+			InvestigationID: invID, Type: "StepFailed", Source: "platform",
+			PayloadJSON: fmt.Sprintf(`{"step_id":%q,"execution_id":%q,"error":%q}`, step.ID, executionID, execErr.Error()),
+		})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": execErr.Error(), "execution_id": executionID})
+		return
+	}
+
+	// Mark completed and record the execution link.
+	if err := h.db.AdvancePlanStep(step.ID, database.PlanStepStatusCompleted, executionID, "", ""); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "step executed but status update failed: " + err.Error()})
+		return
+	}
+	_ = h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+		InvestigationID: invID, Type: "StepCompleted", Source: "platform",
+		ExecutionID: executionID,
+		PayloadJSON: fmt.Sprintf(`{"step_id":%q,"execution_id":%q}`, step.ID, executionID),
+	})
+
+	updated, _ := h.db.GetPlanStep(step.ID)
+	c.JSON(http.StatusOK, updated)
+}
+
+// Next runs the full controller decision (evaluate → replan if needed → conclude/continue/request_human)
+// and returns the decision. It does not mutate the investigation directly but stores the decision
+// as an event so it appears in the planning history.
+func (h *InvestigationHandler) Next(c *gin.Context) {
+	if !h.authorized(c) {
+		return
+	}
+	inv, state, err := h.loadState(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	defer cancel()
+	decision, err := h.controller.Next(ctx, state)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"action": decision.Action,
+		"reason": decision.Reason,
+	})
+	if evErr := h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+		InvestigationID: inv.ID, Type: "ControllerDecision", Source: "platform",
+		PayloadJSON: string(payload),
+	}); evErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "decision computed but failed to record event: " + evErr.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, decision)
+}
+
+// loadState builds an investigation.State from the DB for use by the adaptive layer.
+func (h *InvestigationHandler) loadState(id string) (*database.Investigation, *investigation.State, error) {
+	inv, err := h.db.GetInvestigation(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	checks, err := h.db.ListInvestigationChecks(inv.ID)
+	if err != nil {
+		return nil, nil, err
+	}
 	state := &investigation.State{InvestigationID: inv.ID, Objective: inv.Objective}
 	for _, ch := range checks {
-		state.Checks = append(state.Checks, investigation.Check{ID: ch.CheckID, Question: ch.Question, Required: ch.Required, Status: investigation.CheckStatus(ch.Status), Evidence: ch.Evidence})
+		state.Checks = append(state.Checks, investigation.Check{
+			ID: ch.CheckID, Question: ch.Question, Required: ch.Required,
+			Status: investigation.CheckStatus(ch.Status), Evidence: ch.Evidence,
+		})
 	}
 	if budget, used, ok := h.db.InvestigationRemainingBudget(inv.ConversationID); ok {
 		state.Usage = investigation.ResourceUsage{TokensUsed: used, TokenBudget: budget}
@@ -187,50 +436,31 @@ func (h *InvestigationHandler) Assess(c *gin.Context) {
 				state.Hypotheses = append(state.Hypotheses, investigation.Hypothesis{ID: hyp.ID, Statement: hyp.Title, Status: hyp.Status})
 			}
 		}
-		if execs, err := h.db.ListToolExecutionsByConversation(inv.ConversationID, 500); err == nil {
-			for _, ex := range execs {
-				outcome := "success"
-				if ex.Status == "failed" || ex.Status == "blocked" {
-					outcome = "failed"
-				}
-				state.Actions = append(state.Actions, investigation.ActionRecord{
-					ID:      ex.ID,
-					Name:    ex.ToolName,
-					Outcome: outcome,
-				})
+	}
+	if execs, err := h.db.ListToolExecutionsByConversation(inv.ConversationID, 500); err == nil {
+		for _, ex := range execs {
+			outcome := "success"
+			if ex.Status == "failed" || ex.Status == "blocked" {
+				outcome = "failed"
 			}
+			state.Actions = append(state.Actions, investigation.ActionRecord{ID: ex.ID, Name: ex.ToolName, Outcome: outcome})
 		}
 	}
-	// Bound the evaluator call so a slow or hung model cannot hold the HTTP request open.
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
-	defer cancel()
-	assessment, err := h.controller.Evaluator.EvaluateProgress(ctx, state)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	_ = h.db.AppendInvestigationEvent(&database.InvestigationEvent{InvestigationID: inv.ID, Type: "ProgressEvaluated", Source: "platform",
-		PayloadJSON: fmt.Sprintf(`{"progress":%q,"recommended_action":%q}`, assessment.Progress, assessment.RecommendedAction)})
-	c.JSON(http.StatusOK, assessment)
-}
-
-// InvestigationHandler exposes the platform-owned investigation controller.
-type InvestigationHandler struct {
-	db         *database.DB
-	controller *adaptive.DefaultController
-}
-
-func NewInvestigationHandler(db *database.DB, cfg *config.OpenAIConfig, logger *zap.Logger) *InvestigationHandler {
-	return &InvestigationHandler{
-		db:         db,
-		controller: adaptive.NewController(cfg, logger),
-	}
+	return inv, state, nil
 }
 
 func (h *InvestigationHandler) authorized(c *gin.Context) bool {
+	return h.authorizedWith(c, "project:write")
+}
+
+func (h *InvestigationHandler) authorizedRead(c *gin.Context) bool {
+	return h.authorizedWith(c, "project:read")
+}
+
+func (h *InvestigationHandler) authorizedWith(c *gin.Context, permission string) bool {
 	s, ok := security.CurrentSession(c)
-	if !ok || !s.Permissions["project:write"] {
-		c.JSON(http.StatusForbidden, gin.H{"error": "project:write is required"})
+	if !ok || !s.Permissions[permission] {
+		c.JSON(http.StatusForbidden, gin.H{"error": permission + " is required"})
 		return false
 	}
 	return true

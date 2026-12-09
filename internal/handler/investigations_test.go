@@ -1,0 +1,406 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"veritysec/internal/config"
+	"veritysec/internal/database"
+	"veritysec/internal/investigation"
+	"veritysec/internal/security"
+
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+)
+
+func newTestInvestigationDB(t *testing.T) *database.DB {
+	t.Helper()
+	db, err := database.NewDB(filepath.Join(t.TempDir(), "inv.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func newTestInvestigationHandler(db *database.DB, modelSrv *httptest.Server) *InvestigationHandler {
+	var cfg *config.OpenAIConfig
+	if modelSrv != nil {
+		cfg = &config.OpenAIConfig{APIKey: "test-key", BaseURL: modelSrv.URL, Model: "test-model"}
+	}
+	return NewInvestigationHandler(db, cfg, zap.NewNop())
+}
+
+func newTestRouter(h *InvestigationHandler) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	// Inject a real security.Session so authorized() passes.
+	r.Use(func(c *gin.Context) {
+		c.Set(security.ContextSessionKey, security.Session{
+			UserID:      "test-user",
+			Permissions: map[string]bool{"project:write": true, "project:read": true},
+		})
+		c.Next()
+	})
+	r.POST("/investigations", h.Create)
+	r.GET("/investigations/:id", h.Get)
+	r.POST("/investigations/:id/assess", h.Assess)
+	r.POST("/investigations/:id/plan", h.Plan)
+	r.POST("/investigations/:id/next", h.Next)
+	r.POST("/investigations/:id/steps/:stepId/execute", h.ExecuteStep)
+	r.GET("/investigations/:id/events", h.ListEvents)
+	return r
+}
+
+type mockSession struct {
+	permissions map[string]bool
+}
+
+// createTestInvestigation creates an investigation and returns its ID.
+func createTestInvestigation(t *testing.T, db *database.DB, convID string) string {
+	t.Helper()
+	inv, err := db.CreateInvestigation(
+		&database.Investigation{ConversationID: convID, CaseID: "case-1", Title: "Test Investigation", Objective: "Find open ports"},
+		[]database.CheckSpec{{CheckID: "port-scan", Question: "Are ports 80/443 open?", Required: true}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inv.ID
+}
+
+func TestAssessRequiresAuth(t *testing.T) {
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-1")
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	h := newTestInvestigationHandler(db, nil)
+	// No session injected — authorized() should reject.
+	r.POST("/investigations/:id/assess", h.Assess)
+	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/assess", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", w.Code)
+	}
+}
+
+func TestAssessDeterministicReturnsContinue(t *testing.T) {
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-assess")
+	r := newTestRouter(newTestInvestigationHandler(db, nil))
+	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/assess", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var a investigation.ProgressAssessment
+	if err := json.NewDecoder(w.Body).Decode(&a); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if a.RecommendedAction == "" {
+		t.Fatal("missing recommended_action in assessment")
+	}
+}
+
+func TestAssessAppendsEventToHistory(t *testing.T) {
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-event")
+	r := newTestRouter(newTestInvestigationHandler(db, nil))
+	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/assess", nil)
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	events, err := db.ListInvestigationEvents(invID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range events {
+		if e.Type == "ProgressEvaluated" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("ProgressEvaluated event was not appended after Assess")
+	}
+}
+
+func TestPlanRequiresModelReturns503WhenNone(t *testing.T) {
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-plan-no-model")
+	// No model server — planner will be nil.
+	r := newTestRouter(newTestInvestigationHandler(db, nil))
+	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/plan", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 without model, got %d", w.Code)
+	}
+}
+
+func TestPlanWithModelReturnsPlanAndStoresEvent(t *testing.T) {
+	planJSON := `{"reason":"replan needed","steps":[{"id":"s1","title":"Scan ports","tool":"nmap","priority":1}]}`
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		resp := `{"choices":[{"message":{"content":` + jsonQ(planJSON) + `}}]}`
+		_, _ = w.Write([]byte(resp))
+	}))
+	defer modelSrv.Close()
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-plan-model")
+	r := newTestRouter(newTestInvestigationHandler(db, modelSrv))
+	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/plan", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var plan investigation.Plan
+	if err := json.NewDecoder(w.Body).Decode(&plan); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if len(plan.Steps) == 0 {
+		t.Fatal("plan has no steps")
+	}
+	if plan.Steps[0].Tool == "investigation_check" {
+		t.Fatal("privileged tool leaked into plan")
+	}
+	// Event must be stored.
+	events, _ := db.ListInvestigationEvents(invID)
+	found := false
+	for _, e := range events {
+		if e.Type == "PlanGenerated" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("PlanGenerated event was not stored")
+	}
+}
+
+func TestNextReturnsContinueAndStoresDecisionEvent(t *testing.T) {
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-next")
+	r := newTestRouter(newTestInvestigationHandler(db, nil))
+	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/next", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var d investigation.Decision
+	if err := json.NewDecoder(w.Body).Decode(&d); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if d.Action == "" {
+		t.Fatal("missing action in decision")
+	}
+	events, _ := db.ListInvestigationEvents(invID)
+	found := false
+	for _, e := range events {
+		if e.Type == "ControllerDecision" {
+			found = true
+			if !strings.Contains(e.PayloadJSON, d.Action) {
+				t.Fatalf("ControllerDecision event does not contain action %q: %s", d.Action, e.PayloadJSON)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("ControllerDecision event was not stored")
+	}
+}
+
+func TestPlanningHistoryVisibleInEventLog(t *testing.T) {
+	evalJSON := `{"progress":"moderate","information_gain":"moderate","repeated_actions":false,"recommended_action":"continue","reason":"still active"}`
+	planJSON := `{"reason":"replan needed","steps":[{"id":"s1","title":"Enumerate subdomains","tool":"subfinder","priority":1}]}`
+
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-history")
+
+	// Assess with model evaluator.
+	evalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonQ(evalJSON) + `}}]}`))
+	}))
+	defer evalSrv.Close()
+	hAssess := newTestInvestigationHandler(db, evalSrv)
+	rAssess := newTestRouter(hAssess)
+	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/assess", nil)
+	w := httptest.NewRecorder()
+	rAssess.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("/assess returned %d: %s", w.Code, w.Body.String())
+	}
+
+	// Plan with model planner — register "subfinder" so validation passes.
+	planSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonQ(planJSON) + `}}]}`))
+	}))
+	defer planSrv.Close()
+	hPlan := newTestInvestigationHandler(db, planSrv)
+	hPlan.SetDispatcher(&stubTestDispatcher{registered: map[string]bool{"subfinder": true}})
+	rPlan := newTestRouter(hPlan)
+	req2 := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/plan", nil)
+	w2 := httptest.NewRecorder()
+	rPlan.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("/plan returned %d: %s", w2.Code, w2.Body.String())
+	}
+
+	// Next with deterministic controller.
+	hNext := newTestInvestigationHandler(db, nil)
+	rNext := newTestRouter(hNext)
+	req3 := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/next", nil)
+	w3 := httptest.NewRecorder()
+	rNext.ServeHTTP(w3, req3)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("/next returned %d: %s", w3.Code, w3.Body.String())
+	}
+
+	events, err := db.ListInvestigationEvents(invID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, e := range events {
+		seen[e.Type] = true
+	}
+	for _, want := range []string{"ProgressEvaluated", "PlanGenerated", "ControllerDecision"} {
+		if !seen[want] {
+			t.Errorf("missing event type %q in planning history", want)
+		}
+	}
+}
+
+func TestExecuteStepDispatchesAndRecordsExecution(t *testing.T) {
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-exec")
+
+	planSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		planJSON := `{"reason":"r","steps":[{"id":"s1","title":"Port scan","tool":"nmap","priority":1}]}`
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonQ(planJSON) + `}}]}`))
+	}))
+	defer planSrv.Close()
+
+	dispatcher := &stubTestDispatcher{
+		registered: map[string]bool{"nmap": true},
+		execID:     "exec-nmap-123",
+	}
+	h := newTestInvestigationHandler(db, planSrv)
+	h.SetDispatcher(dispatcher)
+	r := newTestRouter(h)
+
+	// First generate a plan.
+	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/plan", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("/plan returned %d: %s", w.Code, w.Body.String())
+	}
+
+	// Get the step ID from the active plan.
+	plan, err := db.ActivePlan(invID)
+	if err != nil || plan == nil {
+		t.Fatalf("no active plan: %v", err)
+	}
+	steps, err := db.ListPlanSteps(plan.ID)
+	if err != nil || len(steps) == 0 {
+		t.Fatalf("no steps: %v", err)
+	}
+	stepID := steps[0].ID
+
+	// Execute the step.
+	req2 := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/steps/"+stepID+"/execute", nil)
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("/steps/%s/execute returned %d: %s", stepID, w2.Code, w2.Body.String())
+	}
+
+	// Step must be completed with execution ID linked.
+	updated, err := db.GetPlanStep(stepID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != database.PlanStepStatusCompleted {
+		t.Fatalf("expected completed, got %q", updated.Status)
+	}
+	if updated.ExecutionID != "exec-nmap-123" {
+		t.Fatalf("expected exec-nmap-123, got %q", updated.ExecutionID)
+	}
+
+	// StepCompleted event must be recorded.
+	events, _ := db.ListInvestigationEvents(invID)
+	found := false
+	for _, e := range events {
+		if e.Type == "StepCompleted" && e.ExecutionID == "exec-nmap-123" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("StepCompleted event with execution_id was not recorded")
+	}
+}
+
+func TestExecuteStepRejectsPrivilegedTool(t *testing.T) {
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-priv")
+
+	// Manually insert a plan with a privileged tool step.
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []database.InvestigationPlanStep{
+		{StepKey: "bad", Title: "Bad step", Tool: "investigation_check"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+
+	dispatcher := &stubTestDispatcher{registered: map[string]bool{"investigation_check": true}}
+	h := newTestInvestigationHandler(db, nil)
+	h.SetDispatcher(dispatcher)
+	r := newTestRouter(h)
+
+	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/steps/"+steps[0].ID+"/execute", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for privileged tool, got %d: %s", w.Code, w.Body.String())
+	}
+	// Step must be rejected in DB.
+	updated, _ := db.GetPlanStep(steps[0].ID)
+	if updated.Status != database.PlanStepStatusRejected {
+		t.Fatalf("expected rejected, got %q", updated.Status)
+	}
+}
+
+// stubTestDispatcher implements investigation.ToolDispatcher for handler tests.
+type stubTestDispatcher struct {
+	registered map[string]bool
+	execID     string
+	execErr    error
+}
+
+func (s *stubTestDispatcher) Dispatch(_ context.Context, toolName string, _ map[string]interface{}) (string, string, error) {
+	if s.execErr != nil {
+		return "", "exec-fail", s.execErr
+	}
+	id := s.execID
+	if id == "" {
+		id = "exec-" + toolName
+	}
+	return "result", id, nil
+}
+
+func (s *stubTestDispatcher) IsRegistered(toolName string) bool {
+	return s.registered[toolName]
+}
+
+// jsonQ returns s JSON-encoded as a string literal.
+func jsonQ(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
