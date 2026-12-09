@@ -297,7 +297,7 @@ func TestExecuteStepDispatchesAndRecordsExecution(t *testing.T) {
 	h.SetDispatcher(dispatcher)
 	r := newTestRouter(h)
 
-	// First generate a plan.
+	// Generate and persist a plan.
 	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/plan", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -305,7 +305,6 @@ func TestExecuteStepDispatchesAndRecordsExecution(t *testing.T) {
 		t.Fatalf("/plan returned %d: %s", w.Code, w.Body.String())
 	}
 
-	// Get the step ID from the active plan.
 	plan, err := db.ActivePlan(invID)
 	if err != nil || plan == nil {
 		t.Fatalf("no active plan: %v", err)
@@ -335,17 +334,90 @@ func TestExecuteStepDispatchesAndRecordsExecution(t *testing.T) {
 	if updated.ExecutionID != "exec-nmap-123" {
 		t.Fatalf("expected exec-nmap-123, got %q", updated.ExecutionID)
 	}
+	// request_id must be set (idempotency token was persisted before dispatch).
+	if updated.RequestID == "" {
+		t.Fatal("request_id was not set before dispatch")
+	}
 
-	// StepCompleted event must be recorded.
+	// StepDispatched event must be recorded with execution_id.
 	events, _ := db.ListInvestigationEvents(invID)
 	found := false
 	for _, e := range events {
-		if e.Type == "StepCompleted" && e.ExecutionID == "exec-nmap-123" {
+		if e.Type == "StepDispatched" && e.ExecutionID == "exec-nmap-123" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatal("StepCompleted event with execution_id was not recorded")
+		t.Fatal("StepDispatched event with execution_id was not recorded")
+	}
+}
+
+func TestExecuteStepIdempotentForCompletedStep(t *testing.T) {
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-idempotent")
+
+	planSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		planJSON := `{"reason":"r","steps":[{"id":"s1","title":"Port scan","tool":"nmap","priority":1}]}`
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonQ(planJSON) + `}}]}`))
+	}))
+	defer planSrv.Close()
+
+	calls := 0
+	dispatcher := &countingDispatcher{registered: map[string]bool{"nmap": true}, execID: "exec-1", onDispatch: func() { calls++ }}
+	h := newTestInvestigationHandler(db, planSrv)
+	h.SetDispatcher(dispatcher)
+	r := newTestRouter(h)
+
+	// Generate plan and get step ID.
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/plan", nil))
+	plan, _ := db.ActivePlan(invID)
+	steps, _ := db.ListPlanSteps(plan.ID)
+	stepID := steps[0].ID
+
+	// First execution.
+	w1 := httptest.NewRecorder()
+	r.ServeHTTP(w1, httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/steps/"+stepID+"/execute", nil))
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first execute returned %d: %s", w1.Code, w1.Body.String())
+	}
+
+	// Second call on completed step must return 200 without re-dispatching.
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/steps/"+stepID+"/execute", nil))
+	if w2.Code != http.StatusOK {
+		t.Fatalf("second execute returned %d: %s", w2.Code, w2.Body.String())
+	}
+	if calls != 1 {
+		t.Fatalf("dispatcher was called %d times; expected exactly 1 (idempotent)", calls)
+	}
+}
+
+func TestExecuteStepRejectsSupersededPlan(t *testing.T) {
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-supersede")
+
+	// Create v1 plan directly in the DB.
+	v1, _ := db.UpsertInvestigationPlan(invID, "obj", "v1", []database.InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	v1Steps, _ := db.ListPlanSteps(v1.ID)
+
+	// Supersede with v2.
+	db.UpsertInvestigationPlan(invID, "obj", "v2", []database.InvestigationPlanStep{
+		{StepKey: "s2", Title: "Enumerate", Tool: "subfinder"},
+	})
+
+	dispatcher := &stubTestDispatcher{registered: map[string]bool{"nmap": true}}
+	h := newTestInvestigationHandler(db, nil)
+	h.SetDispatcher(dispatcher)
+	r := newTestRouter(h)
+
+	req := httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/steps/"+v1Steps[0].ID+"/execute", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for superseded plan step, got %d: %s", w.Code, w.Body.String())
 	}
 }
 
@@ -397,6 +469,28 @@ func (s *stubTestDispatcher) Dispatch(_ context.Context, toolName string, _ map[
 
 func (s *stubTestDispatcher) IsRegistered(toolName string) bool {
 	return s.registered[toolName]
+}
+
+// countingDispatcher tracks dispatch call count for idempotency tests.
+type countingDispatcher struct {
+	registered map[string]bool
+	execID     string
+	onDispatch func()
+}
+
+func (d *countingDispatcher) Dispatch(_ context.Context, toolName string, _ map[string]interface{}) (string, string, error) {
+	if d.onDispatch != nil {
+		d.onDispatch()
+	}
+	id := d.execID
+	if id == "" {
+		id = "exec-" + toolName
+	}
+	return "result", id, nil
+}
+
+func (d *countingDispatcher) IsRegistered(toolName string) bool {
+	return d.registered[toolName]
 }
 
 // jsonQ returns s JSON-encoded as a string literal.

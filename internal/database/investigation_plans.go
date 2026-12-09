@@ -56,6 +56,7 @@ type InvestigationPlanStep struct {
 	Tool            string    `json:"tool,omitempty"`
 	Priority        int       `json:"priority"`
 	Status          string    `json:"status"`
+	RequestID       string    `json:"request_id,omitempty"`  // assigned before dispatch; stable across retries
 	ExecutionID     string    `json:"execution_id,omitempty"` // linked tool_execution when dispatched
 	EvidenceID      string    `json:"evidence_id,omitempty"`  // linked evidence when completed
 	RejectionReason string    `json:"rejection_reason,omitempty"`
@@ -87,6 +88,7 @@ func (db *DB) initInvestigationPlans() error {
 		tool TEXT NOT NULL DEFAULT '',
 		priority INTEGER NOT NULL DEFAULT 0,
 		status TEXT NOT NULL DEFAULT 'pending',
+		request_id TEXT NOT NULL DEFAULT '',
 		execution_id TEXT NOT NULL DEFAULT '',
 		evidence_id TEXT NOT NULL DEFAULT '',
 		rejection_reason TEXT NOT NULL DEFAULT '',
@@ -173,7 +175,7 @@ func (db *DB) ActivePlan(investigationID string) (*InvestigationPlan, error) {
 
 // ListPlanSteps returns all steps for a plan in priority order.
 func (db *DB) ListPlanSteps(planID string) ([]*InvestigationPlanStep, error) {
-	rows, err := db.Query(`SELECT id, plan_id, investigation_id, step_key, title, agent, tool, priority, status, execution_id, evidence_id, rejection_reason, created_at, updated_at FROM investigation_plan_steps WHERE plan_id=? ORDER BY priority DESC, created_at`,
+	rows, err := db.Query(`SELECT id, plan_id, investigation_id, step_key, title, agent, tool, priority, status, request_id, execution_id, evidence_id, rejection_reason, created_at, updated_at FROM investigation_plan_steps WHERE plan_id=? ORDER BY priority DESC, created_at`,
 		strings.TrimSpace(planID))
 	if err != nil {
 		return nil, err
@@ -182,7 +184,7 @@ func (db *DB) ListPlanSteps(planID string) ([]*InvestigationPlanStep, error) {
 	var out []*InvestigationPlanStep
 	for rows.Next() {
 		var s InvestigationPlanStep
-		if err := rows.Scan(&s.ID, &s.PlanID, &s.InvestigationID, &s.StepKey, &s.Title, &s.Agent, &s.Tool, &s.Priority, &s.Status, &s.ExecutionID, &s.EvidenceID, &s.RejectionReason, &s.CreatedAt, &s.UpdatedAt); err != nil {
+		if err := rows.Scan(&s.ID, &s.PlanID, &s.InvestigationID, &s.StepKey, &s.Title, &s.Agent, &s.Tool, &s.Priority, &s.Status, &s.RequestID, &s.ExecutionID, &s.EvidenceID, &s.RejectionReason, &s.CreatedAt, &s.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &s)
@@ -193,13 +195,50 @@ func (db *DB) ListPlanSteps(planID string) ([]*InvestigationPlanStep, error) {
 // GetPlanStep returns one step by ID.
 func (db *DB) GetPlanStep(stepID string) (*InvestigationPlanStep, error) {
 	var s InvestigationPlanStep
-	err := db.QueryRow(`SELECT id, plan_id, investigation_id, step_key, title, agent, tool, priority, status, execution_id, evidence_id, rejection_reason, created_at, updated_at FROM investigation_plan_steps WHERE id=?`,
+	err := db.QueryRow(`SELECT id, plan_id, investigation_id, step_key, title, agent, tool, priority, status, request_id, execution_id, evidence_id, rejection_reason, created_at, updated_at FROM investigation_plan_steps WHERE id=?`,
 		strings.TrimSpace(stepID)).
-		Scan(&s.ID, &s.PlanID, &s.InvestigationID, &s.StepKey, &s.Title, &s.Agent, &s.Tool, &s.Priority, &s.Status, &s.ExecutionID, &s.EvidenceID, &s.RejectionReason, &s.CreatedAt, &s.UpdatedAt)
+		Scan(&s.ID, &s.PlanID, &s.InvestigationID, &s.StepKey, &s.Title, &s.Agent, &s.Tool, &s.Priority, &s.Status, &s.RequestID, &s.ExecutionID, &s.EvidenceID, &s.RejectionReason, &s.CreatedAt, &s.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrPlanStepNotFound
 	}
 	return &s, err
+}
+
+// ClaimPlanStepForDispatch atomically assigns a stable request_id to a step and
+// transitions it to running. It returns (step, true, nil) on success. If the step
+// already has a request_id — meaning a previous dispatch attempt started — it returns
+// (step, false, nil) so the caller can reconcile rather than re-dispatch.
+func (db *DB) ClaimPlanStepForDispatch(stepID, requestID string) (*InvestigationPlanStep, bool, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+
+	var s InvestigationPlanStep
+	err = tx.QueryRow(`SELECT id, plan_id, investigation_id, step_key, title, agent, tool, priority, status, request_id, execution_id, evidence_id, rejection_reason, created_at, updated_at FROM investigation_plan_steps WHERE id=?`,
+		strings.TrimSpace(stepID)).
+		Scan(&s.ID, &s.PlanID, &s.InvestigationID, &s.StepKey, &s.Title, &s.Agent, &s.Tool, &s.Priority, &s.Status, &s.RequestID, &s.ExecutionID, &s.EvidenceID, &s.RejectionReason, &s.CreatedAt, &s.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, ErrPlanStepNotFound
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	// Already claimed — return false so the caller can reconcile.
+	if strings.TrimSpace(s.RequestID) != "" {
+		return &s, false, nil
+	}
+	if _, err := tx.Exec(`UPDATE investigation_plan_steps SET status=?, request_id=?, updated_at=? WHERE id=? AND request_id=''`,
+		PlanStepStatusRunning, strings.TrimSpace(requestID), time.Now().UTC(), stepID); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	s.Status = PlanStepStatusRunning
+	s.RequestID = requestID
+	return &s, true, nil
 }
 
 // AdvancePlanStep transitions a step's status and optionally links an execution or evidence record.
@@ -210,7 +249,11 @@ func (db *DB) AdvancePlanStep(stepID, status, executionID, evidenceID, rejection
 	default:
 		return fmt.Errorf("invalid step status %q", status)
 	}
-	res, err := db.Exec(`UPDATE investigation_plan_steps SET status=?, execution_id=CASE WHEN ?!='' THEN ? ELSE execution_id END, evidence_id=CASE WHEN ?!='' THEN ? ELSE evidence_id END, rejection_reason=CASE WHEN ?!='' THEN ? ELSE rejection_reason END, updated_at=? WHERE id=?`,
+	res, err := db.Exec(`UPDATE investigation_plan_steps SET status=?,
+		execution_id=CASE WHEN ?!='' THEN ? ELSE execution_id END,
+		evidence_id=CASE WHEN ?!='' THEN ? ELSE evidence_id END,
+		rejection_reason=CASE WHEN ?!='' THEN ? ELSE rejection_reason END,
+		updated_at=? WHERE id=?`,
 		status,
 		executionID, executionID,
 		evidenceID, evidenceID,

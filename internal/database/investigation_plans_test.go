@@ -155,3 +155,53 @@ func TestUpsertPlanRejectsEmptySteps(t *testing.T) {
 		t.Fatal("expected error for empty steps")
 	}
 }
+
+func TestClaimPlanStepForDispatchSetsRequestID(t *testing.T) {
+	db := newPlanTestDB(t)
+	invID := createPlanTestInv(t, db)
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+	step, fresh, err := db.ClaimPlanStepForDispatch(steps[0].ID, "req-abc")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !fresh {
+		t.Fatal("expected fresh claim, got reconcile")
+	}
+	if step.RequestID != "req-abc" {
+		t.Fatalf("expected request_id=req-abc, got %q", step.RequestID)
+	}
+	if step.Status != PlanStepStatusRunning {
+		t.Fatalf("expected running, got %q", step.Status)
+	}
+}
+
+func TestClaimPlanStepForDispatchReturnsFalseOnSecondClaim(t *testing.T) {
+	db := newPlanTestDB(t)
+	invID := createPlanTestInv(t, db)
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+
+	// First claim.
+	_, fresh1, _ := db.ClaimPlanStepForDispatch(steps[0].ID, "req-first")
+	if !fresh1 {
+		t.Fatal("expected first claim to be fresh")
+	}
+
+	// Second claim — must return false (already claimed).
+	returned, fresh2, err := db.ClaimPlanStepForDispatch(steps[0].ID, "req-second")
+	if err != nil {
+		t.Fatalf("unexpected error on second claim: %v", err)
+	}
+	if fresh2 {
+		t.Fatal("expected second claim to return false (reconcile)")
+	}
+	// Must return the original request_id, not the new one.
+	if returned.RequestID != "req-first" {
+		t.Fatalf("expected req-first, got %q", returned.RequestID)
+	}
+}

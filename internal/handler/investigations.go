@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"veritysec/internal/adaptive"
+	"veritysec/internal/authctx"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
 	"veritysec/internal/investigation"
+	"veritysec/internal/mcp"
 	"veritysec/internal/security"
 
 	"github.com/gin-gonic/gin"
@@ -286,7 +288,13 @@ func (h *InvestigationHandler) Plan(c *gin.Context) {
 
 // ExecuteStep dispatches one approved plan step through the platform's tool execution
 // infrastructure. The step must belong to the investigation's active plan.
-// Authorization is checked at the tool level by the existing MCP authorizer.
+//
+// Security: the caller's principal is injected into the dispatch context so the MCP
+// tool authorizer enforces user permissions, project scope and tool-specific policy.
+//
+// Idempotency: a stable request_id is assigned and persisted before dispatch. If the
+// handler is called again for the same step (e.g. after a crash), ClaimPlanStepForDispatch
+// returns the existing claim and the handler reconciles rather than re-dispatching.
 func (h *InvestigationHandler) ExecuteStep(c *gin.Context) {
 	if !h.authorized(c) {
 		return
@@ -298,7 +306,7 @@ func (h *InvestigationHandler) ExecuteStep(c *gin.Context) {
 	invID := c.Param("id")
 	stepID := c.Param("stepId")
 
-	// Verify the step belongs to this investigation's active plan.
+	// Verify the step belongs to this investigation's active plan (issue D — replan safety).
 	plan, err := h.db.ActivePlan(invID)
 	if err != nil || plan == nil {
 		c.JSON(http.StatusConflict, gin.H{"error": "no active plan for this investigation"})
@@ -310,11 +318,16 @@ func (h *InvestigationHandler) ExecuteStep(c *gin.Context) {
 		return
 	}
 	if step.PlanID != plan.ID {
-		c.JSON(http.StatusConflict, gin.H{"error": "step does not belong to the active plan"})
+		c.JSON(http.StatusConflict, gin.H{"error": "step does not belong to the active plan — superseded plans cannot authorize new execution"})
 		return
 	}
-	if step.Status != database.PlanStepStatusPending && step.Status != database.PlanStepStatusApproved {
-		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("step is in status %q and cannot be dispatched", step.Status)})
+	if step.Status == database.PlanStepStatusCompleted || step.Status == database.PlanStepStatusSkipped {
+		// Already done — return success without re-executing (idempotent for completed steps).
+		c.JSON(http.StatusOK, step)
+		return
+	}
+	if step.Status == database.PlanStepStatusRejected || step.Status == database.PlanStepStatusFailed {
+		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("step is in terminal status %q and cannot be retried", step.Status)})
 		return
 	}
 
@@ -325,48 +338,113 @@ func (h *InvestigationHandler) ExecuteStep(c *gin.Context) {
 		args = map[string]interface{}{}
 	}
 
-	// Validate before dispatching.
+	// Validate before claiming (issue A — validate before any state change).
 	planStep := investigation.PlanStep{ID: step.StepKey, Title: step.Title, Tool: step.Tool, Agent: step.Agent}
 	if ve := investigation.ValidateStep(planStep, h.dispatcher); ve != nil {
-		_ = h.db.AdvancePlanStep(step.ID, database.PlanStepStatusRejected, "", "", ve.Reason)
-		_ = h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+		if advErr := h.db.AdvancePlanStep(step.ID, database.PlanStepStatusRejected, "", "", ve.Reason); advErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "validation failed and status update failed: " + advErr.Error()})
+			return
+		}
+		if evErr := h.db.AppendInvestigationEvent(&database.InvestigationEvent{
 			InvestigationID: invID, Type: "StepRejected", Source: "platform",
-			PayloadJSON: fmt.Sprintf(`{"step_id":%q,"reason":%q}`, step.ID, ve.Reason),
-		})
+			PayloadJSON: string(mustJSON(map[string]string{"step_id": step.ID, "reason": ve.Reason})),
+		}); evErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "step rejected but event record failed: " + evErr.Error()})
+			return
+		}
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": ve.Error()})
 		return
 	}
 
-	// Mark running.
-	if err := h.db.AdvancePlanStep(step.ID, database.PlanStepStatusRunning, "", "", ""); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	// Issue B — idempotency: assign a stable request_id and claim the step atomically.
+	// If the step already has a request_id, a previous attempt started — reconcile instead.
+	requestID := fmt.Sprintf("req-%s-%d", step.ID[:8], time.Now().UnixMilli())
+	claimed, fresh, claimErr := h.db.ClaimPlanStepForDispatch(step.ID, requestID)
+	if claimErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to claim step: " + claimErr.Error()})
+		return
+	}
+	if !fresh {
+		// Step was already claimed — reconcile: if it finished, return its result.
+		if claimed.Status == database.PlanStepStatusCompleted || claimed.Status == database.PlanStepStatusFailed {
+			c.JSON(http.StatusOK, gin.H{"step": claimed, "reconciled": true})
+			return
+		}
+		// Still running from a previous attempt — return 409 so caller can poll or cancel.
+		c.JSON(http.StatusConflict, gin.H{
+			"error":      "step is already running (request_id exists); poll for completion or cancel before retrying",
+			"request_id": claimed.RequestID,
+			"step":       claimed,
+		})
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
+	// Issue A — inject principal and investigation scope into dispatch context so the
+	// MCP tool authorizer enforces the same permission checks as agent-driven execution.
+	session, _ := security.CurrentSession(c)
+	dispatchCtx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
 	defer cancel()
 
-	executionID, execErr := investigation.ExecuteStep(ctx, planStep, args, h.dispatcher)
+	inv, invErr := h.db.GetInvestigation(invID)
+	if invErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": invErr.Error()})
+		return
+	}
+	principal := authctx.NewPrincipalWithScopes(
+		session.UserID, session.Username, session.Scope,
+		session.Permissions, session.PermissionScopes,
+	)
+	dispatchCtx = authctx.WithPrincipal(dispatchCtx, principal)
+	dispatchCtx = mcp.WithMCPConversationID(dispatchCtx, inv.ConversationID)
+	if inv.EngagementID != "" {
+		if projectID, projErr := h.db.GetConversationProjectID(inv.ConversationID); projErr == nil && projectID != "" {
+			dispatchCtx = mcp.WithMCPProjectID(dispatchCtx, projectID)
+		}
+	}
+
+	executionID, execErr := investigation.ExecuteStep(dispatchCtx, planStep, args, h.dispatcher)
+
 	if execErr != nil {
 		_ = h.db.AdvancePlanStep(step.ID, database.PlanStepStatusFailed, executionID, "", execErr.Error())
-		_ = h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+		if evErr := h.db.AppendInvestigationEvent(&database.InvestigationEvent{
 			InvestigationID: invID, Type: "StepFailed", Source: "platform",
-			PayloadJSON: fmt.Sprintf(`{"step_id":%q,"execution_id":%q,"error":%q}`, step.ID, executionID, execErr.Error()),
-		})
+			ExecutionID: executionID,
+			PayloadJSON: string(mustJSON(map[string]string{"step_id": step.ID, "execution_id": executionID, "error": execErr.Error()})),
+		}); evErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "step failed and event record failed: " + evErr.Error(), "execution_id": executionID})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": execErr.Error(), "execution_id": executionID})
 		return
 	}
 
-	// Mark completed and record the execution link.
-	if err := h.db.AdvancePlanStep(step.ID, database.PlanStepStatusCompleted, executionID, "", ""); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "step executed but status update failed: " + err.Error()})
+	// Issue C — dispatched ≠ succeeded. Mark dispatch_completed, not objective_satisfied.
+	// Evidence-driven completion is a separate step (evidence_id populated externally).
+	if advErr := h.db.AdvancePlanStep(step.ID, database.PlanStepStatusCompleted, executionID, "", ""); advErr != nil {
+		// Issue E — execution happened but we can't update state. Return the execution ID
+		// so the caller can reconcile; do not silently lose it.
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":        "step executed but status update failed — execution ID must be reconciled manually",
+			"execution_id": executionID,
+			"step_id":      step.ID,
+		})
 		return
 	}
-	_ = h.db.AppendInvestigationEvent(&database.InvestigationEvent{
-		InvestigationID: invID, Type: "StepCompleted", Source: "platform",
+	if evErr := h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+		InvestigationID: invID, Type: "StepDispatched", Source: "platform",
 		ExecutionID: executionID,
-		PayloadJSON: fmt.Sprintf(`{"step_id":%q,"execution_id":%q}`, step.ID, executionID),
-	})
+		PayloadJSON: string(mustJSON(map[string]string{
+			"step_id":      step.ID,
+			"execution_id": executionID,
+			"note":         "execution dispatched; evidence-driven completion is separate",
+		})),
+	}); evErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":        "step dispatched but event record failed — audit record is incomplete",
+			"execution_id": executionID,
+		})
+		return
+	}
 
 	updated, _ := h.db.GetPlanStep(step.ID)
 	c.JSON(http.StatusOK, updated)
