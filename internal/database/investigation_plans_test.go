@@ -255,3 +255,101 @@ func TestReconcileRunningStepsIgnoresStillRunning(t *testing.T) {
 		t.Fatalf("expected still running, got %q", updated.Status)
 	}
 }
+
+func TestReconcileRunningStepsIgnoresUnknownStatus(t *testing.T) {
+	db := newPlanTestDB(t)
+	invID := createPlanTestInv(t, db)
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+	db.AdvancePlanStep(steps[0].ID, PlanStepStatusRunning, "exec-unknown", "", "")
+	// Insert execution with an unrecognised status value.
+	db.Exec(`INSERT INTO tool_executions (id, tool_name, arguments, status, start_time, created_at) VALUES (?,?,?,?,?,?)`,
+		"exec-unknown", "nmap", "{}", "mystery_status", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+
+	n, _ := db.ReconcileRunningSteps(invID)
+	if n != 0 {
+		t.Fatalf("unknown execution status should not advance step, got %d reconciled", n)
+	}
+	updated, _ := db.GetPlanStep(steps[0].ID)
+	if updated.Status != PlanStepStatusRunning {
+		t.Fatalf("expected still running after unknown status, got %q", updated.Status)
+	}
+}
+
+func TestAdvancePlanStepGuardedTransitionPreventsDoubleCompletion(t *testing.T) {
+	db := newPlanTestDB(t)
+	invID := createPlanTestInv(t, db)
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+
+	// First completion — from running.
+	db.AdvancePlanStep(steps[0].ID, PlanStepStatusRunning, "exec-1", "", "")
+	err1 := db.AdvancePlanStep(steps[0].ID, PlanStepStatusCompleted, "exec-1", "", "", PlanStepStatusRunning)
+	if err1 != nil {
+		t.Fatalf("first completion failed: %v", err1)
+	}
+
+	// Second completion attempt with a different execution ID — must fail (not running).
+	err2 := db.AdvancePlanStep(steps[0].ID, PlanStepStatusCompleted, "exec-2", "", "", PlanStepStatusRunning)
+	if err2 == nil {
+		t.Fatal("expected error on double-completion from non-running state, got nil")
+	}
+
+	// Execution ID must still be the first one.
+	updated, _ := db.GetPlanStep(steps[0].ID)
+	if updated.ExecutionID != "exec-1" {
+		t.Fatalf("execution_id was overwritten: got %q, want exec-1", updated.ExecutionID)
+	}
+}
+
+func TestReconcileIsIdempotent(t *testing.T) {
+	db := newPlanTestDB(t)
+	invID := createPlanTestInv(t, db)
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+	db.AdvancePlanStep(steps[0].ID, PlanStepStatusRunning, "exec-idem", "", "")
+	db.Exec(`INSERT INTO tool_executions (id, tool_name, arguments, status, start_time, created_at) VALUES (?,?,?,?,?,?)`,
+		"exec-idem", "nmap", "{}", "completed", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+
+	n1, _ := db.ReconcileRunningSteps(invID)
+	n2, _ := db.ReconcileRunningSteps(invID) // second call — step is now completed, not running
+	if n1 != 1 {
+		t.Fatalf("first reconcile: expected 1, got %d", n1)
+	}
+	if n2 != 0 {
+		t.Fatalf("second reconcile: expected 0 (idempotent), got %d", n2)
+	}
+}
+
+func TestListInvestigationIDsWithRunningSteps(t *testing.T) {
+	db := newPlanTestDB(t)
+	inv1 := createPlanTestInv(t, db)
+	plan1, _ := db.UpsertInvestigationPlan(inv1, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps1, _ := db.ListPlanSteps(plan1.ID)
+	db.AdvancePlanStep(steps1[0].ID, PlanStepStatusRunning, "exec-x", "", "")
+
+	// Second investigation without running steps.
+	inv2, _ := db.CreateInvestigation(
+		&Investigation{ConversationID: "conv-no-running", CaseID: "c2", Title: "T2"},
+		[]CheckSpec{{CheckID: "A", Question: "q", Required: true}},
+	)
+	db.UpsertInvestigationPlan(inv2.ID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+
+	ids, err := db.ListInvestigationIDsWithRunningSteps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != inv1 {
+		t.Fatalf("expected [%s], got %v", inv1, ids)
+	}
+}

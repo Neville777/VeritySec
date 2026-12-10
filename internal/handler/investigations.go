@@ -405,7 +405,8 @@ func (h *InvestigationHandler) ExecuteStep(c *gin.Context) {
 	executionID, execErr := investigation.ExecuteStep(dispatchCtx, planStep, args, h.dispatcher)
 
 	if execErr != nil {
-		_ = h.db.AdvancePlanStep(step.ID, database.PlanStepStatusFailed, executionID, "", execErr.Error())
+		_ = h.db.AdvancePlanStep(step.ID, database.PlanStepStatusFailed, executionID, "", execErr.Error(),
+			database.PlanStepStatusRunning)
 		if evErr := h.db.AppendInvestigationEvent(&database.InvestigationEvent{
 			InvestigationID: invID, Type: "StepFailed", Source: "platform",
 			ExecutionID: executionID,
@@ -418,9 +419,10 @@ func (h *InvestigationHandler) ExecuteStep(c *gin.Context) {
 		return
 	}
 
-	// Issue C — dispatched ≠ succeeded. Mark dispatch_completed, not objective_satisfied.
-	// Evidence-driven completion is a separate step (evidence_id populated externally).
-	if advErr := h.db.AdvancePlanStep(step.ID, database.PlanStepStatusCompleted, executionID, "", ""); advErr != nil {
+	// Mark completed and record the execution link.
+	// Guard: only advance from running — prevents double-completion with conflicting IDs.
+	if advErr := h.db.AdvancePlanStep(step.ID, database.PlanStepStatusCompleted, executionID, "", "",
+		database.PlanStepStatusRunning); advErr != nil {
 		// Issue E — execution happened but we can't update state. Return the execution ID
 		// so the caller can reconcile; do not silently lose it.
 		c.JSON(http.StatusInternalServerError, gin.H{

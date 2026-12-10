@@ -309,6 +309,30 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	execReconciler.ReconcileOnStartup()
 	monitor.StartStaleRunningReconcileLoop(execReconciler, log.Logger)
 
+	// Reconcile investigation plan steps that were left in running state by a previous crash.
+	// This runs after the tool execution reconciler so execution statuses are already up to date.
+	go func() {
+		invIDs, err := db.ListInvestigationIDsWithRunningSteps()
+		if err != nil {
+			log.Logger.Warn("startup: failed to list investigations with running steps", zap.Error(err))
+			return
+		}
+		total := 0
+		for _, id := range invIDs {
+			n, err := db.ReconcileRunningSteps(id)
+			if err != nil {
+				log.Logger.Warn("startup: failed to reconcile investigation plan steps",
+					zap.String("investigation_id", id), zap.Error(err))
+				continue
+			}
+			total += n
+		}
+		if total > 0 {
+			log.Logger.Info("startup: reconciled investigation plan steps after crash recovery",
+				zap.Int("investigations", len(invIDs)), zap.Int("steps_reconciled", total))
+		}
+	}()
+
 	secComps := initSecurityComponents(db, log.Logger)
 
 	// create Agent

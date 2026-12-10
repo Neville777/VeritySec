@@ -242,23 +242,41 @@ func (db *DB) ClaimPlanStepForDispatch(stepID, requestID string) (*Investigation
 }
 
 // AdvancePlanStep transitions a step's status and optionally links an execution or evidence record.
-func (db *DB) AdvancePlanStep(stepID, status, executionID, evidenceID, rejectionReason string) error {
+// fromStatuses restricts which current statuses are valid for this transition. When empty, any
+// status is accepted (for backward compatibility). Using fromStatuses prevents concurrent
+// reconcilers from moving a step backwards or completing it twice with conflicting execution IDs.
+func (db *DB) AdvancePlanStep(stepID, status, executionID, evidenceID, rejectionReason string, fromStatuses ...string) error {
 	switch status {
 	case PlanStepStatusApproved, PlanStepStatusRunning, PlanStepStatusCompleted,
 		PlanStepStatusFailed, PlanStepStatusSkipped, PlanStepStatusRejected:
 	default:
 		return fmt.Errorf("invalid step status %q", status)
 	}
-	res, err := db.Exec(`UPDATE investigation_plan_steps SET status=?,
+	query := `UPDATE investigation_plan_steps SET status=?,
 		execution_id=CASE WHEN ?!='' THEN ? ELSE execution_id END,
 		evidence_id=CASE WHEN ?!='' THEN ? ELSE evidence_id END,
 		rejection_reason=CASE WHEN ?!='' THEN ? ELSE rejection_reason END,
-		updated_at=? WHERE id=?`,
+		updated_at=? WHERE id=?`
+	args := []interface{}{
 		status,
 		executionID, executionID,
 		evidenceID, evidenceID,
 		rejectionReason, rejectionReason,
-		time.Now().UTC(), stepID)
+		time.Now().UTC(), stepID,
+	}
+	if len(fromStatuses) > 0 {
+		placeholders := make([]string, len(fromStatuses))
+		for i, s := range fromStatuses {
+			placeholders[i] = "?"
+			args = append(args, s)
+		}
+		query = `UPDATE investigation_plan_steps SET status=?,
+		execution_id=CASE WHEN ?!='' THEN ? ELSE execution_id END,
+		evidence_id=CASE WHEN ?!='' THEN ? ELSE evidence_id END,
+		rejection_reason=CASE WHEN ?!='' THEN ? ELSE rejection_reason END,
+		updated_at=? WHERE id=? AND status IN (` + strings.Join(placeholders, ",") + `)`
+	}
+	res, err := db.Exec(query, args...)
 	if err != nil {
 		return err
 	}
@@ -289,20 +307,53 @@ func (db *DB) PlanSummaryJSON(planID string) string {
 }
 
 // LinkEvidenceToStep sets the evidence_id on a dispatched step and transitions it to
-// evidence_linked status so evaluators can distinguish dispatch from verified completion.
+// evidence-backed completion. It enforces that:
+//   - The evidence was produced by the step's own execution (execution_id match).
+//   - The step has an execution_id (was actually dispatched).
+//
+// Engagement-scope validation is the caller's responsibility (the handler checks it).
 func (db *DB) LinkEvidenceToStep(stepID, evidenceID string) error {
 	evidenceID = strings.TrimSpace(evidenceID)
 	stepID = strings.TrimSpace(stepID)
 	if evidenceID == "" || stepID == "" {
 		return fmt.Errorf("step_id and evidence_id are required")
 	}
-	res, err := db.Exec(`UPDATE investigation_plan_steps SET evidence_id=?, status=?, updated_at=? WHERE id=? AND execution_id!=''`,
-		evidenceID, PlanStepStatusCompleted, time.Now().UTC(), stepID)
+	// Fetch the step's execution_id so we can verify the evidence chain.
+	step, err := db.GetPlanStep(stepID)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(step.ExecutionID) == "" {
+		return fmt.Errorf("step %s has not been dispatched (no execution_id); cannot link evidence", stepID)
+	}
+	// Fetch the evidence and verify it was produced by this step's execution.
+	ev, err := db.GetEvidence(evidenceID)
+	if err != nil {
+		return fmt.Errorf("evidence %s not found: %w", evidenceID, err)
+	}
+	if strings.TrimSpace(ev.ToolExecutionID) == "" {
+		return fmt.Errorf("evidence %s has no execution provenance and cannot be linked to a plan step", evidenceID)
+	}
+	if ev.ToolExecutionID != step.ExecutionID {
+		return fmt.Errorf("evidence %s was produced by execution %s, not by this step's execution %s",
+			evidenceID, ev.ToolExecutionID, step.ExecutionID)
+	}
+	// Guard: only advance from a dispatched state.
+	res, err := db.Exec(`UPDATE investigation_plan_steps SET evidence_id=?, status=?, updated_at=? WHERE id=? AND execution_id=? AND status=?`,
+		evidenceID, PlanStepStatusCompleted, time.Now().UTC(), stepID, step.ExecutionID, PlanStepStatusCompleted)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("step not found or has no execution_id: %s", stepID)
+		// Also accept updating a step that was already completed without evidence.
+		res2, err2 := db.Exec(`UPDATE investigation_plan_steps SET evidence_id=?, updated_at=? WHERE id=? AND execution_id=? AND evidence_id=''`,
+			evidenceID, time.Now().UTC(), stepID, step.ExecutionID)
+		if err2 != nil {
+			return err2
+		}
+		if n2, _ := res2.RowsAffected(); n2 == 0 {
+			return fmt.Errorf("step %s could not be updated: wrong state or evidence already set", stepID)
+		}
 	}
 	return nil
 }
@@ -312,6 +363,8 @@ func (db *DB) LinkEvidenceToStep(stepID, evidenceID string) error {
 // or failed, and returns the number of steps reconciled.
 // This is the crash-recovery path: if the server restarted between dispatch and
 // status update, running steps are left dangling. Reconcile corrects them.
+// Transitions are guarded so a step can only move from running → completed/failed,
+// preventing concurrent reconcilers from overwriting each other or moving steps backwards.
 func (db *DB) ReconcileRunningSteps(investigationID string) (int, error) {
 	rows, err := db.Query(`SELECT id, execution_id FROM investigation_plan_steps WHERE investigation_id=? AND status=? AND execution_id!=''`,
 		strings.TrimSpace(investigationID), PlanStepStatusRunning)
@@ -348,15 +401,42 @@ func (db *DB) ReconcileRunningSteps(investigationID string) (int, error) {
 			if evErr == nil && ev != nil {
 				evidenceID = ev.ID
 			}
-			if advErr := db.AdvancePlanStep(s.id, PlanStepStatusCompleted, s.execID, evidenceID, ""); advErr == nil {
+			// Guard: only advance from running — prevents double-completion with conflicting IDs.
+			if advErr := db.AdvancePlanStep(s.id, PlanStepStatusCompleted, s.execID, evidenceID, "",
+				PlanStepStatusRunning); advErr == nil {
 				reconciled++
 			}
 		case "failed", "blocked", "cancelled", "hard_timeout", "orphaned":
-			if advErr := db.AdvancePlanStep(s.id, PlanStepStatusFailed, s.execID, "", "execution ended with status: "+execStatus); advErr == nil {
+			if advErr := db.AdvancePlanStep(s.id, PlanStepStatusFailed, s.execID, "",
+				"execution ended with status: "+execStatus, PlanStepStatusRunning); advErr == nil {
 				reconciled++
 			}
-		// still running or queued — leave as-is
+		case "queued", "running":
+			// Still active — leave as-is. Do not guess at completion.
+		default:
+			// Unknown or empty status — do not transition. Leave running so a human can inspect.
 		}
 	}
 	return reconciled, nil
+}
+
+// ListInvestigationIDsWithRunningSteps returns IDs of investigations that have
+// at least one plan step in running status. Used by startup reconciliation to
+// find investigations that need recovery after a crash.
+func (db *DB) ListInvestigationIDsWithRunningSteps() ([]string, error) {
+	rows, err := db.Query(`SELECT DISTINCT investigation_id FROM investigation_plan_steps WHERE status=? AND execution_id!=''`,
+		PlanStepStatusRunning)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
