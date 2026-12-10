@@ -306,58 +306,19 @@ func (db *DB) PlanSummaryJSON(planID string) string {
 	return string(b)
 }
 
-// LinkEvidenceToStep sets the evidence_id on a dispatched step and transitions it to
-// evidence-backed completion. It enforces that:
-//   - The evidence was produced by the step's own execution (execution_id match).
-//   - The step has an execution_id (was actually dispatched).
-//
-// Engagement-scope validation is the caller's responsibility (the handler checks it).
-func (db *DB) LinkEvidenceToStep(stepID, evidenceID string) error {
-	evidenceID = strings.TrimSpace(evidenceID)
-	stepID = strings.TrimSpace(stepID)
-	if evidenceID == "" || stepID == "" {
-		return fmt.Errorf("step_id and evidence_id are required")
+// GetPlanStepByExecutionID returns the running plan step that owns a given execution ID.
+// Used by the execution-completion callback to reconcile a step immediately when its
+// tool execution finishes, without waiting for the next startup or manual reconcile.
+func (db *DB) GetPlanStepByExecutionID(executionID string) (*InvestigationPlanStep, error) {
+	var s InvestigationPlanStep
+	err := db.QueryRow(`SELECT id, plan_id, investigation_id, step_key, title, agent, tool, priority, status, request_id, execution_id, evidence_id, rejection_reason, created_at, updated_at FROM investigation_plan_steps WHERE execution_id=? AND status=?`,
+		strings.TrimSpace(executionID), PlanStepStatusRunning).
+		Scan(&s.ID, &s.PlanID, &s.InvestigationID, &s.StepKey, &s.Title, &s.Agent, &s.Tool, &s.Priority, &s.Status, &s.RequestID, &s.ExecutionID, &s.EvidenceID, &s.RejectionReason, &s.CreatedAt, &s.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil // no step owns this execution — not an error
 	}
-	// Fetch the step's execution_id so we can verify the evidence chain.
-	step, err := db.GetPlanStep(stepID)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(step.ExecutionID) == "" {
-		return fmt.Errorf("step %s has not been dispatched (no execution_id); cannot link evidence", stepID)
-	}
-	// Fetch the evidence and verify it was produced by this step's execution.
-	ev, err := db.GetEvidence(evidenceID)
-	if err != nil {
-		return fmt.Errorf("evidence %s not found: %w", evidenceID, err)
-	}
-	if strings.TrimSpace(ev.ToolExecutionID) == "" {
-		return fmt.Errorf("evidence %s has no execution provenance and cannot be linked to a plan step", evidenceID)
-	}
-	if ev.ToolExecutionID != step.ExecutionID {
-		return fmt.Errorf("evidence %s was produced by execution %s, not by this step's execution %s",
-			evidenceID, ev.ToolExecutionID, step.ExecutionID)
-	}
-	// Guard: only advance from a dispatched state.
-	res, err := db.Exec(`UPDATE investigation_plan_steps SET evidence_id=?, status=?, updated_at=? WHERE id=? AND execution_id=? AND status=?`,
-		evidenceID, PlanStepStatusCompleted, time.Now().UTC(), stepID, step.ExecutionID, PlanStepStatusCompleted)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		// Also accept updating a step that was already completed without evidence.
-		res2, err2 := db.Exec(`UPDATE investigation_plan_steps SET evidence_id=?, updated_at=? WHERE id=? AND execution_id=? AND evidence_id=''`,
-			evidenceID, time.Now().UTC(), stepID, step.ExecutionID)
-		if err2 != nil {
-			return err2
-		}
-		if n2, _ := res2.RowsAffected(); n2 == 0 {
-			return fmt.Errorf("step %s could not be updated: wrong state or evidence already set", stepID)
-		}
-	}
-	return nil
+	return &s, err
 }
-
 // ReconcileRunningSteps finds steps that are still marked running but whose tool
 // execution has finished. It transitions them to completed (with evidence if available)
 // or failed, and returns the number of steps reconciled.
@@ -439,4 +400,46 @@ func (db *DB) ListInvestigationIDsWithRunningSteps() ([]string, error) {
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// ReconcileOrphanedClaims finds steps that were claimed (request_id set, status=running)
+// but have no execution_id — meaning the application crashed between marking the step
+// running and actually dispatching the tool. These cannot be recovered by execution
+// reconciliation. They are reset to pending so they can be re-dispatched.
+// A step is only reset if it has been in running state without an execution_id for
+// longer than the given staleAfterSeconds threshold (default 60s).
+func (db *DB) ReconcileOrphanedClaims(investigationID string, staleAfterSeconds int) (int, error) {
+	if staleAfterSeconds <= 0 {
+		staleAfterSeconds = 60
+	}
+	rows, err := db.Query(`SELECT id FROM investigation_plan_steps WHERE investigation_id=? AND status=? AND execution_id='' AND request_id!='' AND updated_at < datetime('now', ? || ' seconds')`,
+		strings.TrimSpace(investigationID), PlanStepStatusRunning, fmt.Sprintf("-%d", staleAfterSeconds))
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	reset := 0
+	for _, id := range ids {
+		// Reset to pending with cleared request_id so it can be re-dispatched.
+		res, err := db.Exec(`UPDATE investigation_plan_steps SET status=?, request_id='', updated_at=? WHERE id=? AND status=? AND execution_id=''`,
+			PlanStepStatusPending, time.Now().UTC(), id, PlanStepStatusRunning)
+		if err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				reset++
+			}
+		}
+	}
+	return reset, nil
 }

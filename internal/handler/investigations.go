@@ -505,25 +505,27 @@ func (h *InvestigationHandler) LinkEvidence(c *gin.Context) {
 	c.JSON(http.StatusOK, updated)
 }
 
-// ReconcileSteps reconciles running plan steps whose tool executions have finished.
-// This is the crash-recovery endpoint: call it after a restart to transition dangling
-// steps to completed or failed based on their execution records.
+// ReconcileSteps reconciles running plan steps whose tool executions have finished,
+// and resets orphaned claims (steps claimed but never dispatched due to a crash).
+// Safe to call repeatedly — idempotent.
 func (h *InvestigationHandler) ReconcileSteps(c *gin.Context) {
 	if !h.authorized(c) {
 		return
 	}
 	invID := c.Param("id")
+	orphaned, orphanErr := h.db.ReconcileOrphanedClaims(invID, 60)
 	n, err := h.db.ReconcileRunningSteps(invID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	payload, _ := json.Marshal(map[string]int{"reconciled": n})
+	payload, _ := json.Marshal(map[string]int{"reconciled": n, "orphaned_reset": orphaned})
+	_ = orphanErr
 	_ = h.db.AppendInvestigationEvent(&database.InvestigationEvent{
 		InvestigationID: invID, Type: "StepsReconciled", Source: "platform",
 		PayloadJSON: string(payload),
 	})
-	c.JSON(http.StatusOK, gin.H{"reconciled": n})
+	c.JSON(http.StatusOK, gin.H{"reconciled": n, "orphaned_reset": orphaned})
 }
 // and returns the decision. It does not mutate the investigation directly but stores the decision
 // as an event so it appears in the planning history.

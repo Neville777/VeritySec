@@ -318,7 +318,17 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 			return
 		}
 		total := 0
+		orphaned := 0
 		for _, id := range invIDs {
+			// First reset orphaned claims (claimed but never dispatched — crash before dispatch).
+			n2, err := db.ReconcileOrphanedClaims(id, 60)
+			if err != nil {
+				log.Logger.Warn("startup: failed to reconcile orphaned claims",
+					zap.String("investigation_id", id), zap.Error(err))
+			} else {
+				orphaned += n2
+			}
+			// Then reconcile steps whose executions have finished (crash after dispatch).
 			n, err := db.ReconcileRunningSteps(id)
 			if err != nil {
 				log.Logger.Warn("startup: failed to reconcile investigation plan steps",
@@ -327,9 +337,11 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 			}
 			total += n
 		}
-		if total > 0 {
-			log.Logger.Info("startup: reconciled investigation plan steps after crash recovery",
-				zap.Int("investigations", len(invIDs)), zap.Int("steps_reconciled", total))
+		if total > 0 || orphaned > 0 {
+			log.Logger.Info("startup: investigation plan step recovery complete",
+				zap.Int("investigations", len(invIDs)),
+				zap.Int("steps_reconciled", total),
+				zap.Int("orphaned_claims_reset", orphaned))
 		}
 	}()
 
@@ -588,7 +600,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	attackChainHandler := handler.NewAttackChainHandler(db, &cfg.OpenAI, log.Logger)
 	vulnerabilityHandler := handler.NewVulnerabilityHandler(db, log.Logger)
 	investigationHandler := handler.NewInvestigationHandler(db, &cfg.OpenAI, log.Logger)
-	investigationHandler.SetDispatcher(&investigation.MCPDispatcher{Server: mcpServer})
+	investigationHandler.SetDispatcher(&investigation.MCPDispatcher{Server: mcpServer, DB: db, Logger: log.Logger})
 	vulnerabilityHandler.SetTaskStateProvider(agentHandler)
 	vulnerabilityHandler.SetVerifier(&database.EvidenceStore{Root: filepath.Join(filepath.Dir(dbPath), "evidence")}, cfg)
 	assetHandler := handler.NewAssetHandler(db, log.Logger)

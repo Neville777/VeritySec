@@ -353,3 +353,71 @@ func TestListInvestigationIDsWithRunningSteps(t *testing.T) {
 		t.Fatalf("expected [%s], got %v", inv1, ids)
 	}
 }
+
+func TestReconcileOrphanedClaimsResetsClaimedButUndispatchedStep(t *testing.T) {
+	db := newPlanTestDB(t)
+	invID := createPlanTestInv(t, db)
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+
+	// Simulate: step was claimed (request_id set, status=running) but no execution dispatched.
+	// Use direct SQL to backdate updated_at so the stale threshold is exceeded.
+	db.Exec(`UPDATE investigation_plan_steps SET status=?, request_id=?, updated_at=? WHERE id=?`,
+		PlanStepStatusRunning, "req-orphan", "2020-01-01T00:00:00Z", steps[0].ID)
+
+	n, err := db.ReconcileOrphanedClaims(invID, 60)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expected 1 orphaned claim reset, got %d", n)
+	}
+
+	updated, _ := db.GetPlanStep(steps[0].ID)
+	if updated.Status != PlanStepStatusPending {
+		t.Fatalf("expected pending after orphan reset, got %q", updated.Status)
+	}
+	if updated.RequestID != "" {
+		t.Fatalf("expected request_id cleared, got %q", updated.RequestID)
+	}
+}
+
+func TestReconcileOrphanedClaimsIgnoresRecentClaims(t *testing.T) {
+	db := newPlanTestDB(t)
+	invID := createPlanTestInv(t, db)
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+	// Claim with current timestamp — should not be reset (not stale yet).
+	db.Exec(`UPDATE investigation_plan_steps SET status=?, request_id=?, updated_at=? WHERE id=?`,
+		PlanStepStatusRunning, "req-fresh", "2099-01-01T00:00:00Z", steps[0].ID)
+
+	n, _ := db.ReconcileOrphanedClaims(invID, 60)
+	if n != 0 {
+		t.Fatalf("fresh claim should not be reset, got %d", n)
+	}
+}
+
+func TestReconcileOrphanedClaimsIgnoresDispatchedSteps(t *testing.T) {
+	db := newPlanTestDB(t)
+	invID := createPlanTestInv(t, db)
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+	// Step has both request_id AND execution_id — dispatched, should not be reset.
+	db.Exec(`UPDATE investigation_plan_steps SET status=?, request_id=?, execution_id=?, updated_at=? WHERE id=?`,
+		PlanStepStatusRunning, "req-dispatched", "exec-dispatched", "2020-01-01T00:00:00Z", steps[0].ID)
+
+	n, _ := db.ReconcileOrphanedClaims(invID, 60)
+	if n != 0 {
+		t.Fatalf("dispatched step should not be reset by orphan reconcile, got %d", n)
+	}
+	updated, _ := db.GetPlanStep(steps[0].ID)
+	if updated.Status != PlanStepStatusRunning {
+		t.Fatalf("dispatched step status changed unexpectedly: %q", updated.Status)
+	}
+}
