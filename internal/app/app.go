@@ -1595,6 +1595,8 @@ func setupRoutes(
 		protected.POST("/investigations/:id/plan", security.RequirePermission("project:write"), investigationHandler.Plan)
 		protected.POST("/investigations/:id/next", security.RequirePermission("project:write"), investigationHandler.Next)
 		protected.POST("/investigations/:id/steps/:stepId/execute", security.RequirePermission("project:write"), investigationHandler.ExecuteStep)
+		protected.POST("/investigations/:id/steps/:stepId/evidence", security.RequirePermission("project:write"), investigationHandler.LinkEvidence)
+		protected.POST("/investigations/:id/reconcile", security.RequirePermission("project:write"), investigationHandler.ReconcileSteps)
 		protected.GET("/vulnerabilities/:id/verification", vulnerabilityHandler.GetVerification)
 
 		// project management and fact blackboard

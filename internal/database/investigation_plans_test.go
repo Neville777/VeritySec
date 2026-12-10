@@ -205,3 +205,53 @@ func TestClaimPlanStepForDispatchReturnsFalseOnSecondClaim(t *testing.T) {
 		t.Fatalf("expected req-first, got %q", returned.RequestID)
 	}
 }
+
+func TestReconcileRunningStepsTransitionsCompleted(t *testing.T) {
+	db := newPlanTestDB(t)
+	invID := createPlanTestInv(t, db)
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+	db.AdvancePlanStep(steps[0].ID, PlanStepStatusRunning, "exec-fin", "", "")
+
+	// Simulate a completed tool execution record.
+	db.Exec(`INSERT INTO tool_executions (id, tool_name, arguments, status, start_time, created_at) VALUES (?,?,?,?,?,?)`,
+		"exec-fin", "nmap", "{}", "completed", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+
+	n, err := db.ReconcileRunningSteps(invID)
+	if err != nil {
+		t.Fatalf("reconcile error: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expected 1 reconciled, got %d", n)
+	}
+	updated, _ := db.GetPlanStep(steps[0].ID)
+	if updated.Status != PlanStepStatusCompleted {
+		t.Fatalf("expected completed, got %q", updated.Status)
+	}
+}
+
+func TestReconcileRunningStepsIgnoresStillRunning(t *testing.T) {
+	db := newPlanTestDB(t)
+	invID := createPlanTestInv(t, db)
+	plan, _ := db.UpsertInvestigationPlan(invID, "obj", "r", []InvestigationPlanStep{
+		{StepKey: "s1", Title: "Scan", Tool: "nmap"},
+	})
+	steps, _ := db.ListPlanSteps(plan.ID)
+	db.AdvancePlanStep(steps[0].ID, PlanStepStatusRunning, "exec-still-running", "", "")
+	db.Exec(`INSERT INTO tool_executions (id, tool_name, arguments, status, start_time, created_at) VALUES (?,?,?,?,?,?)`,
+		"exec-still-running", "nmap", "{}", "running", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+
+	n, err := db.ReconcileRunningSteps(invID)
+	if err != nil {
+		t.Fatalf("reconcile error: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("should not reconcile still-running executions, got %d", n)
+	}
+	updated, _ := db.GetPlanStep(steps[0].ID)
+	if updated.Status != PlanStepStatusRunning {
+		t.Fatalf("expected still running, got %q", updated.Status)
+	}
+}

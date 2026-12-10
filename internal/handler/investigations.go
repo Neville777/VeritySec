@@ -450,7 +450,79 @@ func (h *InvestigationHandler) ExecuteStep(c *gin.Context) {
 	c.JSON(http.StatusOK, updated)
 }
 
-// Next runs the full controller decision (evaluate → replan if needed → conclude/continue/request_human)
+// LinkEvidence links an evidence record to a dispatched step, marking it evidence-backed.
+// This is the evidence-driven completion path: a step is dispatched first, then its
+// evidence is linked here once the tool execution has produced an artifact.
+func (h *InvestigationHandler) LinkEvidence(c *gin.Context) {
+	if !h.authorized(c) {
+		return
+	}
+	invID := c.Param("id")
+	stepID := c.Param("stepId")
+
+	var req struct {
+		EvidenceID string `json:"evidence_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.EvidenceID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "evidence_id is required"})
+		return
+	}
+
+	// Verify evidence belongs to this investigation's engagement scope.
+	inv, err := h.db.GetInvestigation(invID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if inv.EngagementID != "" {
+		ev, evErr := h.db.GetEvidence(req.EvidenceID)
+		if evErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "evidence not found"})
+			return
+		}
+		if ev.EngagementID != inv.EngagementID {
+			c.JSON(http.StatusConflict, gin.H{"error": "evidence does not belong to this investigation's engagement"})
+			return
+		}
+	}
+
+	if err := h.db.LinkEvidenceToStep(stepID, req.EvidenceID); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	payload, _ := json.Marshal(map[string]string{"step_id": stepID, "evidence_id": req.EvidenceID})
+	if evErr := h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+		InvestigationID: invID, Type: "StepEvidenceLinked", Source: "platform",
+		EvidenceID:  req.EvidenceID,
+		PayloadJSON: string(payload),
+	}); evErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "evidence linked but event record failed: " + evErr.Error()})
+		return
+	}
+	updated, _ := h.db.GetPlanStep(stepID)
+	c.JSON(http.StatusOK, updated)
+}
+
+// ReconcileSteps reconciles running plan steps whose tool executions have finished.
+// This is the crash-recovery endpoint: call it after a restart to transition dangling
+// steps to completed or failed based on their execution records.
+func (h *InvestigationHandler) ReconcileSteps(c *gin.Context) {
+	if !h.authorized(c) {
+		return
+	}
+	invID := c.Param("id")
+	n, err := h.db.ReconcileRunningSteps(invID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	payload, _ := json.Marshal(map[string]int{"reconciled": n})
+	_ = h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+		InvestigationID: invID, Type: "StepsReconciled", Source: "platform",
+		PayloadJSON: string(payload),
+	})
+	c.JSON(http.StatusOK, gin.H{"reconciled": n})
+}
 // and returns the decision. It does not mutate the investigation directly but stores the decision
 // as an event so it appears in the planning history.
 func (h *InvestigationHandler) Next(c *gin.Context) {

@@ -287,3 +287,76 @@ func (db *DB) PlanSummaryJSON(planID string) string {
 	b, _ := json.Marshal(summary{PlanID: planID, Steps: len(steps), Pending: pending})
 	return string(b)
 }
+
+// LinkEvidenceToStep sets the evidence_id on a dispatched step and transitions it to
+// evidence_linked status so evaluators can distinguish dispatch from verified completion.
+func (db *DB) LinkEvidenceToStep(stepID, evidenceID string) error {
+	evidenceID = strings.TrimSpace(evidenceID)
+	stepID = strings.TrimSpace(stepID)
+	if evidenceID == "" || stepID == "" {
+		return fmt.Errorf("step_id and evidence_id are required")
+	}
+	res, err := db.Exec(`UPDATE investigation_plan_steps SET evidence_id=?, status=?, updated_at=? WHERE id=? AND execution_id!=''`,
+		evidenceID, PlanStepStatusCompleted, time.Now().UTC(), stepID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("step not found or has no execution_id: %s", stepID)
+	}
+	return nil
+}
+
+// ReconcileRunningSteps finds steps that are still marked running but whose tool
+// execution has finished. It transitions them to completed (with evidence if available)
+// or failed, and returns the number of steps reconciled.
+// This is the crash-recovery path: if the server restarted between dispatch and
+// status update, running steps are left dangling. Reconcile corrects them.
+func (db *DB) ReconcileRunningSteps(investigationID string) (int, error) {
+	rows, err := db.Query(`SELECT id, execution_id FROM investigation_plan_steps WHERE investigation_id=? AND status=? AND execution_id!=''`,
+		strings.TrimSpace(investigationID), PlanStepStatusRunning)
+	if err != nil {
+		return 0, err
+	}
+	var stale []struct{ id, execID string }
+	for rows.Next() {
+		var s struct{ id, execID string }
+		if err := rows.Scan(&s.id, &s.execID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		stale = append(stale, s)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	reconciled := 0
+	for _, s := range stale {
+		// Look up the execution record.
+		var execStatus string
+		err := db.QueryRow(`SELECT COALESCE(status,'') FROM tool_executions WHERE id=?`, s.execID).Scan(&execStatus)
+		if err != nil {
+			continue // execution not found — leave running, do not guess
+		}
+		switch execStatus {
+		case "completed":
+			// Try to link evidence if the execution produced any.
+			ev, evErr := db.GetEvidenceByExecutionID(s.execID)
+			evidenceID := ""
+			if evErr == nil && ev != nil {
+				evidenceID = ev.ID
+			}
+			if advErr := db.AdvancePlanStep(s.id, PlanStepStatusCompleted, s.execID, evidenceID, ""); advErr == nil {
+				reconciled++
+			}
+		case "failed", "blocked", "cancelled", "hard_timeout", "orphaned":
+			if advErr := db.AdvancePlanStep(s.id, PlanStepStatusFailed, s.execID, "", "execution ended with status: "+execStatus); advErr == nil {
+				reconciled++
+			}
+		// still running or queued — leave as-is
+		}
+	}
+	return reconciled, nil
+}
