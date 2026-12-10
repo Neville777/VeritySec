@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
+
 func newTestInvestigationDB(t *testing.T) *database.DB {
 	t.Helper()
 	db, err := database.NewDB(filepath.Join(t.TempDir(), "inv.db"), zap.NewNop())
@@ -43,6 +44,7 @@ func newTestRouter(h *InvestigationHandler) *gin.Engine {
 		c.Set(security.ContextSessionKey, security.Session{
 			UserID:      "test-user",
 			Permissions: map[string]bool{"project:write": true, "project:read": true},
+			Scope:       database.RBACScopeAll,
 		})
 		c.Next()
 	})

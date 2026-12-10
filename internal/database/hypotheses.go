@@ -91,8 +91,8 @@ func (db *DB) CreateHypothesis(h *Hypothesis) (*Hypothesis, error) {
 	now := time.Now()
 	h.ID, h.Status, h.VulnerabilityID, h.StatusReason = uuid.NewString(), HypothesisOpen, "", ""
 	h.CreatedAt, h.UpdatedAt = now, now
-	_, err := db.Exec(`INSERT INTO hypotheses (`+hypothesisCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		h.ID, h.EngagementID, h.ConversationID, h.Title, h.Description, h.Status, h.CreatedBy, h.StatusReason, h.VulnerabilityID, h.CreatedAt, h.UpdatedAt)
+	_, err := db.Exec(`INSERT INTO hypotheses (id, environment_id, engagement_id, conversation_id, title, description, status, created_by, status_reason, vulnerability_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		h.ID, nullIfEmpty(db.environmentIDForEngagement(h.EngagementID)), h.EngagementID, h.ConversationID, h.Title, h.Description, h.Status, h.CreatedBy, h.StatusReason, h.VulnerabilityID, h.CreatedAt, h.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create hypothesis: %w", err)
 	}

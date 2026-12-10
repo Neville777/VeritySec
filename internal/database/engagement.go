@@ -35,6 +35,7 @@ func ValidEngagementStatus(s string) bool {
 // Engagement is one authorised assessment: its scope, limits and the records linked to it.
 type Engagement struct {
 	ID                string          `json:"id"`
+	EnvironmentID     string          `json:"environment_id,omitempty"`
 	Name              string          `json:"name"`
 	Objective         string          `json:"objective"`
 	Target            string          `json:"target"`
@@ -44,11 +45,12 @@ type Engagement struct {
 	AuthorizationNote string          `json:"authorization_note"`
 	OwnerUserID       string          `json:"owner_user_id,omitempty"`
 	ProjectID         string          `json:"project_id,omitempty"`
+	ConversationID    string          `json:"conversation_id,omitempty"` // creation provenance for project-less work; not persisted
 	CreatedAt         time.Time       `json:"created_at"`
 	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
-const engagementColumns = `id, name, objective, target, status, scope_json, limits_json, authorization_note, COALESCE(owner_user_id, ''), COALESCE(project_id, ''), created_at, updated_at`
+const engagementColumns = `id, COALESCE(environment_id, ''), name, objective, target, status, scope_json, limits_json, authorization_note, COALESCE(owner_user_id, ''), COALESCE(project_id, ''), created_at, updated_at`
 
 type rowScanner interface {
 	Scan(dest ...interface{}) error
@@ -58,7 +60,7 @@ type rowScanner interface {
 func scanEngagement(r rowScanner) (*Engagement, error) {
 	e := &Engagement{}
 	var scope, limits string
-	if err := r.Scan(&e.ID, &e.Name, &e.Objective, &e.Target, &e.Status, &scope, &limits, &e.AuthorizationNote, &e.OwnerUserID, &e.ProjectID, &e.CreatedAt, &e.UpdatedAt); err != nil {
+	if err := r.Scan(&e.ID, &e.EnvironmentID, &e.Name, &e.Objective, &e.Target, &e.Status, &scope, &limits, &e.AuthorizationNote, &e.OwnerUserID, &e.ProjectID, &e.CreatedAt, &e.UpdatedAt); err != nil {
 		return nil, err
 	}
 	e.ScopeJSON, e.LimitsJSON = json.RawMessage(scope), json.RawMessage(limits)
@@ -106,11 +108,16 @@ func (db *DB) CreateEngagement(e *Engagement) (*Engagement, error) {
 		return nil, err
 	}
 	e.ID = uuid.New().String()
+	if strings.TrimSpace(e.ProjectID) != "" {
+		e.EnvironmentID = db.environmentIDForProject(e.ProjectID)
+	} else {
+		e.EnvironmentID = db.environmentIDForConversation(e.ConversationID)
+	}
 	e.CreatedAt = time.Now().UTC()
 	e.UpdatedAt = e.CreatedAt
-	_, err := db.Exec(`INSERT INTO engagements (id, name, objective, target, status, scope_json, limits_json, authorization_note, owner_user_id, project_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.ID, e.Name, e.Objective, e.Target, e.Status, string(e.ScopeJSON), string(e.LimitsJSON), e.AuthorizationNote, nullIfEmpty(e.OwnerUserID), nullIfEmpty(e.ProjectID), e.CreatedAt, e.UpdatedAt)
+	_, err := db.Exec(`INSERT INTO engagements (id, environment_id, name, objective, target, status, scope_json, limits_json, authorization_note, owner_user_id, project_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, nullIfEmpty(e.EnvironmentID), e.Name, e.Objective, e.Target, e.Status, string(e.ScopeJSON), string(e.LimitsJSON), e.AuthorizationNote, nullIfEmpty(e.OwnerUserID), nullIfEmpty(e.ProjectID), e.CreatedAt, e.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create engagement: %w", err)
 	}
@@ -155,8 +162,8 @@ func (db *DB) UpdateEngagement(id string, e *Engagement) (*Engagement, error) {
 		return nil, err
 	}
 	e.UpdatedAt = time.Now().UTC()
-	res, err := db.Exec(`UPDATE engagements SET name=?, objective=?, target=?, status=?, scope_json=?, limits_json=?, authorization_note=?, project_id=?, updated_at=? WHERE id=?`,
-		e.Name, e.Objective, e.Target, e.Status, string(e.ScopeJSON), string(e.LimitsJSON), e.AuthorizationNote, nullIfEmpty(e.ProjectID), e.UpdatedAt, id)
+	res, err := db.Exec(`UPDATE engagements SET name=?, objective=?, target=?, status=?, scope_json=?, limits_json=?, authorization_note=?, project_id=?, environment_id=COALESCE(environment_id, ?), updated_at=? WHERE id=?`,
+		e.Name, e.Objective, e.Target, e.Status, string(e.ScopeJSON), string(e.LimitsJSON), e.AuthorizationNote, nullIfEmpty(e.ProjectID), nullIfEmpty(db.environmentIDForProject(e.ProjectID)), e.UpdatedAt, id)
 	if err != nil {
 		return nil, err
 	}

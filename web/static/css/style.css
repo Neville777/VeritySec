@@ -48161,3 +48161,91 @@ html[data-theme="light"] {
 }
 .btn-tab:hover { color: var(--text-primary); }
 .btn-tab.active { color: var(--accent-color); border-bottom-color: var(--accent-color); }
+
+/* Persistent environment workspace: one chat, one environment view. */
+.environment-panel {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 390px;
+    max-width: 92vw;
+    display: flex;
+    flex-direction: column;
+    background: #ffffff;
+    border-left: 1px solid var(--border-color, #dfe5ec);
+    box-shadow: -10px 0 28px rgba(15, 23, 42, 0.14);
+    z-index: 40;
+}
+.environment-panel-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 18px;
+    border-bottom: 1px solid var(--border-color, #e5eaf0);
+}
+.environment-panel-name { font-weight: 700; font-size: 15px; color: var(--text-primary, #111827); }
+.environment-panel-id { margin-top: 3px; font-size: 11px; color: var(--text-secondary, #6b7280); word-break: break-all; }
+.environment-panel-actions { display: flex; align-items: center; gap: 8px; }
+.environment-panel-refresh,
+.environment-panel-close {
+    border: 1px solid var(--border-color, #d7dee7);
+    background: transparent;
+    color: var(--text-secondary, #4b5563);
+    border-radius: 6px;
+    padding: 4px 8px;
+    cursor: pointer;
+    font-size: 12px;
+}
+.environment-panel-refresh:hover,
+.environment-panel-close:hover { background: #f3f6fa; }
+.environment-panel-body { padding: 14px 18px 28px; overflow-y: auto; }
+.environment-panel-empty { color: var(--text-secondary, #6b7280); font-size: 13px; padding: 8px 0; }
+.environment-panel-note {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary, #6b7280);
+    background: #f6f8fb;
+    border: 1px solid #e8edf3;
+    border-radius: 8px;
+    padding: 9px 11px;
+    margin-bottom: 12px;
+}
+.environment-panel-description { font-size: 12px; color: var(--text-secondary, #6b7280); margin-bottom: 10px; }
+.environment-panel-domains { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 16px; }
+.environment-domain { display: flex; align-items: baseline; gap: 6px; font-size: 12px; }
+.environment-domain-label { width: 98px; color: var(--text-secondary, #6b7280); }
+.environment-domain-value { font-weight: 700; color: var(--text-primary, #111827); min-width: 18px; text-align: right; }
+.environment-domain-unit { color: var(--text-secondary, #6b7280); margin-right: 6px; }
+.environment-panel-section { border-top: 1px solid #edf1f5; padding-top: 12px; margin-top: 12px; }
+.environment-panel-section-title { font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: var(--text-primary, #111827); margin-bottom: 6px; }
+.environment-panel-list { display: flex; flex-direction: column; gap: 6px; }
+.environment-panel-item { font-size: 12px; color: var(--text-primary, #1f2937); background: #f7f9fc; border-radius: 6px; padding: 6px 8px; word-break: break-word; }
+.environment-panel-item small { color: var(--text-secondary, #6b7280); }
+.environment-panel-muted { font-size: 12px; color: var(--text-secondary, #6b7280); }
+.environment-attach-row { display: flex; gap: 8px; margin-top: 8px; }
+.environment-attach-row select { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #d7dee7; border-radius: 6px; background: #fff; font-size: 12px; }
+.environment-attach-row button { padding: 6px 10px; border-radius: 6px; border: 1px solid #2f6fed; background: #2f6fed; color: #fff; font-size: 12px; cursor: pointer; }
+.environment-attach-row button:disabled { opacity: 0.5; cursor: default; }
+@media (max-width: 900px) {
+    .environment-panel { width: 100%; max-width: 100%; }
+}
+.environment-fab {
+    position: absolute;
+    top: 12px;
+    right: 18px;
+    z-index: 35;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    border: 1px solid #cfd8e3;
+    background: rgba(255, 255, 255, 0.94);
+    color: #334155;
+    font-size: 12px;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+.environment-fab:hover { border-color: #2f6fed; color: #1d4ed8; }

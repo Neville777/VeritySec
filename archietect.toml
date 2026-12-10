@@ -17,3 +17,35 @@ because = "stage_plans is scoped to engagement+stage, requires human approval (d
 rejected = ["Adding investigation_id to stage_plans and reusing it for adaptive plans", "Using stage_plans directly from the adaptive controller"]
 links = ["investigation_plans", "investigation_plan_steps", "stage_plans", "stage_plan_tasks", "plan"]
 proposed_by = "human"
+
+[[decision]]
+id = "environment-is-the-persistence-boundary"
+decision = "An environment owns its accumulated work. environments is the canonical identity; environment_projects, environment_conversations, environment_members and environment_state are relationships and state under that identity, not alternative roots."
+because = "Projects and conversations are organizational and temporary. Attaching them to an environment must not make either one the owner of investigations, evidence, facts or execution history; otherwise closing a chat or deleting a project destroys or hides work that belongs to the environment."
+rejected = ["Environment as a view over projects", "Environment owned by a conversation", "Separate project-backed and conversation-backed environment types"]
+links = ["environments", "environment_projects", "environment_conversations", "environment_members", "environment_state", "internal/database/schemas/application.sql"]
+proposed_by = "human"
+
+[[decision]]
+id = "environment-workspace-is-one-chat-panel"
+decision = "The environment workspace is a persistent side panel inside the single chat page; there is no second chat window."
+because = "Two chat surfaces would make ownership of an investigation ambiguous. The chat stays the interaction interface; the panel reads durable environment records (investigations, evidence, facts, activity) independently of conversation messages."
+rejected = ["A second chat window dedicated to the environment", "Rendering environment state only from chat messages"]
+links = ["web/templates/index.html", "web/static/css/style.css", "web/static/js/environment.js"]
+proposed_by = "human"
+
+[[decision]]
+id = "environment-continuity-acceptance-invariants"
+decision = "Cross-conversation investigation resume, environment activity replay and membership/authorization boundaries are acceptance invariants backed by unit tests and a live cross-model script."
+because = "A persistence boundary is only real if a different model can enter the environment, see durable executions and resume work without the origin transcript, while unauthorized users cannot reach it. These behaviours are the contract of the milestone, so they are tested rather than assumed."
+rejected = ["Treating chat history as the continuity mechanism", "Verifying resume only by API state without a live model run"]
+links = ["internal/handler/investigations_test.go", "internal/database/environment_continuity_test.go", "scripts/acceptance/cross_model_resume.sh"]
+proposed_by = "human"
+
+[[decision]]
+id = "attack-chain-edges-tool-executions-not-fact-edges"
+decision = "attack_chain_edges is a distinct canonical table: it stores durability-preserving attack-chain relationships (conversation_id nullable, environment_id) between attack_chain_nodes, while project_fact_edges stores knowledge-graph edges between fact keys. They share the word 'edge' but not identity."
+because = "Rebuilding attack_chain_edges to null the conversation foreign key preserved accumulated attack chains after chat deletion; the guard sees the shared 'edge' concept name and asks whether project_fact_edges is the canonical table. Merging them would couple tool-execution graphs with fact knowledge graphs."
+rejected = ["Reusing project_fact_edges for attack-chain relationships", "Dropping attack-chain edges when a conversation is deleted"]
+links = ["attack_chain_edges", "project_fact_edges", "attack_chain_nodes"]
+proposed_by = "human"

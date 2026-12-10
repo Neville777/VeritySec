@@ -4,6 +4,7 @@ CREATE TABLE assets (
     id TEXT PRIMARY KEY,
     dedup_key TEXT NOT NULL UNIQUE,
     project_id TEXT,
+    environment_id TEXT,
     host TEXT NOT NULL DEFAULT '',
     ip TEXT NOT NULL DEFAULT '',
     port INTEGER NOT NULL DEFAULT 0,
@@ -41,27 +42,29 @@ CREATE TABLE assets (
 
 CREATE TABLE attack_chain_edges (
     id TEXT PRIMARY KEY,
-    conversation_id TEXT NOT NULL,
+    conversation_id TEXT,
+    environment_id TEXT,
     source_node_id TEXT NOT NULL,
     target_node_id TEXT NOT NULL,
     edge_type TEXT NOT NULL,
     weight INTEGER DEFAULT 1,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL,
     FOREIGN KEY (source_node_id) REFERENCES attack_chain_nodes(id) ON DELETE CASCADE,
     FOREIGN KEY (target_node_id) REFERENCES attack_chain_nodes(id) ON DELETE CASCADE
 );
 
 CREATE TABLE attack_chain_nodes (
     id TEXT PRIMARY KEY,
-    conversation_id TEXT NOT NULL,
+    conversation_id TEXT,
+    environment_id TEXT,
     node_type TEXT NOT NULL,
     node_name TEXT NOT NULL,
     tool_execution_id TEXT,
     metadata TEXT,
     risk_score INTEGER DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL,
     FOREIGN KEY (tool_execution_id) REFERENCES tool_executions(id) ON DELETE SET NULL
 );
 
@@ -268,6 +271,7 @@ CREATE TABLE engagements (
     authorization_note TEXT NOT NULL DEFAULT '',
     owner_user_id TEXT,
     project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    environment_id TEXT,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL
 );
@@ -331,6 +335,7 @@ CREATE TABLE run_events (
 CREATE TABLE evidence (
     id TEXT PRIMARY KEY,
     engagement_id TEXT NOT NULL,
+    environment_id TEXT,
     finding_id TEXT,
     asset_id TEXT,
     kind TEXT NOT NULL DEFAULT 'other',
@@ -475,7 +480,8 @@ CREATE TABLE process_details (
 
 CREATE TABLE project_fact_edges (
     id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
+    project_id TEXT,
+    environment_id TEXT,
     source_fact_key TEXT NOT NULL,
     target_fact_key TEXT NOT NULL,
     edge_type TEXT NOT NULL,
@@ -483,13 +489,14 @@ CREATE TABLE project_fact_edges (
     source_conversation_id TEXT,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL,
     UNIQUE(project_id, source_fact_key, target_fact_key, edge_type)
 );
 
 CREATE TABLE project_facts (
     id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
+    project_id TEXT,
+    environment_id TEXT,
     fact_key TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'note',
     summary TEXT NOT NULL DEFAULT '',
@@ -501,7 +508,7 @@ CREATE TABLE project_facts (
     related_vulnerability_id TEXT,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL,
     UNIQUE(project_id, fact_key)
 );
 
@@ -515,6 +522,59 @@ CREATE TABLE projects (
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     owner_user_id TEXT
+);
+
+CREATE TABLE environments (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    project_id TEXT,
+    conversation_id TEXT,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE environment_members (
+    environment_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'viewer',
+    created_at DATETIME NOT NULL,
+    PRIMARY KEY (environment_id, user_id)
+);
+
+CREATE TABLE environment_conversations (
+    id TEXT PRIMARY KEY,
+    environment_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    attached_by TEXT,
+    attached_at DATETIME NOT NULL,
+    detached_at DATETIME,
+    FOREIGN KEY (environment_id) REFERENCES environments(id) ON DELETE CASCADE,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX idx_environment_conversations_active ON environment_conversations(conversation_id) WHERE detached_at IS NULL;
+
+CREATE TABLE environment_projects (
+    environment_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    linked_at DATETIME NOT NULL,
+    PRIMARY KEY (environment_id, project_id),
+    FOREIGN KEY (environment_id) REFERENCES environments(id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX idx_environment_projects_project ON environment_projects(project_id);
+
+CREATE TABLE environment_state (
+    environment_id TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    state_reference TEXT NOT NULL DEFAULT '',
+    updated_at DATETIME NOT NULL,
+    PRIMARY KEY (environment_id, domain),
+    FOREIGN KEY (environment_id) REFERENCES environments(id) ON DELETE CASCADE
 );
 
 CREATE TABLE rbac_permissions (
@@ -650,6 +710,7 @@ CREATE TABLE skill_stats (
 
 CREATE TABLE tool_executions (
     id TEXT PRIMARY KEY,
+    environment_id TEXT,
     tool_name TEXT NOT NULL,
     arguments TEXT NOT NULL,
     status TEXT NOT NULL,
@@ -712,6 +773,7 @@ CREATE TABLE tool_stats (
 CREATE TABLE vulnerabilities (
     id TEXT PRIMARY KEY,
     conversation_id TEXT,
+    environment_id TEXT,
     conversation_tag TEXT,
     task_tag TEXT,
     title TEXT NOT NULL,
@@ -1235,6 +1297,7 @@ CREATE INDEX idx_tool_observations_execution ON tool_observations(tool_execution
 CREATE TABLE hypotheses (
     id TEXT PRIMARY KEY,
     engagement_id TEXT NOT NULL,
+    environment_id TEXT,
     conversation_id TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
@@ -1880,3 +1943,18 @@ CREATE TABLE IF NOT EXISTS execution_policy_rules (
 );
 
 CREATE INDEX IF NOT EXISTS idx_policy_rules_engagement ON execution_policy_rules(engagement_id, priority);
+
+-- Environment ownership: summaries and resume queries read by environment_id.
+CREATE INDEX IF NOT EXISTS idx_tool_executions_environment ON tool_executions(environment_id);
+CREATE INDEX IF NOT EXISTS idx_attack_chain_nodes_environment ON attack_chain_nodes(environment_id);
+CREATE INDEX IF NOT EXISTS idx_attack_chain_edges_environment ON attack_chain_edges(environment_id);
+CREATE INDEX IF NOT EXISTS idx_evidence_environment ON evidence(environment_id);
+CREATE INDEX IF NOT EXISTS idx_project_facts_environment ON project_facts(environment_id);
+CREATE INDEX IF NOT EXISTS idx_project_fact_edges_environment ON project_fact_edges(environment_id);
+CREATE INDEX IF NOT EXISTS idx_vulnerabilities_environment ON vulnerabilities(environment_id);
+CREATE INDEX IF NOT EXISTS idx_engagements_environment ON engagements(environment_id);
+CREATE INDEX IF NOT EXISTS idx_hypotheses_environment ON hypotheses(environment_id);
+CREATE INDEX IF NOT EXISTS idx_assets_environment ON assets(environment_id);
+CREATE INDEX IF NOT EXISTS idx_environment_conversations_environment ON environment_conversations(environment_id);
+CREATE INDEX IF NOT EXISTS idx_environment_conversations_conversation ON environment_conversations(conversation_id);
+CREATE INDEX IF NOT EXISTS idx_environment_members_user ON environment_members(user_id);

@@ -441,12 +441,12 @@ func authorizeProjectTool(ctx context.Context, principal authctx.Principal, db *
 	if conversationID == "" || db == nil || !db.UserCanAccessResource(principal.UserID, principal.ScopeFor(permission), "conversation", conversationID) {
 		return fmt.Errorf("no access to conversation %s", conversationID)
 	}
-	projectID, err := db.GetConversationProjectID(conversationID)
+	// projectIDFromConversation also resolves the project through an attached
+	// environment, so project-bound tools work in conversations that operate
+	// inside an environment without being bound to the project themselves.
+	projectID, err := projectIDFromConversation(db, ctx)
 	if err != nil {
-		return fmt.Errorf("no access to project: %w", err)
-	}
-	if strings.TrimSpace(projectID) == "" {
-		return fmt.Errorf("current conversation is not bound to a project, so project blackboard tools are unavailable; select a project in the conversation or create a conversation with a project first")
+		return err
 	}
 	if !db.UserCanAccessResource(principal.UserID, principal.ScopeFor(permission), "project", projectID) {
 		return fmt.Errorf("no access to project %s", projectID)

@@ -44,7 +44,7 @@ func registerReadEvidenceTool(mcpServer *mcp.Server, db *database.DB, evidenceRo
 		},
 	}
 	mcpServer.RegisterTool(tool, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
-		evidenceID := strings.TrimSpace(args["evidence_id"].(string))
+		evidenceID := strings.TrimSpace(strArg(args, "evidence_id"))
 		executionID, _ := args["execution_id"].(string)
 		executionID = strings.TrimSpace(executionID)
 		if evidenceID == "" && executionID == "" {

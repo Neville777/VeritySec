@@ -125,6 +125,24 @@ func TestRBACMiddlewareMapsTokenUsageStatsToDashboardRead(t *testing.T) {
 	}
 }
 
+func TestEnvironmentRoutesMapToProjectPermissions(t *testing.T) {
+	cases := []struct {
+		method, path, want string
+	}{
+		{http.MethodGet, "/api/environments", "project:read"},
+		{http.MethodGet, "/api/environments/env-1", "project:read"},
+		{http.MethodGet, "/api/environments/env-1/summary", "project:read"},
+		{http.MethodPost, "/api/environments", "project:write"},
+		{http.MethodPost, "/api/environments/env-1/conversations", "project:write"},
+		{http.MethodDelete, "/api/environments/env-1/conversations/conv-1", "project:write"},
+	}
+	for _, tc := range cases {
+		if got := permissionForRequest(tc.method, tc.path); got != tc.want {
+			t.Fatalf("%s %s permission = %q, want %q", tc.method, tc.path, got, tc.want)
+		}
+	}
+}
+
 func TestMCPInvocationPermissionIsSeparateFromMCPAdministration(t *testing.T) {
 	if got := permissionForRequest(http.MethodPost, "/api/mcp"); got != "mcp:execute" {
 		t.Fatalf("MCP invocation permission = %q, want mcp:execute", got)

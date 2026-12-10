@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"go.uber.org/zap"
 )
@@ -41,11 +42,11 @@ func (db *DB) SaveAttackChainNode(conversationID, nodeID, nodeType, nodeName, to
 
 	query := `
 		INSERT OR REPLACE INTO attack_chain_nodes 
-		(id, conversation_id, node_type, node_name, tool_execution_id, metadata, risk_score, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		(id, conversation_id, environment_id, node_type, node_name, tool_execution_id, metadata, risk_score, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 	`
 
-	_, err := db.Exec(query, nodeID, conversationID, nodeType, nodeName, toolExecID, metadataJSON, riskScore)
+	_, err := db.Exec(query, nodeID, conversationID, nullIfEmpty(db.environmentIDForConversation(conversationID)), nodeType, nodeName, toolExecID, metadataJSON, riskScore)
 	if err != nil {
 		db.logger.Error("failed to save attack chain node", zap.Error(err), zap.String("nodeId", nodeID))
 		return err
@@ -58,17 +59,47 @@ func (db *DB) SaveAttackChainNode(conversationID, nodeID, nodeType, nodeName, to
 func (db *DB) SaveAttackChainEdge(conversationID, edgeID, sourceNodeID, targetNodeID, edgeType string, weight int) error {
 	query := `
 		INSERT OR REPLACE INTO attack_chain_edges 
-		(id, conversation_id, source_node_id, target_node_id, edge_type, weight, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		(id, conversation_id, environment_id, source_node_id, target_node_id, edge_type, weight, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 	`
 
-	_, err := db.Exec(query, edgeID, conversationID, sourceNodeID, targetNodeID, edgeType, weight)
+	_, err := db.Exec(query, edgeID, conversationID, nullIfEmpty(db.environmentIDForConversation(conversationID)), sourceNodeID, targetNodeID, edgeType, weight)
 	if err != nil {
 		db.logger.Error("failed to save attack chain edge", zap.Error(err), zap.String("edgeId", edgeID))
 		return err
 	}
 
 	return nil
+}
+
+// LoadEnvironmentAttackChainNodes loads the chain that accumulated in an
+// environment, including nodes whose originating conversation has been deleted.
+func (db *DB) LoadEnvironmentAttackChainNodes(environmentID string) ([]AttackChainNode, error) {
+	if err := db.backfillEnvironmentOwnership(environmentID); err != nil {
+		return nil, err
+	}
+	query := `
+		SELECT id, node_type, node_name, tool_execution_id, metadata, risk_score
+		FROM attack_chain_nodes
+		WHERE environment_id = ?
+		ORDER BY created_at ASC, rowid ASC
+	`
+	return db.scanAttackChainNodes(query, strings.TrimSpace(environmentID))
+}
+
+// LoadEnvironmentAttackChainEdges loads the environment's chain edges, including
+// edges whose conversation no longer exists.
+func (db *DB) LoadEnvironmentAttackChainEdges(environmentID string) ([]AttackChainEdge, error) {
+	if err := db.backfillEnvironmentOwnership(environmentID); err != nil {
+		return nil, err
+	}
+	query := `
+		SELECT id, source_node_id, target_node_id, edge_type, weight
+		FROM attack_chain_edges
+		WHERE environment_id = ?
+		ORDER BY created_at ASC, rowid ASC
+	`
+	return db.scanAttackChainEdges(query, strings.TrimSpace(environmentID))
 }
 
 // LoadAttackChainNodes loads attack chain nodes
@@ -79,8 +110,11 @@ func (db *DB) LoadAttackChainNodes(conversationID string) ([]AttackChainNode, er
 		WHERE conversation_id = ?
 		ORDER BY created_at ASC, rowid ASC
 	`
+	return db.scanAttackChainNodes(query, conversationID)
+}
 
-	rows, err := db.Query(query, conversationID)
+func (db *DB) scanAttackChainNodes(query string, arg string) ([]AttackChainNode, error) {
+	rows, err := db.Query(query, arg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query attack chain nodes: %w", err)
 	}
@@ -125,8 +159,11 @@ func (db *DB) LoadAttackChainEdges(conversationID string) ([]AttackChainEdge, er
 		WHERE conversation_id = ?
 		ORDER BY created_at ASC, rowid ASC
 	`
+	return db.scanAttackChainEdges(query, conversationID)
+}
 
-	rows, err := db.Query(query, conversationID)
+func (db *DB) scanAttackChainEdges(query string, arg string) ([]AttackChainEdge, error) {
+	rows, err := db.Query(query, arg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query attack chain edges: %w", err)
 	}

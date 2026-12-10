@@ -1305,6 +1305,76 @@
                                         </svg>
                                         <span data-i18n="chat.attackChain">Attack chain</span>
                                     </button>
+                                    <button id="environment-btn" class="attack-chain-btn" title="View the persistent environment" onclick="toggleEnvironmentPanel()" style="margin-left:4px;" disabled>
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                            <rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="2"/>
+                                            <rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="2"/>
+                                            <rect x="3" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="2"/>
+                                            <rect x="14" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="2"/>
+                                        </svg>
+                                        <span>Environment</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <!-- Persistent environment workspace. One chat lives inside this; it is not a second chat. -->
+                            <button id="environment-fab" class="environment-fab" type="button" onclick="toggleEnvironmentPanel(true)" title="Open the persistent environment" style="display:none;">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                    <rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="2"/>
+                                    <rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="2"/>
+                                    <rect x="3" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="2"/>
+                                    <rect x="14" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="2"/>
+                                </svg>
+                                <span>Environment</span>
+                            </button>
+                            <div id="environment-panel" class="environment-panel" style="display:none;">
+                                <div class="environment-panel-header">
+                                    <div>
+                                        <span id="environment-panel-name" class="environment-panel-name">Environment</span>
+                                        <div id="environment-panel-id" class="environment-panel-id"></div>
+                                    </div>
+                                    <div class="environment-panel-actions">
+                                        <button type="button" id="environment-panel-refresh" class="environment-panel-refresh" title="Refresh environment state">Refresh</button>
+                                        <button class="environment-panel-close" onclick="toggleEnvironmentPanel(false)" title="Close">&#x2715;</button>
+                                    </div>
+                                </div>
+                                <div id="environment-panel-body" class="environment-panel-body">
+                                    <div id="environment-panel-empty" class="environment-panel-empty" style="display:none;">Open or start a conversation to enter an environment.</div>
+                                    <div id="environment-panel-content" style="display:none;">
+                                        <div class="environment-panel-note">The chat is temporary. Investigations, evidence, facts and activity below belong to the environment and survive this conversation.</div>
+                                        <div id="environment-panel-description" class="environment-panel-description"></div>
+                                        <div class="environment-panel-domains">
+                                            <div class="environment-domain"><span class="environment-domain-label">System Memory</span><span id="env-facts" class="environment-domain-value">—</span><span class="environment-domain-unit">facts</span></div>
+                                            <div class="environment-domain"><span class="environment-domain-label">Knowledge</span><span id="env-evidence" class="environment-domain-value">—</span><span class="environment-domain-unit">evidence</span><span id="env-vulns" class="environment-domain-value">—</span><span class="environment-domain-unit">vulns</span><span id="env-hypotheses" class="environment-domain-value">—</span><span class="environment-domain-unit">hypotheses</span></div>
+                                            <div class="environment-domain"><span class="environment-domain-label">Work</span><span id="env-investigations" class="environment-domain-value">—</span><span class="environment-domain-unit">active investigations</span><span id="env-steps" class="environment-domain-value">—</span><span class="environment-domain-unit">running steps</span></div>
+                                            <div class="environment-domain"><span class="environment-domain-label">Capabilities</span><span id="env-executions" class="environment-domain-value">—</span><span class="environment-domain-unit">tool executions</span></div>
+                                            <div class="environment-domain"><span class="environment-domain-label">Governance</span><span id="env-budget" class="environment-domain-value">—</span><span class="environment-domain-unit">active budget tokens</span></div>
+                                        </div>
+                                        <div class="environment-panel-section">
+                                            <div class="environment-panel-section-title">Work accumulated here</div>
+                                            <div id="environment-investigations-list" class="environment-panel-list"><span class="environment-panel-muted">None yet.</span></div>
+                                        </div>
+                                        <div class="environment-panel-section">
+                                            <div class="environment-panel-section-title">Evidence</div>
+                                            <div id="environment-evidence-list" class="environment-panel-list"><span class="environment-panel-muted">None yet.</span></div>
+                                        </div>
+
+                                        <div class="environment-panel-section">
+                                            <div class="environment-panel-section-title">Activity</div>
+                                            <div id="environment-activity-list" class="environment-panel-list"><span class="environment-panel-muted">No recorded activity.</span></div>
+                                        </div>
+                                        <div class="environment-panel-section">
+                                            <div class="environment-panel-section-title">Facts</div>
+                                            <div id="environment-facts-list" class="environment-panel-list"><span class="environment-panel-muted">None yet.</span></div>
+                                        </div>
+                                        <div class="environment-panel-section">
+                                            <div class="environment-panel-section-title">Continue in this environment</div>
+                                            <div class="environment-panel-muted">Attach this conversation to another environment you can access. The work already there becomes visible to this chat; nothing is moved or deleted.</div>
+                                            <div class="environment-attach-row">
+                                                <select id="environment-attach-select"><option value="">Select an environment…</option></select>
+                                                <button type="button" id="environment-attach-btn" disabled>Attach</button>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                             <div id="active-tasks-bar" class="active-tasks-bar"></div>
@@ -7958,6 +8028,7 @@ Enumerate subdomains of example.com" style="font-family: 'Monaco', 'Menlo', 'Ubu
     <script src="/static/js/rbac-guards.js?v=20260907-1"></script>
     <!-- <script src="/static/js/tool-sidebar.js?v=20261201-fix"></script> -->
     <script src="/static/js/chat-event-bus.js?v=20261201-1"></script>
+    <script src="/static/js/environment.js?v=20261210-1"></script>
     <script src="/static/js/rich-mode.js?v=20261201-1"></script>
     <script src="/static/js/inline-mitre-heatmap.js?v=20261201-1"></script>
     <script src="/static/js/inline-attack-path.js?v=20261201-1"></script>

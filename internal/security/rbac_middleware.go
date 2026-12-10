@@ -195,6 +195,14 @@ func permissionForRequest(method, fullPath string) string {
 		return "vulnerability:read"
 	case strings.HasPrefix(path, "/projects"):
 		return crudPermission(method, "project")
+	case strings.HasPrefix(path, "/environments"):
+		// Environments are persistent project-level workspaces: managing one is a
+		// project write, reading one is a project read. Resource-level access to a
+		// specific environment is checked by resourceAllowed below.
+		if method == http.MethodGet || method == http.MethodHead {
+			return "project:read"
+		}
+		return "project:write"
 	case path == "/evidence/purge":
 		// Deletes stored files for the whole installation: administrative, not a project write.
 		return "config:write"
@@ -308,8 +316,15 @@ func resourceAllowed(c *gin.Context, db *database.DB) bool {
 		return session.Scope == database.RBACScopeAll
 	case strings.HasPrefix(path, "/projects/:id"):
 		return db.UserCanAccessResource(session.UserID, session.Scope, "project", c.Param("id"))
+	case path == "/environments":
+		// The handler filters the list through EnvironmentAccessibleBy.
+		return true
+	case strings.HasPrefix(path, "/environments/:id"):
+		return db.EnvironmentAccessibleBy(c.Param("id"), session.UserID, session.Scope)
+	case strings.HasPrefix(path, "/investigations/:id"):
+		return db.UserCanAccessInvestigation(session.UserID, session.Scope, c.Param("id"))
 	case strings.HasPrefix(path, "/engagements/:id"):
-		return db.UserCanAccessResource(session.UserID, session.Scope, "engagement", c.Param("id"))
+		return db.UserCanAccessEngagement(session.UserID, session.Scope, c.Param("id"))
 	case strings.HasPrefix(path, "/approval-requests/:id"):
 		// Approval requests inherit access from their engagement.
 		engagementID, err := db.ApprovalRequestEngagementID(c.Param("id"))
@@ -333,9 +348,8 @@ func resourceAllowed(c *gin.Context, db *database.DB) bool {
 		engagementID, err := db.StagePlanTaskEngagementID(c.Param("id"))
 		return err == nil && db.UserCanAccessResource(session.UserID, session.Scope, "engagement", engagementID)
 	case strings.HasPrefix(path, "/evidence/:id"):
-		// Evidence inherits access from its engagement.
-		engagementID, err := db.EvidenceEngagementID(c.Param("id"))
-		return err == nil && db.UserCanAccessResource(session.UserID, session.Scope, "engagement", engagementID)
+		// Evidence inherits access from its environment or engagement.
+		return db.UserCanAccessEvidence(session.UserID, session.Scope, c.Param("id"))
 	case strings.HasPrefix(path, "/report-snapshots/:id"):
 		// Snapshots inherit access from their engagement (the handler checks again).
 		snap, err := db.GetReportSnapshot(c.Param("id"))

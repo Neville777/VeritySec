@@ -95,15 +95,16 @@ func (db *DB) SaveContextCheckpoint(f *ProjectFact) error {
 		return err
 	}
 	now := time.Now()
+	environmentID := db.environmentIDForProject(f.ProjectID)
 	result, err := db.Exec(`INSERT INTO project_facts
-		(id, project_id, fact_key, category, summary, body, confidence, source_conversation_id, pinned, created_at, updated_at)
-		SELECT ?, ?, ?, 'note', ?, ?, 'tentative', ?, 0, ?, ?
+		(id, project_id, environment_id, fact_key, category, summary, body, confidence, source_conversation_id, pinned, created_at, updated_at)
+		SELECT ?, ?, ?, ?, 'note', ?, ?, 'tentative', ?, 0, ?, ?
 		WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ? AND project_id = ?)
 		ON CONFLICT(project_id, fact_key) DO UPDATE SET
-		category = 'note', summary = excluded.summary, body = excluded.body,
+		category = 'note', summary = excluded.summary, body = excluded.body, environment_id = COALESCE(project_facts.environment_id, excluded.environment_id),
 		confidence = 'tentative', source_conversation_id = excluded.source_conversation_id,
 		pinned = 0, updated_at = excluded.updated_at`,
-		uuid.New().String(), f.ProjectID, f.FactKey, f.Summary, f.Body, f.SourceConversationID,
+		uuid.New().String(), f.ProjectID, nullIfEmpty(environmentID), f.FactKey, f.Summary, f.Body, f.SourceConversationID,
 		now, now, f.SourceConversationID, f.ProjectID)
 	if err != nil {
 		return err
@@ -393,6 +394,19 @@ func (db *DB) SetConversationProjectID(conversationID, projectID string) error {
 	if err != nil {
 		return fmt.Errorf("failed to set conversation project: %w", err)
 	}
+	if projectID != "" {
+		env, envErr := db.getOrCreateProjectEnvironment(projectID)
+		if envErr != nil {
+			return envErr
+		}
+		if _, attachErr := db.AttachConversationToEnvironment(conversationID, env.ID, db.conversationOwner(conversationID)); attachErr != nil {
+			return attachErr
+		}
+		return nil
+	}
+	// Unlinking a project only removes the organizational relationship. The
+	// conversation stays attached to the environment where its work accumulated;
+	// detaching here would silently move subsequent records to a new environment.
 	return nil
 }
 
@@ -470,6 +484,30 @@ func (db *DB) ListProjectFacts(projectID string, filter ProjectFactListFilter, l
 	return scanProjectFacts(rows)
 }
 
+// ListEnvironmentFacts lists facts accumulated in an environment, including
+// facts whose project has been deleted. They remain knowledge owned by the
+// environment rather than by the organizational project.
+func (db *DB) ListEnvironmentFacts(environmentID string, limit int) ([]*ProjectFact, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	if err := db.backfillEnvironmentOwnership(environmentID); err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(`SELECT id, COALESCE(project_id,''), fact_key, category, summary, COALESCE(body,''), confidence,
+			COALESCE(source_conversation_id,''), COALESCE(source_message_id,''), pinned,
+			COALESCE(related_vulnerability_id,''), created_at, updated_at
+		FROM project_facts
+		WHERE environment_id = ? AND confidence != 'deprecated'
+		ORDER BY pinned DESC, updated_at DESC
+		LIMIT ?`, strings.TrimSpace(environmentID), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanProjectFacts(rows)
+}
+
 // GetProjectFactByKey gets a fact by key.
 func (db *DB) GetProjectFactByKey(projectID, factKey string) (*ProjectFact, error) {
 	row := db.QueryRow(
@@ -521,6 +559,7 @@ func (db *DB) UpsertProjectFact(f *ProjectFact) (*ProjectFact, error) {
 		f.Confidence = "tentative"
 	}
 	now := time.Now()
+	environmentID := db.environmentIDForProject(f.ProjectID)
 
 	if err == nil && existing != nil {
 		f.ID = existing.ID
@@ -535,11 +574,12 @@ func (db *DB) UpsertProjectFact(f *ProjectFact) (*ProjectFact, error) {
 		}
 		_, err = db.Exec(
 			`UPDATE project_facts SET category = ?, summary = ?, body = ?, confidence = ?,
+				environment_id = COALESCE(environment_id, ?),
 				source_conversation_id = COALESCE(?, source_conversation_id),
 				source_message_id = COALESCE(?, source_message_id),
 				pinned = ?, related_vulnerability_id = ?, updated_at = ?
 			 WHERE id = ?`,
-			f.Category, f.Summary, f.Body, f.Confidence,
+			f.Category, f.Summary, f.Body, f.Confidence, nullIfEmpty(environmentID),
 			nullIfEmpty(f.SourceConversationID), nullIfEmpty(f.SourceMessageID), boolToInt(f.Pinned),
 			nullIfEmpty(f.RelatedVulnerabilityID), f.UpdatedAt, f.ID,
 		)
@@ -556,11 +596,11 @@ func (db *DB) UpsertProjectFact(f *ProjectFact) (*ProjectFact, error) {
 	f.UpdatedAt = now
 	_, err = db.Exec(
 		`INSERT INTO project_facts (
-			id, project_id, fact_key, category, summary, body, confidence,
+			id, project_id, environment_id, fact_key, category, summary, body, confidence,
 			source_conversation_id, source_message_id, pinned, related_vulnerability_id,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		f.ID, f.ProjectID, f.FactKey, f.Category, f.Summary, f.Body, f.Confidence,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		f.ID, f.ProjectID, nullIfEmpty(environmentID), f.FactKey, f.Category, f.Summary, f.Body, f.Confidence,
 		nullIfEmpty(f.SourceConversationID), nullIfEmpty(f.SourceMessageID), boolToInt(f.Pinned),
 		nullIfEmpty(f.RelatedVulnerabilityID),
 		f.CreatedAt, f.UpdatedAt,

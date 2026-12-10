@@ -36,6 +36,13 @@ func registerAssetTools(server *mcp.Server, db *database.DB, logger *zap.Logger)
 		if err != nil {
 			return textResult("Error: "+err.Error(), true), nil
 		}
+		if strings.TrimSpace(asset.ProjectID) == "" {
+			if conversationID := conversationIDFromToolCtx(ctx); conversationID != "" {
+				if env, envErr := db.ResolveEnvironmentForConversation(conversationID); envErr == nil && env != nil {
+					asset.EnvironmentID = env.ID
+				}
+			}
+		}
 		access, owner, global := assetAccessFromToolContext(ctx, "asset:write")
 		result, err := db.UpsertAssets([]*database.Asset{asset}, owner, global)
 		if err != nil {

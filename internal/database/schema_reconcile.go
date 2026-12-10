@@ -60,6 +60,22 @@ func schemaObjects(q schemaQuerier, kind string) ([]schemaObject, error) {
 
 func quoteSchemaName(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
+// ensureColumn adds a column to a table created imperatively (outside the embedded
+// schema). It is a no-op when the column already exists.
+func (db *DB) ensureColumn(table, column, definition string) error {
+	columns, err := schemaColumns(db, table)
+	if err != nil {
+		return err
+	}
+	for _, c := range columns {
+		if strings.EqualFold(c.name, column) {
+			return nil
+		}
+	}
+	_, err = db.Exec("ALTER TABLE " + quoteSchemaName(table) + " ADD COLUMN " + quoteSchemaName(column) + " " + definition)
+	return err
+}
+
 // reconcileSchema only adds structure. SQLite validates the exact column
 // definition; unsafe additions fail instead of weakening constraints or
 // inventing values for existing records. The entire repair is transactional.

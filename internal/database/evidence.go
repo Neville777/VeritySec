@@ -61,17 +61,18 @@ func IsTextEvidenceKind(k string) bool {
 // Evidence is the metadata of one stored artefact. Content lives on disk; only its hash and
 // path (relative to the evidence root) are stored in the database.
 type Evidence struct {
-	ID           string    `json:"id"`
-	EngagementID string    `json:"engagement_id"`
-	FindingID    string    `json:"finding_id,omitempty"`
-	AssetID      string    `json:"asset_id,omitempty"`
-	Kind         string    `json:"kind"`
-	SourceTool   string    `json:"source_tool,omitempty"`
-	Title        string    `json:"title"`
-	StoragePath  string    `json:"storage_path"`
-	SHA256       string    `json:"sha256"`
-	SizeBytes    int64     `json:"size_bytes"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID            string    `json:"id"`
+	EngagementID  string    `json:"engagement_id"`
+	EnvironmentID string    `json:"environment_id,omitempty"`
+	FindingID     string    `json:"finding_id,omitempty"`
+	AssetID       string    `json:"asset_id,omitempty"`
+	Kind          string    `json:"kind"`
+	SourceTool    string    `json:"source_tool,omitempty"`
+	Title         string    `json:"title"`
+	StoragePath   string    `json:"storage_path"`
+	SHA256        string    `json:"sha256"`
+	SizeBytes     int64     `json:"size_bytes"`
+	CreatedAt     time.Time `json:"created_at"`
 	// Origin is "tool" (recorded from a tool result) or "manual" (uploaded over HTTP).
 	Origin string `json:"origin"`
 	// ToolExecutionID is the MCP execution ID of the producing tool call; empty (stored as NULL)
@@ -85,12 +86,12 @@ type Evidence struct {
 	StorageDeleted bool `json:"storage_deleted"`
 }
 
-const evidenceColumns = `id, engagement_id, COALESCE(finding_id, ''), COALESCE(asset_id, ''), kind, source_tool, title, storage_path, sha256, size_bytes, created_at, origin, COALESCE(tool_execution_id, ''), COALESCE(stage, ''), COALESCE(storage_deleted, 0)`
+const evidenceColumns = `id, engagement_id, COALESCE(environment_id, ''), COALESCE(finding_id, ''), COALESCE(asset_id, ''), kind, source_tool, title, storage_path, sha256, size_bytes, created_at, origin, COALESCE(tool_execution_id, ''), COALESCE(stage, ''), COALESCE(storage_deleted, 0)`
 
 func scanEvidence(r rowScanner) (*Evidence, error) {
 	e := &Evidence{}
 	var deleted int
-	err := r.Scan(&e.ID, &e.EngagementID, &e.FindingID, &e.AssetID, &e.Kind, &e.SourceTool, &e.Title, &e.StoragePath, &e.SHA256, &e.SizeBytes, &e.CreatedAt, &e.Origin, &e.ToolExecutionID, &e.Stage, &deleted)
+	err := r.Scan(&e.ID, &e.EngagementID, &e.EnvironmentID, &e.FindingID, &e.AssetID, &e.Kind, &e.SourceTool, &e.Title, &e.StoragePath, &e.SHA256, &e.SizeBytes, &e.CreatedAt, &e.Origin, &e.ToolExecutionID, &e.Stage, &deleted)
 	e.StorageDeleted = deleted != 0
 	return e, err
 }
@@ -207,8 +208,9 @@ func (db *DB) InsertEvidence(e *Evidence) error {
 			}
 		}
 	}
-	_, err := db.Exec(`INSERT INTO evidence (id, engagement_id, finding_id, asset_id, kind, source_tool, title, storage_path, sha256, size_bytes, created_at, origin, tool_execution_id, stage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.ID, e.EngagementID, nullIfEmpty(e.FindingID), nullIfEmpty(e.AssetID), e.Kind, e.SourceTool, e.Title, e.StoragePath, e.SHA256, e.SizeBytes, e.CreatedAt,
+	e.EnvironmentID = db.environmentIDForEvidence(e.EngagementID, e.ToolExecutionID)
+	_, err := db.Exec(`INSERT INTO evidence (id, engagement_id, environment_id, finding_id, asset_id, kind, source_tool, title, storage_path, sha256, size_bytes, created_at, origin, tool_execution_id, stage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, e.EngagementID, nullIfEmpty(e.EnvironmentID), nullIfEmpty(e.FindingID), nullIfEmpty(e.AssetID), e.Kind, e.SourceTool, e.Title, e.StoragePath, e.SHA256, e.SizeBytes, e.CreatedAt,
 		e.Origin, nullIfEmpty(e.ToolExecutionID), nullIfEmpty(e.Stage))
 	if err != nil {
 		return err
@@ -288,6 +290,38 @@ func (db *DB) ListEvidenceOriginsForFinding(findingID string) ([]EvidenceOriginR
 // ListEvidence returns an engagement's evidence in a stable order (oldest first, then ID).
 func (db *DB) ListEvidence(engagementID string) ([]*Evidence, error) {
 	rows, err := db.Query(`SELECT `+evidenceColumns+` FROM evidence WHERE engagement_id = ? ORDER BY created_at, id`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Evidence{}
+	for rows.Next() {
+		e, err := scanEvidence(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ListEnvironmentEvidence returns evidence accumulated in an environment, including
+// evidence produced by conversations that have already ended.
+func (db *DB) ListEnvironmentEvidence(environmentID string, limit int) ([]*Evidence, error) {
+	environmentID = strings.TrimSpace(environmentID)
+	if environmentID == "" {
+		return nil, errors.New("environment_id is required")
+	}
+	if _, err := db.GetEnvironment(environmentID); err != nil {
+		return nil, err
+	}
+	if err := db.backfillEnvironmentOwnership(environmentID); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := db.Query(`SELECT `+evidenceColumns+` FROM evidence WHERE environment_id = ? ORDER BY created_at DESC, id LIMIT ?`, environmentID, limit)
 	if err != nil {
 		return nil, err
 	}

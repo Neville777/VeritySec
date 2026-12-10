@@ -175,6 +175,10 @@ func NewDB(dbPath string, logger *zap.Logger) (*DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := database.initEnvironments(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := database.migrateLegacyToolGuardBlocks(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to migrate legacy security block records: %w", err)
@@ -225,6 +229,12 @@ func (db *DB) initTables() error {
 	}
 	if err := db.migrateVulnerabilitiesConversationFK(); err != nil {
 		return fmt.Errorf("failed to migrate vulnerability conversation foreign key: %w", err)
+	}
+	if err := db.migrateAttackChainConversationFK(); err != nil {
+		return fmt.Errorf("failed to migrate attack chain conversation foreign key: %w", err)
+	}
+	if err := db.migrateProjectFactProjectFK(); err != nil {
+		return fmt.Errorf("failed to migrate project fact project foreign key: %w", err)
 	}
 	if err := db.migrateMethodologyTrustLevelConstraint(); err != nil {
 		return fmt.Errorf("failed to migrate methodology trust_level constraint: %w", err)

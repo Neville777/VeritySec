@@ -397,6 +397,69 @@ func (db *DB) UserCanAccessResource(userID, scope, resourceType, resourceID stri
 	return false
 }
 
+// UserCanAccessInvestigation checks the resource-level boundary for an
+// investigation. An investigation is reachable through its environment, its
+// originating conversation, its project, or its engagement; knowing the ID is
+// not sufficient.
+func (db *DB) UserCanAccessInvestigation(userID, scope, investigationID string) bool {
+	inv, err := db.GetInvestigation(investigationID)
+	if err != nil {
+		return false
+	}
+	return db.UserCanAccessInvestigationRecord(userID, scope, inv)
+}
+
+func (db *DB) UserCanAccessInvestigationRecord(userID, scope string, inv *Investigation) bool {
+	if inv == nil {
+		return false
+	}
+	if scope == RBACScopeAll {
+		return true
+	}
+	if strings.TrimSpace(inv.EnvironmentID) != "" && db.EnvironmentAccessibleBy(inv.EnvironmentID, userID, scope) {
+		return true
+	}
+	if strings.TrimSpace(inv.ConversationID) != "" && db.UserCanAccessResource(userID, scope, "conversation", inv.ConversationID) {
+		return true
+	}
+	if strings.TrimSpace(inv.ProjectID) != "" && db.UserCanAccessResource(userID, scope, "project", inv.ProjectID) {
+		return true
+	}
+	if strings.TrimSpace(inv.EngagementID) != "" && db.UserCanAccessResource(userID, scope, "engagement", inv.EngagementID) {
+		return true
+	}
+	return false
+}
+
+// UserCanAccessEngagement keeps the existing engagement assignment rule and
+// also allows callers who are authorized on the engagement's environment.
+func (db *DB) UserCanAccessEngagement(userID, scope, engagementID string) bool {
+	if db.UserCanAccessResource(userID, scope, "engagement", engagementID) {
+		return true
+	}
+	var environmentID sql.NullString
+	if err := db.QueryRow(`SELECT environment_id FROM engagements WHERE id = ?`, strings.TrimSpace(engagementID)).Scan(&environmentID); err != nil {
+		return false
+	}
+	return environmentID.Valid && strings.TrimSpace(environmentID.String) != "" &&
+		db.EnvironmentAccessibleBy(environmentID.String, userID, scope)
+}
+
+// UserCanAccessEvidence keeps the engagement rule and adds the environment
+// boundary for evidence that has been stamped with an environment.
+func (db *DB) UserCanAccessEvidence(userID, scope, evidenceID string) bool {
+	var engagementID, environmentID sql.NullString
+	if err := db.QueryRow(`SELECT engagement_id, environment_id FROM evidence WHERE id = ?`, strings.TrimSpace(evidenceID)).Scan(&engagementID, &environmentID); err != nil {
+		return false
+	}
+	if environmentID.Valid && strings.TrimSpace(environmentID.String) != "" &&
+		db.EnvironmentAccessibleBy(environmentID.String, userID, scope) {
+		return true
+	}
+	return engagementID.Valid && strings.TrimSpace(engagementID.String) != "" &&
+		db.UserCanAccessEngagement(userID, scope, engagementID.String)
+}
+
 func (db *DB) userCanAccessAssetViaParent(userID, scope, assetID string) bool {
 	var projectID sql.NullString
 	if err := db.QueryRow(`SELECT project_id FROM assets WHERE id = ?`, assetID).Scan(&projectID); err != nil {
@@ -502,6 +565,8 @@ func (db *DB) userOwnsResource(userID, resourceType, resourceID string) bool {
 		table = "batch_task_queues"
 	case "c2_listener":
 		table = "c2_listeners"
+	case "environment":
+		table = "environments"
 	default:
 		return false
 	}
@@ -533,6 +598,8 @@ func (db *DB) SetResourceOwner(resourceType, resourceID, userID string) error {
 		table = "batch_task_queues"
 	case "c2_listener":
 		table = "c2_listeners"
+	case "environment":
+		table = "environments"
 	default:
 		return nil
 	}
@@ -559,6 +626,8 @@ func (db *DB) GetResourceOwner(resourceType, resourceID string) string {
 		table = "batch_task_queues"
 	case "c2_listener":
 		table = "c2_listeners"
+	case "environment":
+		table = "environments"
 	default:
 		return ""
 	}

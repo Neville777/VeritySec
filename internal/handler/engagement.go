@@ -65,6 +65,7 @@ type engagementRequest struct {
 	LimitsJSON        json.RawMessage `json:"limits_json"`
 	AuthorizationNote string          `json:"authorization_note"`
 	ProjectID         string          `json:"project_id"`
+	ConversationID    string          `json:"conversation_id"`
 }
 
 // toEngagement validates lengths and converts the request.
@@ -80,7 +81,7 @@ func (r engagementRequest) toEngagement() (*database.Engagement, error) {
 	return &database.Engagement{
 		Name: r.Name, Objective: r.Objective, Target: r.Target, Status: strings.TrimSpace(r.Status),
 		ScopeJSON: r.ScopeJSON, LimitsJSON: r.LimitsJSON, AuthorizationNote: r.AuthorizationNote,
-		ProjectID: strings.TrimSpace(r.ProjectID),
+		ProjectID: strings.TrimSpace(r.ProjectID), ConversationID: strings.TrimSpace(r.ConversationID),
 	}, nil
 }
 
@@ -151,6 +152,10 @@ func (h *EngagementHandler) CreateEngagement(c *gin.Context) {
 		return
 	}
 	session, _ := security.CurrentSession(c)
+	if e.ProjectID == "" && e.ConversationID != "" && !h.db.UserCanAccessResource(session.UserID, session.ScopeFor("project:write"), "conversation", e.ConversationID) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no access to the conversation"})
+		return
+	}
 	e.OwnerUserID = session.UserID
 	created, err := h.db.CreateEngagement(e)
 	if err != nil {

@@ -33,16 +33,16 @@ type Conversation struct {
 
 // Message is a chat message
 type Message struct {
-	ID               string                   `json:"id"`
-	ConversationID   string                   `json:"conversationId"`
-	Role             string                   `json:"role"`
-	Content          string                   `json:"content"`
+	ID                 string                   `json:"id"`
+	ConversationID     string                   `json:"conversationId"`
+	Role               string                   `json:"role"`
+	Content            string                   `json:"content"`
 	ReasoningContent   string                   `json:"reasoningContent,omitempty"`
 	ReasoningSignature string                   `json:"reasoningSignature,omitempty"`
-	MCPExecutionIDs  []string                 `json:"mcpExecutionIds,omitempty"`
-	ProcessDetails   []map[string]interface{} `json:"processDetails,omitempty"`
-	CreatedAt        time.Time                `json:"createdAt"`
-	UpdatedAt        time.Time                `json:"updatedAt"`
+	MCPExecutionIDs    []string                 `json:"mcpExecutionIds,omitempty"`
+	ProcessDetails     []map[string]interface{} `json:"processDetails,omitempty"`
+	CreatedAt          time.Time                `json:"createdAt"`
+	UpdatedAt          time.Time                `json:"updatedAt"`
 }
 
 // CreateConversation creates a new conversation
@@ -90,6 +90,15 @@ func (db *DB) CreateConversationWithWebshell(webshellConnectionID, title string,
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to create conversation: %w", err)
+	}
+	if projectID != "" {
+		if env, envErr := db.getOrCreateProjectEnvironment(projectID); envErr == nil {
+			if _, attachErr := db.AttachConversationToEnvironment(id, env.ID, db.conversationOwner(id)); attachErr != nil {
+				db.logger.Warn("failed to attach conversation to project environment", zap.String("conversationId", id), zap.Error(attachErr))
+			}
+		} else {
+			db.logger.Warn("failed to resolve project environment for conversation", zap.String("conversationId", id), zap.Error(envErr))
+		}
 	}
 
 	conv := &Conversation{

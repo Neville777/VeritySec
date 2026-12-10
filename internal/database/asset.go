@@ -22,6 +22,7 @@ type Asset struct {
 	ID                     string     `json:"id"`
 	ProjectID              string     `json:"project_id,omitempty"`
 	ProjectName            string     `json:"project_name,omitempty"`
+	EnvironmentID          string     `json:"environment_id,omitempty"`
 	Host                   string     `json:"host"`
 	IP                     string     `json:"ip"`
 	Port                   int        `json:"port"`
@@ -306,6 +307,11 @@ func appendAssetAccess(query string, args []interface{}, access RBACListAccess, 
 
 func (db *DB) UpsertAssets(assets []*Asset, ownerUserID string, allowGlobal ...bool) (AssetImportResult, error) {
 	result := AssetImportResult{}
+	for _, asset := range assets {
+		if asset != nil && strings.TrimSpace(asset.EnvironmentID) == "" {
+			asset.EnvironmentID = db.environmentIDForProject(asset.ProjectID)
+		}
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return result, err
@@ -334,11 +340,11 @@ func (db *DB) UpsertAssets(assets []*Asset, ownerUserID string, allowGlobal ...b
 			asset.ID = uuid.NewString()
 			asset.FirstSeenAt, asset.LastSeenAt, asset.CreatedAt, asset.UpdatedAt = now, now, now, now
 			_, err = tx.Exec(`INSERT INTO assets (
-				id,dedup_key,project_id,host,ip,port,domain,protocol,title,server,country,province,city,source,source_query,status,tags_json,
+				id,dedup_key,project_id,environment_id,host,ip,port,domain,protocol,title,server,country,province,city,source,source_query,status,tags_json,
 				responsible_person,department,business_system,environment,criticality,
 				first_seen_at,last_seen_at,created_at,updated_at,owner_user_id
-			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				asset.ID, key, nullIfEmpty(asset.ProjectID), asset.Host, asset.IP, asset.Port, asset.Domain, asset.Protocol, asset.Title, asset.Server,
+			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				asset.ID, key, nullIfEmpty(asset.ProjectID), nullIfEmpty(asset.EnvironmentID), asset.Host, asset.IP, asset.Port, asset.Domain, asset.Protocol, asset.Title, asset.Server,
 				asset.Country, asset.Province, asset.City, asset.Source, asset.SourceQuery, asset.Status, string(tagsJSON),
 				asset.ResponsiblePerson, asset.Department, asset.BusinessSystem, asset.Environment, asset.Criticality,
 				now, now, now, now, nullIfEmpty(ownerUserID))
@@ -369,6 +375,7 @@ func (db *DB) UpsertAssets(assets []*Asset, ownerUserID string, allowGlobal ...b
 			country=CASE WHEN ?<>'' THEN ? ELSE country END, province=CASE WHEN ?<>'' THEN ? ELSE province END,
 			city=CASE WHEN ?<>'' THEN ? ELSE city END, source=CASE WHEN ?<>'' THEN ? ELSE source END,
 			source_query=CASE WHEN ?<>'' THEN ? ELSE source_query END, project_id=CASE WHEN ?<>'' THEN ? ELSE project_id END,
+			environment_id=COALESCE(environment_id, ?),
 			responsible_person=CASE WHEN ?<>'' THEN ? ELSE responsible_person END,
 			department=CASE WHEN ?<>'' THEN ? ELSE department END,
 			business_system=CASE WHEN ?<>'' THEN ? ELSE business_system END,
@@ -379,6 +386,7 @@ func (db *DB) UpsertAssets(assets []*Asset, ownerUserID string, allowGlobal ...b
 			asset.Host, asset.Host, asset.IP, asset.IP, asset.Domain, asset.Domain, asset.Protocol, asset.Protocol,
 			asset.Title, asset.Title, asset.Server, asset.Server, asset.Country, asset.Country, asset.Province, asset.Province,
 			asset.City, asset.City, asset.Source, asset.Source, asset.SourceQuery, asset.SourceQuery, asset.ProjectID, nullIfEmpty(asset.ProjectID),
+			nullIfEmpty(asset.EnvironmentID),
 			asset.ResponsiblePerson, asset.ResponsiblePerson, asset.Department, asset.Department, asset.BusinessSystem, asset.BusinessSystem,
 			asset.Environment, asset.Environment, asset.Criticality, asset.Criticality, string(tagsJSON), string(tagsJSON),
 			now, now, existingID)
@@ -519,7 +527,7 @@ func scanAsset(scanner interface{ Scan(...interface{}) error }) (*Asset, error) 
 	var a Asset
 	var tags string
 	var lastScanAt interface{}
-	err := scanner.Scan(&a.ID, &a.ProjectID, &a.ProjectName, &a.Host, &a.IP, &a.Port, &a.Domain, &a.Protocol, &a.Title, &a.Server, &a.Country,
+	err := scanner.Scan(&a.ID, &a.ProjectID, &a.ProjectName, &a.EnvironmentID, &a.Host, &a.IP, &a.Port, &a.Domain, &a.Protocol, &a.Title, &a.Server, &a.Country,
 		&a.Province, &a.City, &a.ResponsiblePerson, &a.Department, &a.BusinessSystem, &a.Environment, &a.Criticality,
 		&a.Source, &a.SourceQuery, &a.Status, &tags, &a.FirstSeenAt, &a.LastSeenAt, &a.CreatedAt, &a.UpdatedAt,
 		&lastScanAt, &a.LastScanConversationID, &a.LastScanQueueID, &a.LastScanTaskID, &a.VulnerabilityCount, &a.RiskLevel)
@@ -591,7 +599,7 @@ const assetVulnerabilityCountCachedExpr = `COALESCE(assets.vulnerability_count,0
 const assetRiskScoreCachedExpr = `COALESCE(assets.risk_score,0)`
 const assetRiskLevelCachedExpr = `COALESCE(NULLIF(assets.risk_level,''),'unassessed')`
 
-const assetSelectColumns = `assets.id,COALESCE(assets.project_id,''),COALESCE(p.name,''),assets.host,assets.ip,assets.port,assets.domain,assets.protocol,assets.title,assets.server,assets.country,
+const assetSelectColumns = `assets.id,COALESCE(assets.project_id,''),COALESCE(p.name,''),COALESCE(assets.environment_id,''),assets.host,assets.ip,assets.port,assets.domain,assets.protocol,assets.title,assets.server,assets.country,
 	assets.province,assets.city,assets.responsible_person,assets.department,assets.business_system,assets.environment,assets.criticality,
 	assets.source,assets.source_query,assets.status,assets.tags_json,assets.first_seen_at,assets.last_seen_at,assets.created_at,assets.updated_at,
 	` + assetEffectiveLastScanExpr + `,COALESCE(assets.last_scan_conversation_id,''),COALESCE(assets.last_scan_queue_id,''),COALESCE(assets.last_scan_task_id,''),
@@ -601,8 +609,8 @@ const assetSelectColumns = `assets.id,COALESCE(assets.project_id,''),COALESCE(p.
 // The link lets the asset list show the latest scan time and vulnerabilities produced by that scan.
 func (db *DB) MarkAssetScanned(id, conversationID, queueID, taskID string, access RBACListAccess) error {
 	where, args := appendAssetAccess(" WHERE id = ?", []interface{}{strings.TrimSpace(id)}, access, "assets")
-	res, err := db.Exec(`UPDATE assets SET last_scan_at=?,last_scan_conversation_id=?,last_scan_queue_id=?,last_scan_task_id=?,updated_at=?`+where,
-		append([]interface{}{time.Now(), strings.TrimSpace(conversationID), strings.TrimSpace(queueID), strings.TrimSpace(taskID), time.Now()}, args...)...)
+	res, err := db.Exec(`UPDATE assets SET environment_id=COALESCE(environment_id,?),last_scan_at=?,last_scan_conversation_id=?,last_scan_queue_id=?,last_scan_task_id=?,updated_at=?`+where,
+		append([]interface{}{nullIfEmpty(db.environmentIDForConversation(conversationID)), time.Now(), strings.TrimSpace(conversationID), strings.TrimSpace(queueID), strings.TrimSpace(taskID), time.Now()}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -629,11 +637,11 @@ func (db *DB) CompleteAssetScan(id, conversationID string, access RBACListAccess
 	where, args := appendAssetAccess(" WHERE id = ?", []interface{}{id}, access, "assets")
 	now := time.Now()
 	res, err := db.Exec(`UPDATE assets SET
-		last_scan_at=?,last_scan_conversation_id=?,
+		environment_id=COALESCE(environment_id,?),last_scan_at=?,last_scan_conversation_id=?,
 		last_scan_queue_id=CASE WHEN EXISTS (SELECT 1 FROM batch_tasks bt WHERE bt.id=assets.last_scan_task_id AND bt.conversation_id=?) THEN last_scan_queue_id ELSE '' END,
 		last_scan_task_id=CASE WHEN EXISTS (SELECT 1 FROM batch_tasks bt WHERE bt.id=assets.last_scan_task_id AND bt.conversation_id=?) THEN last_scan_task_id ELSE '' END,
 		updated_at=?`+where,
-		append([]interface{}{now, conversationID, conversationID, conversationID, now}, args...)...)
+		append([]interface{}{nullIfEmpty(db.environmentIDForConversation(conversationID)), now, conversationID, conversationID, conversationID, now}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -896,9 +904,9 @@ func (db *DB) UpdateAsset(id string, a *Asset, access RBACListAccess) error {
 	}
 	tags, _ := json.Marshal(a.Tags)
 	where, args := appendAssetAccess(" WHERE id = ?", []interface{}{id}, access, "assets")
-	res, err := db.Exec(`UPDATE assets SET dedup_key=?,project_id=?,host=?,ip=?,port=?,domain=?,protocol=?,title=?,server=?,country=?,province=?,city=?,
+	res, err := db.Exec(`UPDATE assets SET dedup_key=?,project_id=?,environment_id=COALESCE(environment_id,?),host=?,ip=?,port=?,domain=?,protocol=?,title=?,server=?,country=?,province=?,city=?,
 		responsible_person=?,department=?,business_system=?,environment=?,criticality=?,source=?,source_query=?,status=?,tags_json=?,updated_at=?`+where,
-		append([]interface{}{key, nullIfEmpty(a.ProjectID), a.Host, a.IP, a.Port, a.Domain, a.Protocol, a.Title, a.Server, a.Country, a.Province, a.City,
+		append([]interface{}{key, nullIfEmpty(a.ProjectID), nullIfEmpty(db.environmentIDForProject(a.ProjectID)), a.Host, a.IP, a.Port, a.Domain, a.Protocol, a.Title, a.Server, a.Country, a.Province, a.City,
 			a.ResponsiblePerson, a.Department, a.BusinessSystem, a.Environment, a.Criticality, a.Source, a.SourceQuery, a.Status, string(tags), time.Now()}, args...)...)
 	if err != nil {
 		return err

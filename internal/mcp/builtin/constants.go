@@ -41,6 +41,10 @@ const (
 	ToolInvestigationCheck  = "investigation_check"
 	ToolInvestigationStatus = "investigation_status"
 
+	// Persistent environment retrieval
+	ToolEnvironmentActivity       = "environment_activity"
+	ToolEnvironmentInvestigations = "environment_investigations"
+
 	// WebShell assistant tools (used by the AI in WebShell management - AI assistant)
 	ToolWebshellExec      = "webshell_exec"
 	ToolWebshellFileList  = "webshell_file_list"
@@ -259,6 +263,9 @@ func GetAllBuiltinTools() []string {
 		ToolSearchMethodology,
 		ToolRateMethodology,
 		ToolDeprecateMethodology,
+		// Persistent environment retrieval
+		ToolEnvironmentActivity,
+		ToolEnvironmentInvestigations,
 	}
 }
 
@@ -275,5 +282,7 @@ func GetEssentialBuiltinTools() []string {
 		ToolCreateAsset,
 		ToolInvestigationCheck,
 		ToolInvestigationStatus,
+		ToolEnvironmentActivity,
+		ToolEnvironmentInvestigations,
 	}
 }

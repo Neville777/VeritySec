@@ -20,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
+
 type investigationCheckRequest struct {
 	CheckID  string `json:"check_id"`
 	Question string `json:"question"`
@@ -44,6 +45,9 @@ func (h *InvestigationHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if !h.authorizeCreateResources(c, &req) {
+		return
+	}
 	specs := make([]database.CheckSpec, 0, len(req.Checks))
 	for _, ch := range req.Checks {
 		specs = append(specs, database.CheckSpec{CheckID: ch.CheckID, Question: ch.Question, Required: ch.Required})
@@ -58,6 +62,35 @@ func (h *InvestigationHandler) Create(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, inv)
+}
+
+// authorizeCreateResources applies resource-level authorization to every
+// parent supplied by the caller. Creating an investigation is how work is
+// injected into an environment, so the parent IDs must be owned, assigned, or
+// otherwise accessible to this session, not merely known.
+func (h *InvestigationHandler) authorizeCreateResources(c *gin.Context, req *createInvestigationRequest) bool {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return false
+	}
+	scope := session.ScopeFor("project:write")
+	req.ConversationID = strings.TrimSpace(req.ConversationID)
+	req.ProjectID = strings.TrimSpace(req.ProjectID)
+	req.EngagementID = strings.TrimSpace(req.EngagementID)
+	if req.ConversationID != "" && !h.db.UserCanAccessResource(session.UserID, scope, "conversation", req.ConversationID) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no access to this conversation"})
+		return false
+	}
+	if req.ProjectID != "" && !h.db.UserCanAccessResource(session.UserID, scope, "project", req.ProjectID) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no access to this project"})
+		return false
+	}
+	if req.EngagementID != "" && !h.db.UserCanAccessEngagement(session.UserID, scope, req.EngagementID) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no access to this engagement"})
+		return false
+	}
+	return true
 }
 
 func (h *InvestigationHandler) Get(c *gin.Context) {
@@ -513,6 +546,7 @@ func (h *InvestigationHandler) ReconcileSteps(c *gin.Context) {
 	})
 	c.JSON(http.StatusOK, gin.H{"reconciled": n, "orphaned_reset": orphaned})
 }
+
 // and returns the decision. It does not mutate the investigation directly but stores the decision
 // as an event so it appears in the planning history.
 // When the decision is "replan", it immediately generates, validates and persists the new plan
@@ -652,6 +686,10 @@ func (h *InvestigationHandler) authorizedWith(c *gin.Context, permission string)
 	s, ok := security.CurrentSession(c)
 	if !ok || !s.Permissions[permission] {
 		c.JSON(http.StatusForbidden, gin.H{"error": permission + " is required"})
+		return false
+	}
+	if id := strings.TrimSpace(c.Param("id")); id != "" && !h.db.UserCanAccessInvestigation(s.UserID, s.ScopeFor(permission), id) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no access to this investigation"})
 		return false
 	}
 	return true

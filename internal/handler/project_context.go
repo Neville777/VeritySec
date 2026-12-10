@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"strconv"
 	"strings"
 
 	"go.uber.org/zap"
@@ -18,6 +19,9 @@ func (h *AgentHandler) agentSessionContextBlock(conversationID string) string {
 	if bb := h.projectBlackboardBlock(conversationID); bb != "" {
 		parts = append(parts, bb)
 	}
+	if ec := h.environmentContextBlock(conversationID); ec != "" {
+		parts = append(parts, ec)
+	}
 	if eb := h.engagementContextBlock(conversationID); eb != "" {
 		parts = append(parts, eb)
 	}
@@ -28,6 +32,93 @@ func (h *AgentHandler) agentSessionContextBlock(conversationID string) string {
 		parts = append(parts, ib)
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// environmentContextBlock projects the durable environment state into the model
+// prompt. Conversation history is temporary; this brief is how a new chat learns
+// what earlier chats already established. It is a bounded projection, not a dump
+// of the environment or the old transcript.
+func (h *AgentHandler) environmentContextBlock(conversationID string) string {
+	if h == nil || h.db == nil {
+		return ""
+	}
+	conversationID = strings.TrimSpace(conversationID)
+	if conversationID == "" {
+		return ""
+	}
+	env, err := h.db.ResolveEnvironmentForConversation(conversationID)
+	if err != nil || env == nil {
+		return ""
+	}
+	summary, err := h.db.GetEnvironmentSummary(env.ID)
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<environment_context>\n")
+	b.WriteString("You are working inside a persistent environment. The conversation is a temporary interface; investigations, evidence, facts and activity belong to the environment and survive this chat. Continue existing work instead of assuming the transcript is the only memory.\n")
+	b.WriteString("environment_id: ")
+	b.WriteString(env.ID)
+	b.WriteString("\nenvironment_name: ")
+	b.WriteString(env.Name)
+	if strings.TrimSpace(env.Description) != "" {
+		b.WriteString("\nenvironment_description: ")
+		b.WriteString(truncateContextText(env.Description, 240))
+	}
+	b.WriteString("\ncounts: ")
+	b.WriteString("facts=" + strconv.Itoa(summary.FactCount) +
+		" evidence=" + strconv.Itoa(summary.EvidenceCount) +
+		" hypotheses=" + strconv.Itoa(summary.HypothesisCount) +
+		" vulnerabilities=" + strconv.Itoa(summary.VulnerabilityCount) +
+		" active_investigations=" + strconv.Itoa(summary.ActiveInvestigations) +
+		" tool_executions=" + strconv.Itoa(summary.ToolExecutionCount))
+	if investigations, err := h.db.ListEnvironmentInvestigations(env.ID); err == nil && len(investigations) > 0 {
+		b.WriteString("\ninvestigations:\n")
+		for i, inv := range investigations {
+			if i >= 8 {
+				break
+			}
+			b.WriteString("- [" + inv.ID + "] " + truncateContextText(inv.Title, 160) + " (" + inv.Status + ")\n")
+		}
+	}
+	if evidence, err := h.db.ListEnvironmentEvidence(env.ID, 8); err == nil && len(evidence) > 0 {
+		b.WriteString("evidence:\n")
+		for _, ev := range evidence {
+			b.WriteString("- [" + ev.ID + "] " + truncateContextText(ev.Title, 160) + " (" + ev.Kind + ")\n")
+		}
+	}
+	if facts, err := h.db.ListEnvironmentFacts(env.ID, 8); err == nil && len(facts) > 0 {
+		b.WriteString("facts:\n")
+		for _, f := range facts {
+			b.WriteString("- " + truncateContextText(f.FactKey, 80) + ": " + truncateContextText(f.Summary, 180) + " (" + f.Confidence + ")\n")
+		}
+	}
+	if conversations, err := h.db.ListEnvironmentConversations(env.ID, true); err == nil && len(conversations) > 1 {
+		b.WriteString("other_attached_conversations: ")
+		names := make([]string, 0, len(conversations)-1)
+		for _, c := range conversations {
+			if strings.TrimSpace(c.ConversationID) == conversationID {
+				continue
+			}
+			name := strings.TrimSpace(c.Title)
+			if name == "" {
+				name = c.ConversationID
+			}
+			names = append(names, truncateContextText(name, 80))
+		}
+		b.WriteString(strings.Join(names, "; "))
+		b.WriteString("\n")
+	}
+	b.WriteString("</environment_context>")
+	return b.String()
+}
+
+func truncateContextText(s string, limit int) string {
+	s = strings.TrimSpace(s)
+	if limit <= 0 || len(s) <= limit {
+		return s
+	}
+	return strings.TrimSpace(s[:limit]) + "…"
 }
 
 // engagementContextBlock builds a compact engagement state brief from durable storage.

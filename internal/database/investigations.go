@@ -2,6 +2,7 @@ package database
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -32,6 +33,7 @@ var ErrInvestigationNotFound = errors.New("investigation not found")
 
 type Investigation struct {
 	ID             string    `json:"id"`
+	EnvironmentID  string    `json:"environment_id,omitempty"`
 	ProjectID      string    `json:"project_id,omitempty"`
 	EngagementID   string    `json:"engagement_id,omitempty"`
 	ConversationID string    `json:"conversation_id"`
@@ -60,11 +62,17 @@ type InvestigationCheck struct {
 
 func (db *DB) initInvestigations() error {
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS investigations (
-		id TEXT PRIMARY KEY, project_id TEXT, engagement_id TEXT, conversation_id TEXT NOT NULL,
+		id TEXT PRIMARY KEY, environment_id TEXT, project_id TEXT, engagement_id TEXT, conversation_id TEXT NOT NULL,
 		case_id TEXT NOT NULL, title TEXT NOT NULL, objective TEXT NOT NULL DEFAULT '',
 		budget_tokens INTEGER NOT NULL DEFAULT 0, deadline TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL, evaluation TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL)`)
 	if err != nil {
+		return err
+	}
+	if err := db.ensureColumn("investigations", "environment_id", "TEXT"); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_investigations_environment ON investigations(environment_id)`); err != nil {
 		return err
 	}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS investigation_checks (
@@ -77,6 +85,19 @@ func (db *DB) initInvestigations() error {
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS investigation_control (
 		investigation_id TEXT PRIMARY KEY, completion_requested INTEGER NOT NULL DEFAULT 0, requested_at DATETIME)`)
 	if err != nil {
+		return err
+	}
+	// investigation_conversations records every conversation that has resumed an
+	// investigation. The originating conversation_id on investigations stays the
+	// provenance of the case; it is not the only interface that may work on it.
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS investigation_conversations (
+		id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+		attached_by TEXT NOT NULL DEFAULT '', attached_at DATETIME NOT NULL,
+		UNIQUE(investigation_id, conversation_id))`)
+	if err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_investigation_conversations_conversation ON investigation_conversations(conversation_id)`); err != nil {
 		return err
 	}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS investigation_usage (
@@ -125,6 +146,10 @@ func (db *DB) CreateInvestigation(inv *Investigation, checks []CheckSpec) (*Inve
 		return nil, errors.New("at least one checklist item is required")
 	}
 	inv.ID = uuid.NewString()
+	inv.EnvironmentID = db.environmentIDForConversation(inv.ConversationID)
+	if inv.EnvironmentID == "" && inv.ProjectID != "" {
+		inv.EnvironmentID = db.environmentIDForProject(inv.ProjectID)
+	}
 	now := time.Now().UTC()
 	inv.Status, inv.CreatedAt, inv.UpdatedAt = InvestigationStatusRunning, now, now
 	tx, err := db.Begin()
@@ -132,8 +157,8 @@ func (db *DB) CreateInvestigation(inv *Investigation, checks []CheckSpec) (*Inve
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO investigations (id, project_id, engagement_id, conversation_id, case_id, title, objective, budget_tokens, deadline, status, evaluation, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, inv.ID, nullIfEmpty(inv.ProjectID), nullIfEmpty(inv.EngagementID), inv.ConversationID,
+	if _, err := tx.Exec(`INSERT INTO investigations (id, environment_id, project_id, engagement_id, conversation_id, case_id, title, objective, budget_tokens, deadline, status, evaluation, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, inv.ID, nullIfEmpty(inv.EnvironmentID), nullIfEmpty(inv.ProjectID), nullIfEmpty(inv.EngagementID), inv.ConversationID,
 		inv.CaseID, inv.Title, inv.Objective, inv.BudgetTokens, inv.Deadline, inv.Status, "", inv.CreatedAt, inv.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -159,9 +184,9 @@ func (db *DB) CreateInvestigation(inv *Investigation, checks []CheckSpec) (*Inve
 func (db *DB) GetInvestigation(id string) (*Investigation, error) {
 	var inv Investigation
 	var created, updated string
-	err := db.QueryRow(`SELECT id, COALESCE(project_id,''), COALESCE(engagement_id,''), conversation_id, case_id, title, objective,
+	err := db.QueryRow(`SELECT id, COALESCE(environment_id,''), COALESCE(project_id,''), COALESCE(engagement_id,''), conversation_id, case_id, title, objective,
 		budget_tokens, deadline, status, evaluation, created_at, updated_at FROM investigations WHERE id = ?`, id).
-		Scan(&inv.ID, &inv.ProjectID, &inv.EngagementID, &inv.ConversationID, &inv.CaseID, &inv.Title, &inv.Objective,
+		Scan(&inv.ID, &inv.EnvironmentID, &inv.ProjectID, &inv.EngagementID, &inv.ConversationID, &inv.CaseID, &inv.Title, &inv.Objective,
 			&inv.BudgetTokens, &inv.Deadline, &inv.Status, &inv.Evaluation, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrInvestigationNotFound
@@ -172,6 +197,42 @@ func (db *DB) GetInvestigation(id string) (*Investigation, error) {
 	inv.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
 	inv.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
 	return &inv, nil
+}
+
+// ListEnvironmentInvestigations returns the investigations that accumulated in an
+// environment, including those started from conversations that have already closed.
+// This is the discovery path a new agent/chat uses to resume work.
+func (db *DB) ListEnvironmentInvestigations(environmentID string) ([]*Investigation, error) {
+	environmentID = strings.TrimSpace(environmentID)
+	if environmentID == "" {
+		return nil, errors.New("environment_id is required")
+	}
+	if _, err := db.GetEnvironment(environmentID); err != nil {
+		return nil, err
+	}
+	if err := db.backfillEnvironmentOwnership(environmentID); err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(`SELECT id, COALESCE(environment_id,''), COALESCE(project_id,''), COALESCE(engagement_id,''), conversation_id, case_id, title, objective,
+			budget_tokens, deadline, status, evaluation, created_at, updated_at
+		FROM investigations WHERE environment_id = ? ORDER BY created_at DESC, id`, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Investigation{}
+	for rows.Next() {
+		var inv Investigation
+		var created, updated string
+		if err := rows.Scan(&inv.ID, &inv.EnvironmentID, &inv.ProjectID, &inv.EngagementID, &inv.ConversationID, &inv.CaseID, &inv.Title, &inv.Objective,
+			&inv.BudgetTokens, &inv.Deadline, &inv.Status, &inv.Evaluation, &created, &updated); err != nil {
+			return nil, err
+		}
+		inv.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+		inv.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+		out = append(out, &inv)
+	}
+	return out, rows.Err()
 }
 
 func (db *DB) ListInvestigationChecks(id string) ([]*InvestigationCheck, error) {
@@ -197,8 +258,14 @@ func (db *DB) ListInvestigationChecks(id string) ([]*InvestigationCheck, error) 
 
 func (db *DB) ActiveInvestigationForConversation(conversationID string) (*Investigation, error) {
 	var id string
-	err := db.QueryRow(`SELECT id FROM investigations WHERE conversation_id = ? AND status IN (?, ?) ORDER BY created_at DESC LIMIT 1`,
-		strings.TrimSpace(conversationID), InvestigationStatusPending, InvestigationStatusRunning).Scan(&id)
+	conversationID = strings.TrimSpace(conversationID)
+	err := db.QueryRow(`SELECT id FROM investigations
+		WHERE status IN (?, ?)
+		  AND (conversation_id = ?
+		       OR EXISTS (SELECT 1 FROM investigation_conversations ic
+		                  WHERE ic.investigation_id = investigations.id AND ic.conversation_id = ?))
+		ORDER BY created_at DESC LIMIT 1`,
+		InvestigationStatusPending, InvestigationStatusRunning, conversationID, conversationID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -206,6 +273,56 @@ func (db *DB) ActiveInvestigationForConversation(conversationID string) (*Invest
 		return nil, err
 	}
 	return db.GetInvestigation(id)
+}
+
+// ResumeInvestigationForConversation makes an existing investigation of the
+// environment active work for another conversation. The conversation is
+// attached to the environment, and the resume is recorded as a provenance event.
+// Resuming does not move evidence, checks or execution history between owners.
+func (db *DB) ResumeInvestigationForConversation(environmentID, investigationID, conversationID, resumedBy string) (*Investigation, error) {
+	environmentID = strings.TrimSpace(environmentID)
+	investigationID = strings.TrimSpace(investigationID)
+	conversationID = strings.TrimSpace(conversationID)
+	if environmentID == "" || investigationID == "" || conversationID == "" {
+		return nil, errors.New("environment_id, investigation_id and conversation_id are required")
+	}
+	inv, err := db.GetInvestigation(investigationID)
+	if err != nil {
+		return nil, err
+	}
+	if inv.EnvironmentID != environmentID {
+		return nil, errors.New("investigation does not belong to this environment")
+	}
+	if inv.Status != InvestigationStatusPending && inv.Status != InvestigationStatusRunning {
+		return nil, errors.New("only pending or running investigations can be resumed")
+	}
+	conv, err := db.GetConversation(conversationID)
+	if err != nil {
+		return nil, err
+	}
+	if env, err := db.activeEnvironmentForConversation(conv.ID); err != nil || env == nil || env.ID != environmentID {
+		if _, attachErr := db.AttachConversationToEnvironment(conv.ID, environmentID, resumedBy); attachErr != nil {
+			return nil, attachErr
+		}
+	}
+	now := time.Now().UTC()
+	if _, err := db.Exec(`INSERT OR IGNORE INTO investigation_conversations (id, investigation_id, conversation_id, attached_by, attached_at)
+		VALUES (?,?,?,?,?)`, uuid.NewString(), investigationID, conversationID, strings.TrimSpace(resumedBy), now); err != nil {
+		return nil, err
+	}
+	_ = db.AppendInvestigationEvent(&InvestigationEvent{
+		InvestigationID: investigationID,
+		Type:            "InvestigationResumed",
+		Source:          "platform",
+		CorrelationID:   "resume-" + conversationID,
+		PayloadJSON:     `{"conversation_id":` + string(mustJSON(conversationID)) + `,"resumed_by":` + string(mustJSON(resumedBy)) + `}`,
+	})
+	return db.GetInvestigation(investigationID)
+}
+
+func mustJSON(value string) []byte {
+	b, _ := json.Marshal(value)
+	return b
 }
 
 func (db *DB) SetInvestigationCheck(investigationID, checkID, status, evidence, notes string) (*InvestigationCheck, error) {

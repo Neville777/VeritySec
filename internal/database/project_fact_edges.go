@@ -288,12 +288,12 @@ func (db *DB) AddProjectFactEdge(projectID string, in ProjectFactEdgeInput, sour
 	}
 	_, err := db.Exec(
 		`INSERT INTO project_fact_edges (
-			id, project_id, source_fact_key, target_fact_key, edge_type, confidence,
+			id, project_id, environment_id, source_fact_key, target_fact_key, edge_type, confidence,
 			source_conversation_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(project_id, source_fact_key, target_fact_key, edge_type)
 		DO UPDATE SET confidence = excluded.confidence, updated_at = excluded.updated_at`,
-		e.ID, e.ProjectID, e.SourceFactKey, e.TargetFactKey, e.EdgeType, e.Confidence,
+		e.ID, e.ProjectID, nullIfEmpty(db.environmentIDForProject(e.ProjectID)), e.SourceFactKey, e.TargetFactKey, e.EdgeType, e.Confidence,
 		nullIfEmpty(e.SourceConversationID), e.CreatedAt, e.UpdatedAt,
 	)
 	if err != nil {
@@ -334,16 +334,37 @@ func (db *DB) DeleteProjectFactEdge(edgeID string) error {
 func (db *DB) insertProjectFactEdge(e *ProjectFactEdge) error {
 	_, err := db.Exec(
 		`INSERT INTO project_fact_edges (
-			id, project_id, source_fact_key, target_fact_key, edge_type, confidence,
+			id, project_id, environment_id, source_fact_key, target_fact_key, edge_type, confidence,
 			source_conversation_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.ID, e.ProjectID, e.SourceFactKey, e.TargetFactKey, e.EdgeType, e.Confidence,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, e.ProjectID, nullIfEmpty(db.environmentIDForProject(e.ProjectID)), e.SourceFactKey, e.TargetFactKey, e.EdgeType, e.Confidence,
 		nullIfEmpty(e.SourceConversationID), e.CreatedAt, e.UpdatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to write edge: %w", err)
 	}
 	return nil
+}
+
+// ListEnvironmentFactEdges lists fact relationships that survive as
+// environment-owned knowledge after their project is deleted.
+func (db *DB) ListEnvironmentFactEdges(environmentID string) ([]*ProjectFactEdge, error) {
+	if err := db.backfillEnvironmentOwnership(environmentID); err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(
+		`SELECT id, COALESCE(project_id,''), source_fact_key, target_fact_key, edge_type, confidence,
+		        COALESCE(source_conversation_id,''), created_at, updated_at
+		   FROM project_fact_edges
+		  WHERE environment_id = ?
+		  ORDER BY created_at ASC, rowid ASC`,
+		strings.TrimSpace(environmentID),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanProjectFactEdges(rows)
 }
 
 // RenameProjectFactKeyEdges syncs references on edges when a fact key changes.

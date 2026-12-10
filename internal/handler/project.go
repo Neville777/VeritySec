@@ -674,33 +674,59 @@ func (h *ProjectHandler) PromoteAttackChain(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
-// GetEnvironment GET /api/environments/:id
-// Returns the environment view of a project — same entity, domain-aware framing.
-func (h *ProjectHandler) GetEnvironment(c *gin.Context) {
-	id := c.Param("id")
+// environmentAccessCheck verifies the caller may read an environment through
+// ownership, membership, a linked project, or an attached conversation.
+func (h *ProjectHandler) environmentAccessCheck(c *gin.Context, env *database.Environment) (bool, string) {
 	session, ok := security.CurrentSession(c)
-	if !ok || !h.db.UserCanAccessResource(session.UserID, session.Scope, "project", id) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "access denied"})
-		return
+	if !ok {
+		return false, "not authenticated"
 	}
-	env, err := h.db.GetEnvironment(id)
+	if h.db.EnvironmentAccessibleBy(env.ID, session.UserID, session.Scope) {
+		return true, ""
+	}
+	return false, "no access to this environment"
+}
+
+// environmentManageCheck verifies the caller may change attachments. Reading an
+// environment is not the same as being allowed to bind or unbind conversations.
+func (h *ProjectHandler) environmentManageCheck(c *gin.Context, env *database.Environment) (bool, string) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		return false, "not authenticated"
+	}
+	if h.db.UserCanManageEnvironment(env.ID, session.UserID, session.Scope) {
+		return true, ""
+	}
+	return false, "environment membership does not allow changes"
+}
+
+// GetEnvironment GET /api/environments/:id
+func (h *ProjectHandler) GetEnvironment(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if ok, reason := h.environmentAccessCheck(c, env); !ok {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
 		return
 	}
 	c.JSON(http.StatusOK, env)
 }
 
 // GetEnvironmentSummary GET /api/environments/:id/summary
-// Returns a cross-domain summary: fact count, evidence, investigations, executions, etc.
+// Five-domain summary: system, knowledge, work, capabilities, governance.
 func (h *ProjectHandler) GetEnvironmentSummary(c *gin.Context) {
-	id := c.Param("id")
-	session, ok := security.CurrentSession(c)
-	if !ok || !h.db.UserCanAccessResource(session.UserID, session.Scope, "project", id) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "access denied"})
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
-	summary, err := h.db.GetEnvironmentSummary(id)
+	if ok, reason := h.environmentAccessCheck(c, env); !ok {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	summary, err := h.db.GetEnvironmentSummary(env.ID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -709,13 +735,400 @@ func (h *ProjectHandler) GetEnvironmentSummary(c *gin.Context) {
 }
 
 // ListEnvironments GET /api/environments
-// Lists all accessible environments (active projects).
 func (h *ProjectHandler) ListEnvironments(c *gin.Context) {
 	status := c.DefaultQuery("status", "active")
-	envs, err := h.db.ListEnvironments(status)
+	session, sessionOK := security.CurrentSession(c)
+	if !sessionOK {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	envs, err := h.db.ListEnvironmentsForUser(status, session.UserID, session.Scope)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"environments": envs})
+}
+
+// ResolveEnvironmentForConversation GET /api/environments/for-conversation/:conversationId
+// Returns the environment this conversation works within — the project's shared
+// environment when bound, or the conversation's auto-provisioned environment when not.
+// This is the endpoint a chat session calls: it guarantees every chat, including
+// project-less ones, has durable state to accumulate into.
+func (h *ProjectHandler) ResolveEnvironmentForConversation(c *gin.Context) {
+	convID := c.Param("id")
+	session, ok := security.CurrentSession(c)
+	if !ok || !h.db.UserCanAccessResource(session.UserID, session.Scope, "conversation", convID) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no access to this conversation"})
+		return
+	}
+	env, err := h.db.ResolveEnvironmentForConversation(convID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"environment": env})
+}
+
+// CreateEnvironment POST /api/environments
+// Creates an environment that exists independently of any project or conversation.
+func (h *ProjectHandler) CreateEnvironment(c *gin.Context) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	var req struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		return
+	}
+	env, err := h.db.CreateEnvironment(session.UserID, req.Name, req.Description)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, env)
+}
+
+// AttachEnvironmentConversation POST /api/environments/:id/conversations
+// Explicitly attaches a conversation (including one created after the original
+// chat ended) to an existing environment.
+func (h *ProjectHandler) AttachEnvironmentConversation(c *gin.Context) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentManageCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	var req struct {
+		ConversationID string `json:"conversation_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ConversationID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "conversation_id is required"})
+		return
+	}
+	if !h.db.UserCanAccessResource(session.UserID, session.Scope, "conversation", req.ConversationID) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no access to this conversation"})
+		return
+	}
+	attachment, err := h.db.AttachConversationToEnvironment(req.ConversationID, env.ID, session.UserID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"attachment": attachment, "environment": env})
+}
+
+// DetachEnvironmentConversation DELETE /api/environments/:id/conversations/:conversationId
+func (h *ProjectHandler) DetachEnvironmentConversation(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentManageCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	conversationID := c.Param("conversationId")
+	if err := h.db.DetachConversationFromEnvironment(conversationID); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"detached": true, "conversation_id": conversationID, "environment_id": env.ID})
+}
+
+// ListEnvironmentConversations GET /api/environments/:id/conversations
+func (h *ProjectHandler) ListEnvironmentConversations(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	activeOnly := c.DefaultQuery("active", "true") != "false"
+	conversations, err := h.db.ListEnvironmentConversations(env.ID, activeOnly)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"conversations": conversations})
+}
+
+// ListEnvironmentInvestigations GET /api/environments/:id/investigations
+// This is the resume path: a new conversation can discover work established by
+// earlier conversations in the same environment.
+func (h *ProjectHandler) ListEnvironmentInvestigations(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	investigations, err := h.db.ListEnvironmentInvestigations(env.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"investigations": investigations})
+}
+
+// ResumeEnvironmentInvestigation POST /api/environments/:id/investigations/:investigationId/resume
+// Binds another conversation to an existing investigation so a different model
+// can continue from the durable checklist, evidence and execution history.
+func (h *ProjectHandler) ResumeEnvironmentInvestigation(c *gin.Context) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentManageCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	var req struct {
+		ConversationID string `json:"conversation_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ConversationID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "conversation_id is required"})
+		return
+	}
+	if !h.db.UserCanAccessResource(session.UserID, session.ScopeFor("project:write"), "conversation", req.ConversationID) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no access to this conversation"})
+		return
+	}
+	inv, err := h.db.ResumeInvestigationForConversation(env.ID, c.Param("investigationId"), req.ConversationID, session.UserID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"investigation": inv, "conversation_id": req.ConversationID, "environment_id": env.ID})
+}
+
+// ListEnvironmentActivity GET /api/environments/:id/activity
+// Durable execution history: what agents attempted, with what tool, and whether
+// it succeeded, reconstructed independently of any conversation transcript.
+func (h *ProjectHandler) ListEnvironmentActivity(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	activity, err := h.db.ListEnvironmentActivity(env.ID, limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": activity})
+}
+
+// ListEnvironmentMembers GET /api/environments/:id/members
+func (h *ProjectHandler) ListEnvironmentMembers(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	members, err := h.db.ListEnvironmentMembers(env.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"members": members})
+}
+
+type environmentMemberRequest struct {
+	UserID string `json:"user_id"`
+	Role   string `json:"role"`
+}
+
+// AddEnvironmentMember POST /api/environments/:id/members
+func (h *ProjectHandler) AddEnvironmentMember(c *gin.Context) {
+	var req environmentMemberRequest
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.UserID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "user_id is required"})
+		return
+	}
+	h.setEnvironmentMember(c, req.UserID, req.Role)
+}
+
+// UpdateEnvironmentMember PUT /api/environments/:id/members/:userId
+func (h *ProjectHandler) UpdateEnvironmentMember(c *gin.Context) {
+	var req environmentMemberRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	h.setEnvironmentMember(c, c.Param("userId"), req.Role)
+}
+
+func (h *ProjectHandler) setEnvironmentMember(c *gin.Context, userID, role string) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentManageCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(role), "owner") && !h.canGrantEnvironmentOwner(c, session.UserID, env) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "only the environment owner or an admin can grant the owner role"})
+		return
+	}
+	member, err := h.db.SetEnvironmentMemberRole(env.ID, userID, role)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if h.logger != nil {
+		h.logger.Info("environment membership changed", zap.String("environment_id", env.ID), zap.String("user_id", member.UserID), zap.String("role", member.Role), zap.String("changed_by", session.UserID))
+	}
+	c.JSON(http.StatusOK, gin.H{"member": member})
+}
+
+func (h *ProjectHandler) canGrantEnvironmentOwner(c *gin.Context, userID string, env *database.Environment) bool {
+	if env.OwnerID == userID || h.db.EnvironmentRole(env.ID, userID) == "owner" {
+		return true
+	}
+	if session, ok := security.CurrentSession(c); ok && session.Scope == database.RBACScopeAll {
+		return true
+	}
+	return false
+}
+
+// RemoveEnvironmentMember DELETE /api/environments/:id/members/:userId
+func (h *ProjectHandler) RemoveEnvironmentMember(c *gin.Context) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentManageCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	userID := c.Param("userId")
+	if err := h.db.RemoveEnvironmentMember(env.ID, userID); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if h.logger != nil {
+		h.logger.Info("environment membership revoked", zap.String("environment_id", env.ID), zap.String("user_id", userID), zap.String("changed_by", session.UserID))
+	}
+	c.JSON(http.StatusOK, gin.H{"removed": true, "user_id": userID})
+}
+
+// ListEnvironmentEvidence GET /api/environments/:id/evidence
+func (h *ProjectHandler) ListEnvironmentEvidence(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	evidence, err := h.db.ListEnvironmentEvidence(env.ID, limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"evidence": evidence})
+}
+
+// ListEnvironmentAttackChain GET /api/environments/:id/attack-chain
+// Returns the chain accumulated in the environment, including nodes whose
+// originating conversation has ended.
+func (h *ProjectHandler) ListEnvironmentAttackChain(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	nodes, err := h.db.LoadEnvironmentAttackChainNodes(env.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	edges, err := h.db.LoadEnvironmentAttackChainEdges(env.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"nodes": nodes, "edges": edges})
+}
+
+// ListEnvironmentFacts GET /api/environments/:id/facts
+// Facts that survive as environment-owned knowledge after their project ends.
+func (h *ProjectHandler) ListEnvironmentFacts(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	facts, err := h.db.ListEnvironmentFacts(env.ID, limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	edges, err := h.db.ListEnvironmentFactEdges(env.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"facts": facts, "edges": edges})
 }

@@ -24,7 +24,13 @@ func projectIDFromConversation(db *database.DB, ctx context.Context) (string, er
 		return "", err
 	}
 	if strings.TrimSpace(pid) == "" {
-		return "", fmt.Errorf("current conversation is not bound to a project; select a project in the conversation or create a conversation with a project first")
+		// A conversation can work inside an environment without being bound to
+		// the project itself. Resolve the fact scope through the environment
+		// attachment so accumulated work is not lost in project-less chats.
+		if env, envErr := db.ResolveEnvironmentForConversation(convID); envErr == nil && env != nil && strings.TrimSpace(env.ProjectID) != "" {
+			return strings.TrimSpace(env.ProjectID), nil
+		}
+		return "", fmt.Errorf("current conversation is not bound to a project or to an environment with a project; attach the conversation to an environment that has a project, or select a project in the conversation first")
 	}
 	return pid, nil
 }
