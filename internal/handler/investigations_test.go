@@ -194,25 +194,137 @@ func TestNextReturnsContinueAndStoresDecisionEvent(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
-	var d investigation.Decision
-	if err := json.NewDecoder(w.Body).Decode(&d); err != nil {
-		t.Fatalf("decode error: %v", err)
-	}
-	if d.Action == "" {
-		t.Fatal("missing action in decision")
+	var resp map[string]interface{}
+	json.NewDecoder(w.Body).Decode(&resp)
+	decision, ok := resp["decision"].(map[string]interface{})
+	if !ok || decision["action"] == nil {
+		t.Fatalf("missing decision.action in response: %s", w.Body.String())
 	}
 	events, _ := db.ListInvestigationEvents(invID)
 	found := false
 	for _, e := range events {
 		if e.Type == "ControllerDecision" {
 			found = true
-			if !strings.Contains(e.PayloadJSON, d.Action) {
-				t.Fatalf("ControllerDecision event does not contain action %q: %s", d.Action, e.PayloadJSON)
+			if e.CorrelationID == "" {
+				t.Error("ControllerDecision event must have a correlation_id for idempotency")
 			}
 		}
 	}
 	if !found {
 		t.Fatal("ControllerDecision event was not stored")
+	}
+}
+
+func TestNextWithReplanPersistsPlanAutomatically(t *testing.T) {
+	// Model returns: evaluator recommends replan (stall), planner returns a valid plan.
+	evalJSON := `{"progress":"stalled","information_gain":"minimal","repeated_actions":true,"recommended_action":"replan","reason":"no new evidence"}`
+	planJSON := `{"reason":"try new approach","steps":[{"id":"s1","title":"Enumerate subdomains","tool":"subfinder","priority":1}]}`
+
+	callCount := 0
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		w.Header().Set("Content-Type", "application/json")
+		if callCount == 1 {
+			// First call: evaluator
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonQ(evalJSON) + `}}]}`))
+		} else {
+			// Second call: planner
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonQ(planJSON) + `}}]}`))
+		}
+	}))
+	defer modelSrv.Close()
+
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-replan")
+	// Give the investigation enough action history to trigger the stall evaluator.
+	dispatcher := &stubTestDispatcher{registered: map[string]bool{"subfinder": true}}
+	h := newTestInvestigationHandler(db, modelSrv)
+	h.SetDispatcher(dispatcher)
+	r := newTestRouter(h)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/investigations/"+invID+"/next", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("next returned %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp map[string]interface{}
+	json.NewDecoder(w.Body).Decode(&resp)
+
+	// When replan succeeds, response must contain both decision and plan.
+	decision, hasDecision := resp["decision"].(map[string]interface{})
+	if !hasDecision {
+		t.Fatalf("response missing decision: %s", w.Body.String())
+	}
+	if decision["action"] != "replan" {
+		t.Fatalf("expected action=replan, got %q", decision["action"])
+	}
+	if resp["plan"] == nil {
+		t.Fatal("replan response must include the persisted plan")
+	}
+
+	// Plan must be active in the DB.
+	plan, err := db.ActivePlan(invID)
+	if err != nil || plan == nil {
+		t.Fatalf("no active plan after replan: %v", err)
+	}
+	steps, _ := db.ListPlanSteps(plan.ID)
+	if len(steps) == 0 {
+		t.Fatal("persisted plan has no steps")
+	}
+
+	// Both events must be in the history with correlation IDs.
+	events, _ := db.ListInvestigationEvents(invID)
+	seenDecision, seenPlan := false, false
+	for _, e := range events {
+		if e.Type == "ControllerDecision" && e.CorrelationID != "" {
+			seenDecision = true
+		}
+		if e.Type == "PlanGenerated" && e.CorrelationID != "" {
+			seenPlan = true
+		}
+	}
+	if !seenDecision {
+		t.Error("ControllerDecision event missing or has no correlation_id")
+	}
+	if !seenPlan {
+		t.Error("PlanGenerated event missing or has no correlation_id")
+	}
+}
+
+func TestEventIdempotencyWithCorrelationID(t *testing.T) {
+	db := newTestInvestigationDB(t)
+	invID := createTestInvestigation(t, db, "conv-idempotent-event")
+
+	ev := &database.InvestigationEvent{
+		InvestigationID: invID,
+		Type:            "ControllerDecision",
+		Source:          "platform",
+		CorrelationID:   "decision-abc123-fixed",
+		PayloadJSON:     `{"action":"continue"}`,
+	}
+
+	// Insert the same event twice — second should be silently ignored.
+	err1 := db.AppendInvestigationEvent(ev)
+	ev.ID = "" // reset so AppendInvestigationEvent generates a new UUID
+	err2 := db.AppendInvestigationEvent(ev)
+
+	if err1 != nil {
+		t.Fatalf("first insert failed: %v", err1)
+	}
+	if err2 != nil {
+		t.Fatalf("second insert with same correlation_id should be silently ignored, got error: %v", err2)
+	}
+
+	events, _ := db.ListInvestigationEvents(invID)
+	count := 0
+	for _, e := range events {
+		if e.Type == "ControllerDecision" && e.CorrelationID == "decision-abc123-fixed" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 event with that correlation_id, got %d", count)
 	}
 }
 

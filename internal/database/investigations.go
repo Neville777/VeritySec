@@ -94,6 +94,13 @@ func (db *DB) initInvestigations() error {
 	if err != nil {
 		return err
 	}
+	// Unique index on (investigation_id, correlation_id) for non-empty correlation_id values.
+	// This allows idempotent event insertion: a second instance trying to record the same
+	// event (same correlation_id) will get INSERT OR IGNORE, preventing duplicate audit records.
+	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_investigation_events_correlation ON investigation_events(investigation_id, correlation_id) WHERE correlation_id != ''`)
+	if err != nil {
+		return err
+	}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS investigation_objectives (
 		id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL, parent_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL,
 		question TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'planner', status TEXT NOT NULL DEFAULT 'proposed',
@@ -396,8 +403,15 @@ func (db *DB) AppendInvestigationEvent(ev *InvestigationEvent) error {
 	if strings.TrimSpace(ev.PayloadJSON) == "" {
 		ev.PayloadJSON = "{}"
 	}
-	_, err := db.Exec(`INSERT INTO investigation_events (id, investigation_id, event_type, source, execution_id, evidence_id, hypothesis_id,
-		correlation_id, causation_id, payload_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	// When a correlation_id is set, use INSERT OR IGNORE so a second application instance
+	// recording the same event (same investigation + correlation_id) produces no duplicate.
+	insert := `INSERT INTO investigation_events (id, investigation_id, event_type, source, execution_id, evidence_id, hypothesis_id,
+		correlation_id, causation_id, payload_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+	if strings.TrimSpace(ev.CorrelationID) != "" {
+		insert = `INSERT OR IGNORE INTO investigation_events (id, investigation_id, event_type, source, execution_id, evidence_id, hypothesis_id,
+		correlation_id, causation_id, payload_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+	}
+	_, err := db.Exec(insert,
 		ev.ID, ev.InvestigationID, ev.Type, ev.Source, ev.ExecutionID, ev.EvidenceID, ev.HypothesisID,
 		ev.CorrelationID, ev.CausationID, ev.PayloadJSON, ev.CreatedAt)
 	return err

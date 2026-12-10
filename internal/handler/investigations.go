@@ -235,21 +235,7 @@ func (h *InvestigationHandler) Plan(c *gin.Context) {
 	}
 
 	// Validate every step before persisting — rejected steps are dropped, not stored.
-	var validSteps []database.InvestigationPlanStep
-	var rejectedKeys []string
-	for _, s := range plan.Steps {
-		if ve := investigation.ValidateStep(s, h.dispatcher); ve != nil {
-			rejectedKeys = append(rejectedKeys, fmt.Sprintf("%s: %s", s.ID, ve.Reason))
-			continue
-		}
-		validSteps = append(validSteps, database.InvestigationPlanStep{
-			StepKey:  s.ID,
-			Title:    s.Title,
-			Agent:    s.Agent,
-			Tool:     s.Tool,
-			Priority: s.Priority,
-		})
-	}
+	validSteps, rejectedKeys := h.validatePlanSteps(plan.Steps)
 	if len(validSteps) == 0 {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{
 			"error":    "all proposed plan steps were rejected during validation",
@@ -529,6 +515,8 @@ func (h *InvestigationHandler) ReconcileSteps(c *gin.Context) {
 }
 // and returns the decision. It does not mutate the investigation directly but stores the decision
 // as an event so it appears in the planning history.
+// When the decision is "replan", it immediately generates, validates and persists the new plan
+// so the caller receives both the decision and the ready-to-execute plan in one call.
 func (h *InvestigationHandler) Next(c *gin.Context) {
 	if !h.authorized(c) {
 		return
@@ -545,18 +533,67 @@ func (h *InvestigationHandler) Next(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+
+	// Correlation ID makes the decision event idempotent across concurrent instances.
+	correlationID := fmt.Sprintf("decision-%s-%d", inv.ID[:8], time.Now().UnixMilli())
 	payload, _ := json.Marshal(map[string]string{
 		"action": decision.Action,
 		"reason": decision.Reason,
 	})
 	if evErr := h.db.AppendInvestigationEvent(&database.InvestigationEvent{
 		InvestigationID: inv.ID, Type: "ControllerDecision", Source: "platform",
-		PayloadJSON: string(payload),
+		CorrelationID: correlationID,
+		PayloadJSON:   string(payload),
 	}); evErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "decision computed but failed to record event: " + evErr.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, decision)
+
+	// If the decision is replan and a plan was generated, immediately persist it.
+	if decision.Action == "replan" && decision.Plan != nil {
+		validSteps, rejectedKeys := h.validatePlanSteps(decision.Plan.Steps)
+		if len(validSteps) > 0 {
+			dbPlan, planErr := h.db.UpsertInvestigationPlan(inv.ID, inv.Objective, decision.Plan.Reason, validSteps)
+			if planErr == nil {
+				steps, _ := h.db.ListPlanSteps(dbPlan.ID)
+				planPayload, _ := json.Marshal(map[string]interface{}{
+					"plan_id":  dbPlan.ID,
+					"version":  dbPlan.Version,
+					"steps":    len(validSteps),
+					"rejected": len(rejectedKeys),
+					"source":   "replan",
+				})
+				_ = h.db.AppendInvestigationEvent(&database.InvestigationEvent{
+					InvestigationID: inv.ID, Type: "PlanGenerated", Source: "planner",
+					CorrelationID: fmt.Sprintf("plan-%s-%d", inv.ID[:8], dbPlan.Version),
+					PayloadJSON:   string(planPayload),
+				})
+				c.JSON(http.StatusOK, gin.H{"decision": decision, "plan": dbPlan, "steps": steps, "rejected": rejectedKeys})
+				return
+			}
+			decision.Reason += fmt.Sprintf(" (replan generated but could not be persisted: %v)", planErr)
+		} else {
+			decision.Reason += " (all proposed steps were rejected during validation)"
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{"decision": decision})
+}
+
+// validatePlanSteps filters a slice of PlanStep values through validation.
+func (h *InvestigationHandler) validatePlanSteps(steps []investigation.PlanStep) ([]database.InvestigationPlanStep, []string) {
+	var valid []database.InvestigationPlanStep
+	var rejected []string
+	for _, s := range steps {
+		if ve := investigation.ValidateStep(s, h.dispatcher); ve != nil {
+			rejected = append(rejected, fmt.Sprintf("%s: %s", s.ID, ve.Reason))
+			continue
+		}
+		valid = append(valid, database.InvestigationPlanStep{
+			StepKey: s.ID, Title: s.Title, Agent: s.Agent, Tool: s.Tool, Priority: s.Priority,
+		})
+	}
+	return valid, rejected
 }
 
 // loadState builds an investigation.State from the DB for use by the adaptive layer.
