@@ -89,6 +89,7 @@ func envAuthRouter(db *database.DB, session security.Session, evidenceRoot strin
 	r.GET("/api/environments/:id/capabilities", projectHandler.ListEnvironmentCapabilities)
 	r.PUT("/api/environments/:id/capabilities/:tool", projectHandler.UpdateEnvironmentCapability)
 	r.GET("/api/environments/:id/audit", projectHandler.ListEnvironmentAudit)
+	r.GET("/api/environments/:id/audit/verify", projectHandler.VerifyEnvironmentAudit)
 	r.GET("/api/environments/:id/approvals", projectHandler.ListEnvironmentApprovals)
 	r.POST("/api/environments/:id/approvals/:approvalId/:action", projectHandler.DecideEnvironmentApproval)
 	return r

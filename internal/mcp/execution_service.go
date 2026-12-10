@@ -47,6 +47,7 @@ type ExecutionRequest struct {
 	ToolName            string
 	Arguments           map[string]interface{}
 	ConversationID      string
+	EnvironmentID       string
 	OwnerUserID         string
 	HardTimeout         time.Duration
 	PreRun              ExecutionPreRunFunc
@@ -143,10 +144,17 @@ func (s *ExecutionService) Submit(ctx context.Context, req ExecutionRequest) (*E
 		Status:         ToolExecutionStatusQueued,
 		StartTime:      start,
 		ConversationID: strings.TrimSpace(req.ConversationID),
+		EnvironmentID:  strings.TrimSpace(req.EnvironmentID),
 		OwnerUserID:    strings.TrimSpace(req.OwnerUserID),
 	}
 	if exec.ConversationID == "" {
 		exec.ConversationID = MCPConversationIDFromContext(ctx)
+	}
+	if exec.EnvironmentID == "" {
+		exec.EnvironmentID = MCPEnvironmentIDFromContext(ctx)
+		if ref := ResolvedEnvironmentFromContext(ctx); ref != nil && ref.ID != "" {
+			exec.EnvironmentID = ref.ID
+		}
 	}
 	if exec.OwnerUserID == "" {
 		if principal, ok := authctx.PrincipalFromContext(ctx); ok {

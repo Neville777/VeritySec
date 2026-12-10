@@ -698,6 +698,11 @@ func (db *DB) environmentIDForConversation(conversationID string) string {
 	return env.ID
 }
 
+// EngagementEnvironmentID returns the environment an engagement belongs to.
+func (db *DB) EngagementEnvironmentID(engagementID string) string {
+	return db.environmentIDForEngagement(engagementID)
+}
+
 func (db *DB) environmentIDForEngagement(engagementID string) string {
 	engagementID = strings.TrimSpace(engagementID)
 	if engagementID == "" {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -55,7 +54,7 @@ func TestAgenticToolArgumentsSanitizerPreservesHistory(t *testing.T) {
 // A real SDK round trip reproduces a gateway that parses tool argument strings
 // on subsequent turns: valid outer JSON alone does not prevent this HTTP 400.
 func TestAgenticToolArgumentsSanitizerPreventsMultiTurnHTTP400(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Messages []struct {
 				Role      string `json:"role"`

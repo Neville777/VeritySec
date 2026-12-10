@@ -34,7 +34,7 @@ func TestFofaSearchReturnFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var received string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				received = r.URL.Query().Get("fields")
 				row := []string{}
 				for _, field := range strings.Split(received, ",") {

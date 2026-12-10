@@ -1085,6 +1085,7 @@ func (h *ProjectHandler) GetEnvironmentPolicy(c *gin.Context) {
 
 type environmentPolicyRequest struct {
 	RunTokenBudget          *int     `json:"run_token_budget"`
+	BudgetTokensTotal       *int     `json:"budget_tokens_total"`
 	MaxConcurrentExecutions *int     `json:"max_concurrent_executions"`
 	ApprovalMode            string   `json:"approval_mode"`
 	AllowedTools            []string `json:"allowed_tools"`
@@ -1119,6 +1120,9 @@ func (h *ProjectHandler) UpdateEnvironmentPolicy(c *gin.Context) {
 	}
 	if req.RunTokenBudget != nil {
 		policy.RunTokenBudget = *req.RunTokenBudget
+	}
+	if req.BudgetTokensTotal != nil {
+		policy.BudgetTokensTotal = *req.BudgetTokensTotal
 	}
 	if req.MaxConcurrentExecutions != nil {
 		policy.MaxConcurrentExecutions = *req.MaxConcurrentExecutions
@@ -1351,4 +1355,23 @@ func (h *ProjectHandler) DecideEnvironmentApproval(c *gin.Context) {
 	}
 	_ = h.db.AppendEnvironmentAudit(env.ID, session.UserID, event, decided.ID, "{}")
 	c.JSON(http.StatusOK, gin.H{"approval": decided})
+}
+
+// VerifyEnvironmentAudit GET /api/environments/:id/audit/verify
+func (h *ProjectHandler) VerifyEnvironmentAudit(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	ok, brokenAt, err := h.db.VerifyEnvironmentAudit(env.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": ok, "broken_at": brokenAt})
 }

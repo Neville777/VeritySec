@@ -148,7 +148,7 @@ func TestPlanRequiresModelReturns503WhenNone(t *testing.T) {
 
 func TestPlanWithModelReturnsPlanAndStoresEvent(t *testing.T) {
 	planJSON := `{"reason":"replan needed","steps":[{"id":"s1","title":"Scan ports","tool":"nmap","priority":1}]}`
-	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	modelSrv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		resp := `{"choices":[{"message":{"content":` + jsonQ(planJSON) + `}}]}`
 		_, _ = w.Write([]byte(resp))
@@ -223,7 +223,7 @@ func TestNextWithReplanPersistsPlanAutomatically(t *testing.T) {
 	planJSON := `{"reason":"try new approach","steps":[{"id":"s1","title":"Enumerate subdomains","tool":"subfinder","priority":1}]}`
 
 	callCount := 0
-	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	modelSrv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
 		w.Header().Set("Content-Type", "application/json")
 		if callCount == 1 {
@@ -338,7 +338,7 @@ func TestPlanningHistoryVisibleInEventLog(t *testing.T) {
 	invID := createTestInvestigation(t, db, "conv-history")
 
 	// Assess with model evaluator.
-	evalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	evalSrv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonQ(evalJSON) + `}}]}`))
 	}))
@@ -353,7 +353,7 @@ func TestPlanningHistoryVisibleInEventLog(t *testing.T) {
 	}
 
 	// Plan with model planner — register "subfinder" so validation passes.
-	planSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	planSrv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonQ(planJSON) + `}}]}`))
 	}))
@@ -397,7 +397,7 @@ func TestExecuteStepDispatchesAndRecordsExecution(t *testing.T) {
 	db := newTestInvestigationDB(t)
 	invID := createTestInvestigation(t, db, "conv-exec")
 
-	planSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	planSrv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		planJSON := `{"reason":"r","steps":[{"id":"s1","title":"Port scan","tool":"nmap","priority":1}]}`
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonQ(planJSON) + `}}]}`))
@@ -471,7 +471,7 @@ func TestExecuteStepIdempotentForCompletedStep(t *testing.T) {
 	db := newTestInvestigationDB(t)
 	invID := createTestInvestigation(t, db, "conv-idempotent")
 
-	planSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	planSrv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		planJSON := `{"reason":"r","steps":[{"id":"s1","title":"Port scan","tool":"nmap","priority":1}]}`
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + jsonQ(planJSON) + `}}]}`))
@@ -639,7 +639,7 @@ func TestEndToEndAdaptiveInvestigationLifecycle(t *testing.T) {
 	planJSON := `{"reason":"initial scan","steps":[{"id":"scan-1","title":"Port scan target","tool":"nmap","priority":1}]}`
 
 	callCount := 0
-	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	modelSrv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
 		w.Header().Set("Content-Type", "application/json")
 		// First call is from Plan (planner format), subsequent from Assess (evaluator format).

@@ -2,7 +2,6 @@ package handler
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -46,7 +45,7 @@ func TestWebshellMasksResponsesAndPreservesStoredPassword(t *testing.T) {
 
 func TestWebshellExecUsesStoredPasswordForMaskedConnection(t *testing.T) {
 	db, user, allowed, _ := setupWebshellRBACTest(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		if r.Form.Get("pass") != "test-only-stored" {
 			t.Error("executor did not use stored password")

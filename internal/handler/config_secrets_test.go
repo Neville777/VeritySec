@@ -73,7 +73,7 @@ func TestConfigResponseMasksSecretsAndSavePreservesThem(t *testing.T) {
 
 func TestModelListUsesSavedChannelSecretWithoutEcho(t *testing.T) {
 	var requests int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		if r.Header.Get("Authorization") != "Bearer test-only-upstream" {
 			t.Error("masked key reached upstream")

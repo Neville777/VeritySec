@@ -1,7 +1,9 @@
 package database
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +40,8 @@ const (
 type EnvironmentPolicy struct {
 	EnvironmentID           string    `json:"environment_id"`
 	RunTokenBudget          int       `json:"run_token_budget"`
+	BudgetTokensTotal       int       `json:"budget_tokens_total"`
+	BudgetUsed              int       `json:"budget_used"`
 	MaxConcurrentExecutions int       `json:"max_concurrent_executions"`
 	ApprovalMode            string    `json:"approval_mode"`
 	AllowedTools            []string  `json:"allowed_tools"`
@@ -65,6 +69,8 @@ type EnvironmentAuditEvent struct {
 	EventType     string    `json:"event_type"`
 	Subject       string    `json:"subject,omitempty"`
 	DetailJSON    string    `json:"detail_json,omitempty"`
+	PrevHash      string    `json:"prev_hash,omitempty"`
+	Hash          string    `json:"hash,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 }
 
@@ -122,6 +128,49 @@ func (db *DB) initEnvironmentGovernance() error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_environment_approvals_env ON environment_approvals(environment_id, status, requested_at)`); err != nil {
 		return err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS environment_reservations (
+		id TEXT PRIMARY KEY,
+		environment_id TEXT NOT NULL,
+		conversation_id TEXT NOT NULL DEFAULT '',
+		run_key TEXT NOT NULL DEFAULT '',
+		execution_id TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL,
+		amount INTEGER NOT NULL DEFAULT 0,
+		used INTEGER NOT NULL DEFAULT 0,
+		status TEXT NOT NULL DEFAULT 'active',
+		created_at DATETIME NOT NULL,
+		expires_at DATETIME NOT NULL)`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_environment_reservations_env ON environment_reservations(environment_id, kind, status)`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_environment_reservations_exec ON environment_reservations(execution_id)`); err != nil {
+		return err
+	}
+	// Columns added after v1. ALTER TABLE ADD COLUMN is not idempotent in old
+	// SQLite, so tolerate the duplicate-column error.
+	for _, col := range []struct{ table, column, ddl string }{
+		{"environment_policies", "budget_tokens_total", "INTEGER NOT NULL DEFAULT 0"},
+		{"environment_policies", "budget_used", "INTEGER NOT NULL DEFAULT 0"},
+		{"environment_capabilities", "version", "INTEGER NOT NULL DEFAULT 1"},
+		{"environment_approvals", "requested_by", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_approvals", "policy_version", "INTEGER NOT NULL DEFAULT 0"},
+		{"environment_approvals", "capability_version", "INTEGER NOT NULL DEFAULT 0"},
+		{"environment_approvals", "request_key", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_approvals", "used_by_execution_id", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_audit_events", "prev_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_audit_events", "hash", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if _, err := db.Exec(`ALTER TABLE ` + col.table + ` ADD COLUMN ` + col.column + ` ` + col.ddl); err != nil {
+			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+				return err
+			}
+		}
+	}
+	if err := db.backfillEnvironmentAuditChain(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -135,9 +184,9 @@ func (db *DB) GetEnvironmentPolicy(environmentID string) (*EnvironmentPolicy, er
 	p := &EnvironmentPolicy{EnvironmentID: environmentID, ApprovalMode: EnvironmentApprovalInherit, AllowedTools: []string{}}
 	var allowed string
 	var updated string
-	err := db.QueryRow(`SELECT run_token_budget, max_concurrent_executions, approval_mode, allowed_tools, version, updated_by, updated_at
+	err := db.QueryRow(`SELECT run_token_budget, budget_tokens_total, budget_used, max_concurrent_executions, approval_mode, allowed_tools, version, updated_by, updated_at
 		FROM environment_policies WHERE environment_id = ?`, environmentID).
-		Scan(&p.RunTokenBudget, &p.MaxConcurrentExecutions, &p.ApprovalMode, &allowed, &p.Version, &p.UpdatedBy, &updated)
+		Scan(&p.RunTokenBudget, &p.BudgetTokensTotal, &p.BudgetUsed, &p.MaxConcurrentExecutions, &p.ApprovalMode, &allowed, &p.Version, &p.UpdatedBy, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}
@@ -188,6 +237,9 @@ func (db *DB) UpdateEnvironmentPolicy(p *EnvironmentPolicy, actor string, expect
 	if p.RunTokenBudget < 0 {
 		p.RunTokenBudget = 0
 	}
+	if p.BudgetTokensTotal < 0 {
+		p.BudgetTokensTotal = 0
+	}
 	if p.MaxConcurrentExecutions < 0 {
 		p.MaxConcurrentExecutions = 0
 	}
@@ -221,25 +273,27 @@ func (db *DB) UpdateEnvironmentPolicy(p *EnvironmentPolicy, actor string, expect
 		return nil, fmt.Errorf("policy version conflict: expected %d, current %d", expectedVersion, currentVersion)
 	}
 	nextVersion := currentVersion + 1
-	if _, err := tx.Exec(`INSERT INTO environment_policies (environment_id, run_token_budget, max_concurrent_executions, approval_mode, allowed_tools, version, updated_by, updated_at)
-		VALUES (?,?,?,?,?,?,?,?)
+	if _, err := tx.Exec(`INSERT INTO environment_policies (environment_id, run_token_budget, budget_tokens_total, max_concurrent_executions, approval_mode, allowed_tools, version, updated_by, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(environment_id) DO UPDATE SET
 			run_token_budget = excluded.run_token_budget,
+			budget_tokens_total = excluded.budget_tokens_total,
 			max_concurrent_executions = excluded.max_concurrent_executions,
 			approval_mode = excluded.approval_mode,
 			allowed_tools = excluded.allowed_tools,
 			version = excluded.version,
 			updated_by = excluded.updated_by,
 			updated_at = excluded.updated_at`,
-		environmentID, p.RunTokenBudget, p.MaxConcurrentExecutions, approval, mustMarshalString(allowed), nextVersion, strings.TrimSpace(actor), now); err != nil {
+		environmentID, p.RunTokenBudget, p.BudgetTokensTotal, p.MaxConcurrentExecutions, approval, mustMarshalString(allowed), nextVersion, strings.TrimSpace(actor), now); err != nil {
 		return nil, err
 	}
 	detail := mustMarshalString(map[string]interface{}{
 		"version": nextVersion, "run_token_budget": p.RunTokenBudget,
+		"budget_tokens_total":       p.BudgetTokensTotal,
 		"max_concurrent_executions": p.MaxConcurrentExecutions,
 		"approval_mode":             approval, "allowed_tools": allowed,
 	})
-	if err := insertEnvironmentAudit(tx, environmentID, actor, "policy.updated", "", detail, now); err != nil {
+	if err := db.insertEnvironmentAudit(tx, environmentID, actor, "policy.updated", "", detail, now); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -279,16 +333,17 @@ func (db *DB) SetEnvironmentCapability(environmentID, toolName, status, trust, n
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO environment_capabilities (environment_id, tool_name, status, trust, note, updated_by, updated_at)
-		VALUES (?,?,?,?,?,?,?)
+	if _, err := tx.Exec(`INSERT INTO environment_capabilities (environment_id, tool_name, status, trust, note, version, updated_by, updated_at)
+		VALUES (?,?,?,?,?,1,?,?)
 		ON CONFLICT(environment_id, tool_name) DO UPDATE SET
 			status = excluded.status, trust = excluded.trust, note = excluded.note,
+			version = environment_capabilities.version + 1,
 			updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
 		environmentID, toolName, status, trust, strings.TrimSpace(note), strings.TrimSpace(actor), now); err != nil {
 		return nil, err
 	}
 	detail := mustMarshalString(map[string]string{"status": status, "trust": trust})
-	if err := insertEnvironmentAudit(tx, environmentID, actor, "capability.updated", toolName, detail, now); err != nil {
+	if err := db.insertEnvironmentAudit(tx, environmentID, actor, "capability.updated", toolName, detail, now); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -401,21 +456,132 @@ func (db *DB) EnvironmentRunTokenBudget(environmentID string) int {
 // AppendEnvironmentAudit records a governance event outside a transaction.
 func (db *DB) AppendEnvironmentAudit(environmentID, actor, eventType, subject, detailJSON string) error {
 	now := time.Now().UTC()
-	return insertEnvironmentAudit(db, environmentID, actor, eventType, subject, detailJSON, now)
+	return db.insertEnvironmentAudit(db, environmentID, actor, eventType, subject, detailJSON, now)
 }
 
-type execer interface {
+type auditExecer interface {
 	Exec(query string, args ...interface{}) (sql.Result, error)
+	QueryRow(query string, args ...interface{}) *sql.Row
 }
 
-func insertEnvironmentAudit(e execer, environmentID, actor, eventType, subject, detailJSON string, at time.Time) error {
+// canonicalAuditEvent is the byte string committed to the chain. Field order is
+// fixed; values are length-prefixed so separators cannot be forged by content.
+func canonicalAuditEvent(id, environmentID, actor, eventType, subject, detailJSON string, at time.Time) string {
+	parts := []string{id, environmentID, actor, eventType, subject, detailJSON, at.UTC().Format(time.RFC3339Nano)}
+	var b strings.Builder
+	for _, p := range parts {
+		fmt.Fprintf(&b, "%d:%s", len(p), p)
+	}
+	return b.String()
+}
+
+// insertEnvironmentAudit appends one hash-linked event. The previous hash is the
+// last event in the environment's chain. Deletion, reordering or modification
+// of any row makes verification fail at that point.
+func (db *DB) insertEnvironmentAudit(e auditExecer, environmentID, actor, eventType, subject, detailJSON string, at time.Time) error {
 	detailJSON = strings.TrimSpace(detailJSON)
 	if detailJSON == "" {
 		detailJSON = "{}"
 	}
-	_, err := e.Exec(`INSERT INTO environment_audit_events (id, environment_id, actor, event_type, subject, detail_json, created_at)
-		VALUES (?,?,?,?,?,?,?)`, uuid.NewString(), environmentID, strings.TrimSpace(actor), eventType, subject, detailJSON, at)
+	environmentID = strings.TrimSpace(environmentID)
+	actor = strings.TrimSpace(actor)
+	id := uuid.NewString()
+	db.auditMu.Lock()
+	defer db.auditMu.Unlock()
+	prev := ""
+	_ = e.QueryRow(`SELECT COALESCE(hash,'') FROM environment_audit_events WHERE environment_id=? ORDER BY created_at DESC, id DESC LIMIT 1`, environmentID).Scan(&prev)
+	sum := sha256.Sum256([]byte(prev + canonicalAuditEvent(id, environmentID, actor, eventType, subject, detailJSON, at)))
+	_, err := e.Exec(`INSERT INTO environment_audit_events (id, environment_id, actor, event_type, subject, detail_json, created_at, prev_hash, hash)
+		VALUES (?,?,?,?,?,?,?,?,?)`, id, environmentID, actor, eventType, subject, detailJSON, at, prev, hex.EncodeToString(sum[:]))
 	return err
+}
+
+// backfillEnvironmentAuditChain links legacy rows that predate hash chaining.
+// Existing non-empty hashes are left untouched, so the backfill is idempotent.
+func (db *DB) backfillEnvironmentAuditChain() error {
+	rows, err := db.Query(`SELECT environment_id FROM environment_audit_events WHERE COALESCE(hash,'') = '' GROUP BY environment_id`)
+	if err != nil {
+		return err
+	}
+	var envs []string
+	for rows.Next() {
+		var env string
+		if rows.Scan(&env) == nil {
+			envs = append(envs, env)
+		}
+	}
+	rows.Close()
+	for _, env := range envs {
+		if err := db.backfillEnvironmentAuditChainFor(env); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (db *DB) backfillEnvironmentAuditChainFor(environmentID string) error {
+	db.auditMu.Lock()
+	defer db.auditMu.Unlock()
+	rows, err := db.Query(`SELECT id, actor, event_type, subject, detail_json, created_at FROM environment_audit_events
+		WHERE environment_id=? ORDER BY created_at, id`, environmentID)
+	if err != nil {
+		return err
+	}
+	type legacy struct {
+		id, actor, typ, subject, detail string
+		at                              time.Time
+	}
+	var items []legacy
+	for rows.Next() {
+		var l legacy
+		var at string
+		if err := rows.Scan(&l.id, &l.actor, &l.typ, &l.subject, &l.detail, &at); err != nil {
+			rows.Close()
+			return err
+		}
+		l.at, _ = parseActivityTime(at)
+		items = append(items, l)
+	}
+	rows.Close()
+	prev := ""
+	for _, l := range items {
+		sum := sha256.Sum256([]byte(prev + canonicalAuditEvent(l.id, environmentID, l.actor, l.typ, l.subject, l.detail, l.at)))
+		h := hex.EncodeToString(sum[:])
+		if _, err := db.Exec(`UPDATE environment_audit_events SET prev_hash=?, hash=? WHERE id=?`, prev, h, l.id); err != nil {
+			return err
+		}
+		prev = h
+	}
+	return nil
+}
+
+// VerifyEnvironmentAudit recomputes the hash chain. It returns ok=false and the
+// first offending event ID when a row is missing, reordered or modified.
+func (db *DB) VerifyEnvironmentAudit(environmentID string) (bool, string, error) {
+	environmentID = strings.TrimSpace(environmentID)
+	if environmentID == "" {
+		return false, "", errors.New("environment_id is required")
+	}
+	rows, err := db.Query(`SELECT id, actor, event_type, subject, detail_json, created_at, prev_hash, hash
+		FROM environment_audit_events WHERE environment_id=? ORDER BY created_at, id`, environmentID)
+	if err != nil {
+		return false, "", err
+	}
+	defer rows.Close()
+	prev := ""
+	for rows.Next() {
+		var id, actor, typ, subject, detail, at, gotPrev, gotHash string
+		if err := rows.Scan(&id, &actor, &typ, &subject, &detail, &at, &gotPrev, &gotHash); err != nil {
+			return false, "", err
+		}
+		t, _ := parseActivityTime(at)
+		sum := sha256.Sum256([]byte(prev + canonicalAuditEvent(id, environmentID, actor, typ, subject, detail, t)))
+		if gotPrev != prev || gotHash != hex.EncodeToString(sum[:]) {
+			return false, id, nil
+		}
+		prev = gotHash
+	}
+	return true, "", rows.Err()
 }
 
 // ListEnvironmentAudit returns governance events newest first.
@@ -427,7 +593,7 @@ func (db *DB) ListEnvironmentAudit(environmentID string, limit int) ([]*Environm
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := db.Query(`SELECT id, environment_id, actor, event_type, subject, detail_json, created_at
+	rows, err := db.Query(`SELECT id, environment_id, actor, event_type, subject, detail_json, created_at, COALESCE(prev_hash,''), COALESCE(hash,'')
 		FROM environment_audit_events WHERE environment_id = ? ORDER BY created_at DESC LIMIT ?`, environmentID, limit)
 	if err != nil {
 		return nil, err
@@ -437,7 +603,7 @@ func (db *DB) ListEnvironmentAudit(environmentID string, limit int) ([]*Environm
 	for rows.Next() {
 		e := &EnvironmentAuditEvent{}
 		var created string
-		if err := rows.Scan(&e.ID, &e.EnvironmentID, &e.Actor, &e.EventType, &e.Subject, &e.DetailJSON, &created); err != nil {
+		if err := rows.Scan(&e.ID, &e.EnvironmentID, &e.Actor, &e.EventType, &e.Subject, &e.DetailJSON, &created, &e.PrevHash, &e.Hash); err != nil {
 			return nil, err
 		}
 		e.CreatedAt, _ = parseActivityTime(created)

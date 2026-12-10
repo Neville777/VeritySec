@@ -16,7 +16,7 @@ func TestEnvironmentApprovalAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, _, err := f.db.RequestEnvironmentApproval(env.ID, adminConv.ID, "nmap", "hash", time.Now().UTC(), time.Hour)
+	req, _, err := f.db.RequestEnvironmentApproval(env.ID, adminConv.ID, f.admin.ID, "nmap", "hash", 0, 0, time.Now().UTC(), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestEnvironmentApprovalAuthorization(t *testing.T) {
 	// Approving is a governance write reserved for editors and owners.
 	w = serveJSON(t, f.adminHTTP, http.MethodPost, "/api/environments/"+env.ID+"/approvals/"+req.ID+"/approve", map[string]string{})
 	wantStatus(t, w, http.StatusOK, "owner approve")
-	if ok, err := f.db.ConsumeEnvironmentApproval(env.ID, "nmap", "hash", time.Now().UTC()); err != nil || !ok {
+	if ok, _, err := f.db.ConsumeEnvironmentApproval(env.ID, adminConv.ID, f.admin.ID, "nmap", "hash", 0, 0, "exec-handler", time.Now().UTC()); err != nil || !ok {
 		t.Fatalf("approved request must be consumable: ok=%v err=%v", ok, err)
 	}
 	// A second decision is a conflict, not a silent overwrite.
@@ -140,5 +140,48 @@ func TestEnvironmentPolicyCapabilityAndAuditAuthorization(t *testing.T) {
 		if !seen[action] {
 			t.Fatalf("audit missing %s: %+v", action, audit.Events)
 		}
+	}
+}
+
+func TestEnvironmentAuditVerifyEndpointDetectsTampering(t *testing.T) {
+	f := newEnvAuthFixture(t)
+	conv := createOwnedConversation(t, f.db, "audit verify conversation", f.admin.ID)
+	env, err := f.db.ResolveEnvironmentForConversation(conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.AppendEnvironmentAudit(env.ID, f.admin.ID, "policy.updated", "", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.AppendEnvironmentAudit(env.ID, f.admin.ID, "capability.updated", "nmap", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, serveJSON(t, f.opHTTP, http.MethodGet, "/api/environments/"+env.ID+"/audit/verify", nil), http.StatusForbidden, "non-member verify")
+	w := serveJSON(t, f.adminHTTP, http.MethodGet, "/api/environments/"+env.ID+"/audit/verify", nil)
+	wantStatus(t, w, http.StatusOK, "owner verify")
+	var result struct {
+		OK       bool   `json:"ok"`
+		BrokenAt string `json:"broken_at"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.OK {
+		t.Fatalf("fresh chain not ok: %s", w.Body.String())
+	}
+	events, err := f.db.ListEnvironmentAudit(env.ID, 10)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("events=%d err=%v", len(events), err)
+	}
+	if _, err := f.db.Exec(`UPDATE environment_audit_events SET actor='tampered' WHERE id=?`, events[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	w = serveJSON(t, f.adminHTTP, http.MethodGet, "/api/environments/"+env.ID+"/audit/verify", nil)
+	wantStatus(t, w, http.StatusOK, "verify tampered")
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.OK || result.BrokenAt != events[0].ID {
+		t.Fatalf("tamper result = %+v", result)
 	}
 }

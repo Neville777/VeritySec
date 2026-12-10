@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -281,67 +282,154 @@ func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string
 	}
 }
 
-// authorizeEnvironmentToolUse applies the execution policy owned by the
-// conversation's environment: disabled, quarantined or untrusted capabilities
-// are rejected, a non-empty capability allowlist limits which tools may run,
-// max_concurrent_executions is checked against running work, and
-// approval_mode=required holds each tool call until a person approves that
-// exact call.
+// authorizeEnvironmentToolUse applies the execution policy owned by the single
+// environment a call resolves to. It fails closed when no environment context
+// can be established, so no execution route bypasses environment governance.
 func authorizeEnvironmentToolUse(ctx context.Context, db *database.DB, toolName string, args map[string]interface{}) error {
 	if db == nil || strings.TrimSpace(toolName) == "" {
 		return nil
 	}
-	conversationID := mcpAuthorizationConversationID(ctx)
-	if conversationID == "" {
-		return nil
+	principal, ok := authctx.PrincipalFromContext(ctx)
+	if !ok {
+		return fmt.Errorf("missing authenticated principal")
 	}
-	env, err := db.ResolveEnvironmentForConversation(conversationID)
-	if err != nil || env == nil {
-		return nil
+	executionID := mcp.MCPExecutionIDFromContext(ctx)
+	envID, conversationID, err := resolveExecutionEnvironment(ctx, db, principal)
+	if err != nil {
+		return err
 	}
-	allowed, reason := db.EnvironmentToolAllowed(env.ID, toolName)
+	if envID == "" {
+		if database.EnvironmentMetadataTool(toolName) || !mcp.IsDirectMCPHTTP(ctx) {
+			return nil
+		}
+		recordExecutionDecision(db, "", principal.UserID, "execution.denied", executionID, toolName, "no environment context")
+		return fmt.Errorf("no environment context: a direct MCP execution needs X-Conversation-ID or X-Environment-ID")
+	}
+	if ref := mcp.ResolvedEnvironmentFromContext(ctx); ref != nil {
+		ref.ID = envID
+	}
+	allowed, reason := db.EnvironmentToolAllowed(envID, toolName)
 	if !allowed {
+		recordExecutionDecision(db, envID, principal.UserID, "execution.denied", executionID, toolName, reason)
 		return fmt.Errorf("%s", reason)
 	}
-	policy, err := db.GetEnvironmentPolicy(env.ID)
+	policy, err := db.GetEnvironmentPolicy(envID)
 	if err != nil {
 		return fmt.Errorf("failed to read environment policy: %w", err)
 	}
-	if policy.MaxConcurrentExecutions > 0 {
-		if running := db.EnvironmentRunningExecutions(env.ID); running >= policy.MaxConcurrentExecutions {
-			return fmt.Errorf("environment concurrency limit reached: %d of %d executions already running; wait for one to finish and retry", running, policy.MaxConcurrentExecutions)
+	slotHeld := false
+	if policy.MaxConcurrentExecutions > 0 && executionID != "" {
+		if err := db.ReserveEnvironmentConcurrency(envID, conversationID, executionID, policy.MaxConcurrentExecutions); err != nil {
+			recordExecutionDecision(db, envID, principal.UserID, "execution.denied", executionID, toolName, err.Error())
+			return fmt.Errorf("environment concurrency limit reached: %w; wait for one to finish and retry", err)
 		}
+		slotHeld = true
 	}
 	if strings.EqualFold(policy.ApprovalMode, database.EnvironmentApprovalRequired) && !database.EnvironmentMetadataTool(toolName) {
-		return authorizeEnvironmentApproval(ctx, db, env.ID, conversationID, toolName, args)
+		if err := authorizeEnvironmentApproval(ctx, db, envID, conversationID, principal, toolName, args, policy, executionID); err != nil {
+			// A held approval never reaches dispatch, so no completion hook
+			// will run. Give the concurrency slot back immediately.
+			if slotHeld {
+				db.ReleaseEnvironmentReservationsForExecution(executionID)
+			}
+			return err
+		}
 	}
+	recordExecutionDecision(db, envID, principal.UserID, "execution.authorized", executionID, toolName, "")
 	return nil
 }
 
-// authorizeEnvironmentApproval consumes a person's approval for this exact call
-// or records a pending request and refuses the call until one is approved.
-func authorizeEnvironmentApproval(ctx context.Context, db *database.DB, environmentID, conversationID, toolName string, args map[string]interface{}) error {
+// resolveExecutionEnvironment returns exactly one authorized environment. A
+// conversation and an explicit environment header must agree when both exist.
+func resolveExecutionEnvironment(ctx context.Context, db *database.DB, principal authctx.Principal) (envID, conversationID string, err error) {
+	conversationID = mcpAuthorizationConversationID(ctx)
+	explicitEnv := strings.TrimSpace(mcp.MCPEnvironmentIDFromContext(ctx))
+	if conversationID != "" {
+		env, rerr := db.ResolveEnvironmentForConversation(conversationID)
+		if rerr != nil || env == nil {
+			return "", conversationID, fmt.Errorf("conversation %s has no environment", conversationID)
+		}
+		accessible := db.UserCanAccessResource(principal.UserID, principal.ScopeFor("project:read"), "conversation", conversationID)
+		if !accessible {
+			// Environment membership is an access path to the conversations
+			// attached to that environment.
+			accessible = db.EnvironmentRole(env.ID, principal.UserID) != "" || strings.TrimSpace(env.OwnerID) == principal.UserID
+		}
+		if !accessible {
+			return "", conversationID, fmt.Errorf("no access to conversation %s", conversationID)
+		}
+		if explicitEnv != "" && explicitEnv != env.ID {
+			return "", conversationID, fmt.Errorf("conversation %s belongs to environment %s, not %s", conversationID, env.ID, explicitEnv)
+		}
+		return env.ID, conversationID, nil
+	}
+	if explicitEnv != "" {
+		if !db.EnvironmentAccessibleBy(explicitEnv, principal.UserID, principal.ScopeFor("project:read")) {
+			return "", "", fmt.Errorf("no access to environment %s", explicitEnv)
+		}
+		return explicitEnv, "", nil
+	}
+	engagementID := ""
+	if exec, ok := mcp.ExecutionContextFromContext(ctx); ok && strings.TrimSpace(exec.EngagementID) != "" {
+		engagementID = strings.TrimSpace(exec.EngagementID)
+	}
+	if engagementID == "" {
+		engagementID = strings.TrimSpace(mcp.EngagementIDFromContext(ctx))
+	}
+	if engagementID != "" {
+		if !db.UserCanAccessEngagement(principal.UserID, principal.ScopeFor("project:read"), engagementID) {
+			return "", "", fmt.Errorf("no access to engagement %s", engagementID)
+		}
+		return db.EngagementEnvironmentID(engagementID), "", nil
+	}
+	return "", "", nil
+}
+
+// authorizeEnvironmentApproval consumes an approval bound to this exact
+// execution request or records a pending one and holds the call.
+func authorizeEnvironmentApproval(ctx context.Context, db *database.DB, environmentID, conversationID string, principal authctx.Principal, toolName string, args map[string]interface{}, policy *database.EnvironmentPolicy, executionID string) error {
 	now := time.Now().UTC()
 	hash := database.HashApprovalArguments(args)
-	approved, err := db.ConsumeEnvironmentApproval(environmentID, toolName, hash, now)
+	capabilityVersion := db.EnvironmentCapabilityVersion(environmentID, toolName)
+	ok, approval, err := db.ConsumeEnvironmentApproval(environmentID, conversationID, principal.UserID, toolName, hash,
+		policy.Version, capabilityVersion, executionID, now)
 	if err != nil {
+		recordExecutionDecision(db, environmentID, principal.UserID, "execution.denied", executionID, toolName, "approval lookup failed")
 		return fmt.Errorf("failed to check environment approval: %w", err)
 	}
-	if approved {
+	if ok {
+		recordExecutionDecision(db, environmentID, principal.UserID, "approval.consumed", executionID, toolName, approval.ID)
 		return nil
 	}
-	req, created, err := db.RequestEnvironmentApproval(environmentID, conversationID, toolName, hash, now, 30*time.Minute)
+	req, created, err := db.RequestEnvironmentApproval(environmentID, conversationID, principal.UserID, toolName, hash,
+		policy.Version, capabilityVersion, now, 30*time.Minute)
 	if err != nil {
 		return fmt.Errorf("failed to request environment approval: %w", err)
 	}
 	if created {
-		actor := ""
-		if principal, ok := authctx.PrincipalFromContext(ctx); ok {
-			actor = principal.UserID
-		}
-		_ = db.AppendEnvironmentAudit(environmentID, actor, "approval.requested", req.ID, "{}")
+		_ = db.AppendEnvironmentAudit(environmentID, principal.UserID, "approval.requested", req.ID, `{"tool":"`+toolName+`"}`)
 	}
+	recordExecutionDecision(db, environmentID, principal.UserID, "execution.denied", executionID, toolName, "approval required "+req.ID)
 	return fmt.Errorf("approval required: %s; a person must approve this %s call in the environment governance view, then retry with identical arguments", req.ID, toolName)
+}
+
+func recordExecutionDecision(db *database.DB, environmentID, actor, event, executionID, toolName, detail string) {
+	if db == nil || environmentID == "" {
+		return
+	}
+	if detail == "" {
+		detail = "{}"
+	} else if strings.HasPrefix(detail, "{") {
+		// already JSON
+	} else {
+		encoded, _ := json.Marshal(map[string]string{"reason": detail})
+		detail = string(encoded)
+	}
+	subject := executionID
+	if subject == "" {
+		subject = toolName
+	}
+	_ = db.AppendEnvironmentAudit(environmentID, actor, event, subject, detail)
 }
 
 func externalMCPToolAuthorizer(db *database.DB) func(context.Context, string, map[string]interface{}) error {

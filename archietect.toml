@@ -57,3 +57,11 @@ because = "If execution authority lives in application config or in the conversa
 rejected = ["Global-only run budget and capability state", "Environment policy passed in the request body", "Conversation-owned approvals"]
 links = ["environment_policies", "environment_capabilities", "environment_approvals", "environment_audit_events", "internal/database/environment_policy.go", "internal/database/environment_approvals.go", "internal/app/mcp_authorization.go", "internal/multiagent/run_token_budget.go"]
 proposed_by = "human"
+
+[[decision]]
+id = "environment-execution-authorization-is-request-bound"
+decision = "Every tool execution resolves exactly one authorized environment, and environment approvals and resource reservations are bound to that single request (environment, conversation, requester, tool, canonical argument hash, policy version, capability version) and consumed atomically."
+because = "An approval or a reserved slot that is keyed only by tool or by environment can be replayed against a different call, a changed policy or a different requester. Binding the decision to the exact request and consuming it in one conditional update is what makes environment-owned execution authority meaningful rather than advisory; the same applies to the direct MCP route, which must carry environment context or fail closed."
+rejected = ["Approval bound only to tool name and arguments", "Budget and concurrency checked at dispatch without reservation", "Trusting an environment ID supplied in the request body", "Allowing direct MCP calls to fall back to global permissions"]
+links = ["environment_approvals", "environment_reservations", "environment_audit_events", "internal/app/mcp_authorization.go", "internal/mcp/server.go", "internal/database/environment_reservations.go", "internal/database/environment_approvals.go", "internal/multiagent/run_token_budget.go"]
+proposed_by = "human"

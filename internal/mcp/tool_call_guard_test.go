@@ -110,7 +110,9 @@ func TestHTTPToolGuardReturnsMCPErrorAndPersistsRefusal(t *testing.T) {
 			t.Fatal(err)
 		}
 		recorder := httptest.NewRecorder()
-		server.HandleHTTP(recorder, httptest.NewRequest(http.MethodPost, "/api/mcp", strings.NewReader(string(body))))
+		req := httptest.NewRequest(http.MethodPost, "/api/mcp", strings.NewReader(string(body)))
+		req.Header.Set("X-Conversation-ID", "guard-test-conversation")
+		server.HandleHTTP(recorder, req)
 		var response Message
 		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)

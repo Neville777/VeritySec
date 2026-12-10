@@ -18,7 +18,7 @@ func TestMCPEditPreservesStoppedState(t *testing.T) {
 	defer h.manager.StopAll()
 	var calls atomic.Int64
 	called := make(chan struct{}, 16)
-	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	endpoint := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		select {
 		case called <- struct{}{}:

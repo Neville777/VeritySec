@@ -23,7 +23,7 @@ func TestFofaSearchUsesAPIKeyWithoutEmail(t *testing.T) {
 
 	var receivedEmail string
 	var receivedKey string
-	fofaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fofaServer := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedEmail = r.URL.Query().Get("email")
 		receivedKey = r.URL.Query().Get("key")
 		w.Header().Set("Content-Type", "application/json")
@@ -90,7 +90,7 @@ func TestShodanSearchReportsShortfallWhenTotalExceedsMatches(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("SHODAN_API_KEY", "")
 
-	shodanServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	shodanServer := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/shodan/host/search" {
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
@@ -159,7 +159,7 @@ func TestQuakeSearchHandlesStringErrorCode(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("QUAKE_API_KEY", "")
 
-	quakeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	quakeServer := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("X-QuakeToken"); got != "test-quake-key" {
 			t.Fatalf("Quake token = %q, want test-quake-key", got)
 		}
@@ -199,7 +199,7 @@ func TestQuakeSearchAcceptsArrayData(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("QUAKE_API_KEY", "")
 
-	quakeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	quakeServer := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":0,"message":"Successful.","data":[{"ip":"1.1.1.1","port":53}],"meta":{"pagination":{"total":1}}}`))
 	}))
@@ -236,7 +236,7 @@ func TestZoomEyeSearchHandlesObjectDataError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("ZOOMEYE_API_KEY", "")
 
-	zoomeyeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	zoomeyeServer := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("API-KEY"); got != "test-zoomeye-key" {
 			t.Fatalf("ZoomEye API-KEY = %q, want test-zoomeye-key", got)
 		}
@@ -276,7 +276,7 @@ func TestShodanSearchSurfacesJSONErrorOnUnauthorized(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("SHODAN_API_KEY", "")
 
-	shodanServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	shodanServer := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"Invalid API key"}`))

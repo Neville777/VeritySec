@@ -259,6 +259,11 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	// create MCP server (with database persistence)
 	mcpServer := mcp.NewServerWithStorage(log.Logger, db)
 	mcpServer.SetToolAuthorizer(chainToolAuthorizers(mcpToolAuthorizer(db), mcpScopeAuthorizer(db, cfg)))
+	mcpServer.SetToolCompletionHook(func(ctx context.Context, executionID, status string) {
+		// Release the concurrency slot even when the tool failed or was
+		// cancelled; the usage reservation is reconciled by the run runtime.
+		db.ReleaseEnvironmentReservationsForExecution(executionID)
+	})
 	mcpServer.SetToolGuard(toolGuard)
 	mcpServer.ConfigureHTTPToolCallTimeoutFromAgentMinutes(cfg.Agent.ToolTimeoutMinutes)
 	mcpServer.ConfigureToolWaitTimeoutSeconds(cfg.Agent.ToolWaitTimeoutSeconds)
@@ -1782,6 +1787,7 @@ func setupRoutes(
 		protected.GET("/environments/:id/capabilities", security.RequirePermission("project:read"), projectHandler.ListEnvironmentCapabilities)
 		protected.PUT("/environments/:id/capabilities/:tool", security.RequirePermission("project:write"), projectHandler.UpdateEnvironmentCapability)
 		protected.GET("/environments/:id/audit", security.RequirePermission("project:read"), projectHandler.ListEnvironmentAudit)
+		protected.GET("/environments/:id/audit/verify", security.RequirePermission("project:read"), projectHandler.VerifyEnvironmentAudit)
 		protected.GET("/environments/:id/approvals", security.RequirePermission("project:read"), projectHandler.ListEnvironmentApprovals)
 		protected.POST("/environments/:id/approvals/:approvalId/:action", security.RequirePermission("project:write"), projectHandler.DecideEnvironmentApproval)
 		protected.PUT("/projects/:id", projectHandler.UpdateProject)

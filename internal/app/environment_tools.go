@@ -103,6 +103,11 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 		var b strings.Builder
 		fmt.Fprintf(&b, "Environment policy for %s (%s):\n", env.Name, env.ID)
 		fmt.Fprintf(&b, "- run_token_budget: %d (0 = application default)\n", policy.RunTokenBudget)
+		pools := db.EnvironmentBudget(env.ID)
+		fmt.Fprintf(&b, "- budget_tokens_total: %d (0 = no shared pool)\n", pools.Total)
+		if pools.Total > 0 {
+			fmt.Fprintf(&b, "- pool used: %d, reserved: %d, available: %d\n", pools.Used, pools.Reserved, pools.Available())
+		}
 		fmt.Fprintf(&b, "- max_concurrent_executions: %d (0 = application default)\n", policy.MaxConcurrentExecutions)
 		fmt.Fprintf(&b, "- approval_mode: %s\n", policy.ApprovalMode)
 		if len(policy.AllowedTools) == 0 {
@@ -124,7 +129,7 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 				fmt.Fprintf(&b, "  %s: %s (chat %s)\n", a.ID, a.ToolName, a.ConversationID)
 			}
 		}
-		b.WriteString("Rules enforced at dispatch: disabled/quarantined/untrusted capabilities are rejected; a non-empty allowlist limits tools; the budget can only lower the application run budget; max_concurrent_executions limits running work; approval_mode=required holds each tool call until a member approves that exact call.")
+		b.WriteString("Rules enforced at dispatch: disabled/quarantined/untrusted capabilities are rejected; a non-empty allowlist limits tools; the budget can only lower the application run budget; max_concurrent_executions limits running work; approval_mode=required holds each tool call until a member approves that exact call; the shared pool is reserved atomically and reconciled with actual usage.")
 		return textResult(b.String(), false), nil
 	})
 

@@ -210,10 +210,15 @@ type ToolExecution struct {
 	PartialOutputBytes     int64      `json:"partialOutputBytes,omitempty"`
 	PartialOutputTruncated bool       `json:"partialOutputTruncated,omitempty"`
 	PartialOutputUpdatedAt *time.Time `json:"partialOutputUpdatedAt,omitempty"`
-	// ConversationID is for API display only (in-progress Agent tasks); it is not written to the tool_executions table.
+	// ConversationID identifies the chat whose environment authorized the call;
+	// it is persisted with the execution for environment-scoped activity.
 	ConversationID string `json:"conversationId,omitempty"`
-	RunID          string `json:"runId,omitempty"`
-	OwnerUserID    string `json:"-"`
+	// EnvironmentID is the single environment the authorizer resolved for this
+	// call. It is persisted directly so direct MCP calls without a conversation
+	// are still attributed to their environment.
+	EnvironmentID string `json:"environmentId,omitempty"`
+	RunID         string `json:"runId,omitempty"`
+	OwnerUserID   string `json:"-"`
 }
 
 // ToolStats is tool statistics

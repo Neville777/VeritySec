@@ -23,6 +23,7 @@ type einoRunUsageAccumulator struct {
 	summary        einoRunUsageSummary
 	emitted        bool
 	costSlot       *runCostSlot
+	budgetCommit   *runBudgetCommit
 }
 
 func newEinoRunUsageAccumulator(conversationID string) *einoRunUsageAccumulator {
@@ -87,6 +88,7 @@ func (a *einoRunUsageAccumulator) EmitOnce(
 	a.emitted = true
 	s := a.summary
 	a.mu.Unlock()
+	a.budgetCommit.commit(s.TotalTokens)
 
 	data := map[string]interface{}{
 		"conversationId":   conversationID,

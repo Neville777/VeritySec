@@ -27,7 +27,14 @@ func TestAssetToolsCRUDQueryAndPageLimit(t *testing.T) {
 	principal := authctx.NewPrincipal(user.ID, user.Username, database.RBACScopeAssigned, map[string]bool{
 		"asset:read": true, "asset:write": true, "asset:delete": true,
 	})
-	ctx := authctx.WithPrincipal(context.Background(), principal)
+	conv, err := db.CreateConversation("asset authz", database.ConversationCreateMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AssignResourceToUser(user.ID, "conversation", conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx := authctx.WithPrincipal(mcp.WithMCPConversationID(context.Background(), conv.ID), principal)
 	server := mcp.NewServer(zap.NewNop())
 	server.SetToolAuthorizer(mcpToolAuthorizer(db))
 	registerAssetTools(server, db, zap.NewNop())

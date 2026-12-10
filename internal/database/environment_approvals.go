@@ -1,8 +1,11 @@
 package database
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -14,6 +17,8 @@ const (
 	EnvironmentApprovalPending  = "pending"
 	EnvironmentApprovalApproved = "approved"
 	EnvironmentApprovalDenied   = "denied"
+	EnvironmentApprovalInvalid  = "invalidated"
+	environmentApprovalTTL      = 30 * time.Minute
 )
 
 var (
@@ -22,32 +27,40 @@ var (
 )
 
 // EnvironmentApproval is a request for a person to authorize one exact tool
-// call in an environment. The call is identified by tool name and a hash of
-// its arguments, so a decision authorizes that call and nothing broader.
+// call in an environment. The request key binds environment, conversation,
+// requester, tool, canonical argument hash, policy version and capability
+// version, so a decision cannot be replayed against a changed request.
 type EnvironmentApproval struct {
-	ID             string     `json:"id"`
-	EnvironmentID  string     `json:"environment_id"`
-	ConversationID string     `json:"conversation_id"`
-	ToolName       string     `json:"tool_name"`
-	ArgumentsHash  string     `json:"arguments_hash"`
-	Status         string     `json:"status"`
-	RequestedAt    time.Time  `json:"requested_at"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	DecidedAt      *time.Time `json:"decided_at,omitempty"`
-	DecidedBy      string     `json:"decided_by,omitempty"`
-	DecisionReason string     `json:"decision_reason,omitempty"`
-	UsedAt         *time.Time `json:"used_at,omitempty"`
+	ID                string     `json:"id"`
+	EnvironmentID     string     `json:"environment_id"`
+	ConversationID    string     `json:"conversation_id"`
+	RequestedBy       string     `json:"requested_by"`
+	ToolName          string     `json:"tool_name"`
+	ArgumentsHash     string     `json:"arguments_hash"`
+	PolicyVersion     int        `json:"policy_version"`
+	CapabilityVersion int        `json:"capability_version"`
+	RequestKey        string     `json:"request_key"`
+	Status            string     `json:"status"`
+	RequestedAt       time.Time  `json:"requested_at"`
+	ExpiresAt         time.Time  `json:"expires_at"`
+	DecidedAt         *time.Time `json:"decided_at,omitempty"`
+	DecidedBy         string     `json:"decided_by,omitempty"`
+	DecisionReason    string     `json:"decision_reason,omitempty"`
+	UsedAt            *time.Time `json:"used_at,omitempty"`
+	UsedByExecutionID string     `json:"used_by_execution_id,omitempty"`
 }
 
-const environmentApprovalCols = `id, environment_id, conversation_id, tool_name, arguments_hash, status,
-	requested_at, expires_at, decided_at, decided_by, decision_reason, used_at`
+const environmentApprovalCols = `id, environment_id, conversation_id, requested_by, tool_name, arguments_hash,
+	policy_version, capability_version, request_key, status, requested_at, expires_at, decided_at, decided_by,
+	decision_reason, used_at, used_by_execution_id`
 
 func scanEnvironmentApproval(r rowScanner) (*EnvironmentApproval, error) {
 	var a EnvironmentApproval
 	var req, exp string
 	var dec, used sql.NullString
-	if err := r.Scan(&a.ID, &a.EnvironmentID, &a.ConversationID, &a.ToolName, &a.ArgumentsHash, &a.Status,
-		&req, &exp, &dec, &a.DecidedBy, &a.DecisionReason, &used); err != nil {
+	if err := r.Scan(&a.ID, &a.EnvironmentID, &a.ConversationID, &a.RequestedBy, &a.ToolName, &a.ArgumentsHash,
+		&a.PolicyVersion, &a.CapabilityVersion, &a.RequestKey, &a.Status, &req, &exp, &dec, &a.DecidedBy,
+		&a.DecisionReason, &used, &a.UsedByExecutionID); err != nil {
 		return nil, err
 	}
 	a.RequestedAt, _ = ParseRFC3339Time(req)
@@ -63,53 +76,98 @@ func scanEnvironmentApproval(r rowScanner) (*EnvironmentApproval, error) {
 	return &a, nil
 }
 
+func environmentApprovalRequestKey(environmentID, conversationID, requestedBy, tool, argsHash string, policyVersion, capabilityVersion int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d",
+		environmentID, conversationID, requestedBy, tool, argsHash, policyVersion, capabilityVersion)))
+	return hex.EncodeToString(sum[:])
+}
+
+// EnvironmentCapabilityVersion returns the current per-environment capability
+// version, or 0 when no override exists.
+func (db *DB) EnvironmentCapabilityVersion(environmentID, toolName string) int {
+	var v int
+	if err := db.QueryRow(`SELECT COALESCE(version,0) FROM environment_capabilities WHERE environment_id=? AND tool_name=?`,
+		strings.TrimSpace(environmentID), strings.TrimSpace(toolName)).Scan(&v); err != nil {
+		return 0
+	}
+	return v
+}
+
 // RequestEnvironmentApproval returns the existing pending, unexpired request
-// for the same environment, tool and arguments, or creates one. The same call
-// retried while a request is pending does not create duplicate rows.
-func (db *DB) RequestEnvironmentApproval(environmentID, conversationID, tool, argsHash string, now time.Time, ttl time.Duration) (*EnvironmentApproval, bool, error) {
+// for the same bound request, or creates one. A retry with identical request
+// context does not duplicate rows.
+func (db *DB) RequestEnvironmentApproval(environmentID, conversationID, requestedBy, tool, argsHash string, policyVersion, capabilityVersion int, now time.Time, ttl time.Duration) (*EnvironmentApproval, bool, error) {
 	environmentID = strings.TrimSpace(environmentID)
 	tool = strings.TrimSpace(tool)
+	key := environmentApprovalRequestKey(environmentID, strings.TrimSpace(conversationID), strings.TrimSpace(requestedBy), tool, argsHash, policyVersion, capabilityVersion)
 	if environmentID == "" || tool == "" {
 		return nil, false, errors.New("environment_id and tool_name are required")
 	}
 	if ttl <= 0 {
-		ttl = 30 * time.Minute
+		ttl = environmentApprovalTTL
 	}
+	db.auditMu.Lock()
+	defer db.auditMu.Unlock()
 	row := db.QueryRow(`SELECT `+environmentApprovalCols+` FROM environment_approvals
-		WHERE environment_id=? AND tool_name=? AND arguments_hash=? AND status='pending'
+		WHERE environment_id=? AND request_key=? AND status='pending'
 		AND strftime('%s', expires_at) > strftime('%s', ?) ORDER BY requested_at DESC LIMIT 1`,
-		environmentID, tool, argsHash, formatSQLiteUTC(now))
+		environmentID, key, formatSQLiteUTC(now))
 	if a, err := scanEnvironmentApproval(row); err == nil {
 		return a, false, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
 	}
+	// A request with a changed context supersedes older decisions for the same
+	// call; they must not remain usable.
+	_, _ = db.Exec(`UPDATE environment_approvals SET status='invalidated', decision_reason='superseded by a newer request'
+		WHERE environment_id=? AND conversation_id=? AND tool_name=? AND status IN ('pending','approved')
+		AND used_at IS NULL AND request_key<>?`, environmentID, strings.TrimSpace(conversationID), tool, key)
 	a := &EnvironmentApproval{ID: uuid.NewString(), EnvironmentID: environmentID, ConversationID: strings.TrimSpace(conversationID),
-		ToolName: tool, ArgumentsHash: argsHash, Status: EnvironmentApprovalPending,
-		RequestedAt: now.UTC(), ExpiresAt: now.Add(ttl).UTC()}
+		RequestedBy: strings.TrimSpace(requestedBy), ToolName: tool, ArgumentsHash: argsHash,
+		PolicyVersion: policyVersion, CapabilityVersion: capabilityVersion, RequestKey: key,
+		Status: EnvironmentApprovalPending, RequestedAt: now.UTC(), ExpiresAt: now.Add(ttl).UTC()}
 	if _, err := db.Exec(`INSERT INTO environment_approvals
-		(id, environment_id, conversation_id, tool_name, arguments_hash, status, requested_at, expires_at)
-		VALUES (?,?,?,?,?, 'pending', ?, ?)`,
-		a.ID, a.EnvironmentID, a.ConversationID, a.ToolName, a.ArgumentsHash,
+		(id, environment_id, conversation_id, requested_by, tool_name, arguments_hash, policy_version, capability_version, request_key, status, requested_at, expires_at)
+		VALUES (?,?,?,?,?,?,?,?,?, 'pending', ?, ?)`,
+		a.ID, a.EnvironmentID, a.ConversationID, a.RequestedBy, a.ToolName, a.ArgumentsHash,
+		a.PolicyVersion, a.CapabilityVersion, a.RequestKey,
 		formatSQLiteUTC(a.RequestedAt), formatSQLiteUTC(a.ExpiresAt)); err != nil {
 		return nil, false, err
 	}
 	return a, true, nil
 }
 
-// ConsumeEnvironmentApproval atomically marks one matching approved, unexpired,
-// unused request as used and reports whether one was found.
-func (db *DB) ConsumeEnvironmentApproval(environmentID, tool, argsHash string, now time.Time) (bool, error) {
+// ConsumeEnvironmentApproval atomically uses one approved, unexpired, unused
+// request that matches the full request key. Approvals for a different request
+// context are invalidated. Each approval authorizes exactly one execution.
+func (db *DB) ConsumeEnvironmentApproval(environmentID, conversationID, requestedBy, tool, argsHash string, policyVersion, capabilityVersion int, executionID string, now time.Time) (bool, *EnvironmentApproval, error) {
+	environmentID = strings.TrimSpace(environmentID)
+	tool = strings.TrimSpace(tool)
+	key := environmentApprovalRequestKey(environmentID, strings.TrimSpace(conversationID), strings.TrimSpace(requestedBy), tool, argsHash, policyVersion, capabilityVersion)
+	db.auditMu.Lock()
+	defer db.auditMu.Unlock()
 	ts := formatSQLiteUTC(now)
-	res, err := db.Exec(`UPDATE environment_approvals SET used_at=? WHERE id = (
-		SELECT id FROM environment_approvals WHERE environment_id=? AND tool_name=? AND arguments_hash=?
+	var id string
+	err := db.QueryRow(`SELECT id FROM environment_approvals WHERE environment_id=? AND request_key=?
 		AND status='approved' AND used_at IS NULL AND strftime('%s', expires_at) > strftime('%s', ?)
-		ORDER BY decided_at LIMIT 1) AND used_at IS NULL`, ts, environmentID, tool, argsHash, ts)
-	if err != nil {
-		return false, err
+		ORDER BY decided_at LIMIT 1`, environmentID, key, ts).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		// A different request context cannot replay an approval; the caller
+		// records a fresh request for its own context.
+		return false, nil, nil
 	}
-	n, _ := res.RowsAffected()
-	return n == 1, nil
+	if err != nil {
+		return false, nil, err
+	}
+	res, err := db.Exec(`UPDATE environment_approvals SET used_at=?, used_by_execution_id=? WHERE id=? AND used_at IS NULL`, ts, strings.TrimSpace(executionID), id)
+	if err != nil {
+		return false, nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, nil, nil
+	}
+	a, err := db.GetEnvironmentApproval(id)
+	return err == nil, a, err
 }
 
 // GetEnvironmentApproval loads one request.
@@ -122,8 +180,6 @@ func (db *DB) GetEnvironmentApproval(id string) (*EnvironmentApproval, error) {
 }
 
 // DecideEnvironmentApproval records a person's decision on a pending request.
-// Approval restarts the validity window; a pending request past expiry becomes
-// denied rather than silently usable.
 func (db *DB) DecideEnvironmentApproval(id string, approve bool, by, reason string, now time.Time, ttl time.Duration) (*EnvironmentApproval, error) {
 	a, err := db.GetEnvironmentApproval(id)
 	if err != nil {
@@ -140,7 +196,7 @@ func (db *DB) DecideEnvironmentApproval(id string, approve bool, by, reason stri
 	exp := a.ExpiresAt
 	if approve {
 		if ttl <= 0 {
-			ttl = 30 * time.Minute
+			ttl = environmentApprovalTTL
 		}
 		status, exp = EnvironmentApprovalApproved, now.Add(ttl)
 	}
@@ -153,6 +209,12 @@ func (db *DB) DecideEnvironmentApproval(id string, approve bool, by, reason stri
 		return nil, ErrEnvironmentApprovalDecided
 	}
 	return db.GetEnvironmentApproval(a.ID)
+}
+
+// ApproveForTest is a convenience wrapper used by tests and internal flows.
+func (db *DB) ApproveForTest(id, by string) error {
+	_, err := db.DecideEnvironmentApproval(id, true, by, "", time.Now().UTC(), environmentApprovalTTL)
+	return err
 }
 
 // ListEnvironmentApprovals lists an environment's requests, pending first.

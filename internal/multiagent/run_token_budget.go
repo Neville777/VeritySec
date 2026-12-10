@@ -13,6 +13,7 @@ import (
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/prebuilt/planexecute"
 	"github.com/cloudwego/eino/schema"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -41,29 +42,91 @@ func investigationBudgetConfig(cfg *config.Config, db *database.DB, conversation
 	return &cp
 }
 
+// runBudgetCommit reconciles a token reservation with actual usage once.
+type runBudgetCommit struct {
+	db            *database.DB
+	reservationID string
+	granted       int
+	done          atomic.Bool
+}
+
+func (c *runBudgetCommit) commit(used int) {
+	if c == nil || c.db == nil || !c.done.CompareAndSwap(false, true) {
+		return
+	}
+	if used > c.granted {
+		used = c.granted
+	}
+	c.db.CommitEnvironmentTokens(c.reservationID, used)
+}
+
+type runBudgetCommitCtxKey struct{}
+
+func withRunBudgetCommit(ctx context.Context, c *runBudgetCommit) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, runBudgetCommitCtxKey{}, c)
+}
+
+func runBudgetCommitFrom(ctx context.Context) *runBudgetCommit {
+	if ctx == nil {
+		return nil
+	}
+	c, _ := ctx.Value(runBudgetCommitCtxKey{}).(*runBudgetCommit)
+	return c
+}
+
 // environmentBudgetConfig narrows the run budget to the cap owned by the
 // conversation's environment. A zero environment budget means "inherit the
-// application budget". The environment can only lower the budget, never raise it.
-func environmentBudgetConfig(cfg *config.Config, db *database.DB, conversationID string) *config.Config {
+// application budget". The environment can only lower the budget, never raise
+// it. When the environment has a shared token pool, the run atomically reserves
+// its budget from that pool; the returned commit function reconciles actual
+// usage (call it with 0 via defer if no usage summary is produced).
+func environmentBudgetConfig(ctx context.Context, cfg *config.Config, db *database.DB, conversationID string) (context.Context, *config.Config, func(int), error) {
+	noop := func(int) {}
 	if cfg == nil || db == nil || strings.TrimSpace(conversationID) == "" {
-		return cfg
+		return ctx, cfg, noop, nil
 	}
 	env, err := db.ResolveEnvironmentForConversation(conversationID)
 	if err != nil || env == nil {
-		return cfg
+		return ctx, cfg, noop, nil
 	}
-	budget := db.EnvironmentRunTokenBudget(env.ID)
-	if budget <= 0 {
-		return cfg
+	policy, err := db.GetEnvironmentPolicy(env.ID)
+	if err != nil {
+		return ctx, cfg, noop, err
 	}
-	if cfg.Agent.RunTokenBudget > 0 && cfg.Agent.RunTokenBudget <= budget {
-		return cfg
+	budget := policy.RunTokenBudget
+	if budget > 0 && (cfg.Agent.RunTokenBudget <= 0 || budget < cfg.Agent.RunTokenBudget) {
+		cp := *cfg
+		cp.Agent.RunTokenBudget = budget
+		cp.Agent.RunTokenWarningBudget = budget * 6 / 10
+		cp.Agent.RunTokenPauseBudget = budget * 8 / 10
+		cfg = &cp
 	}
-	cp := *cfg
-	cp.Agent.RunTokenBudget = budget
-	cp.Agent.RunTokenWarningBudget = budget * 6 / 10
-	cp.Agent.RunTokenPauseBudget = budget * 8 / 10
-	return &cp
+	if policy.BudgetTokensTotal <= 0 {
+		return ctx, cfg, noop, nil
+	}
+	requested := cfg.Agent.RunTokenBudget
+	if requested <= 0 {
+		requested = policy.BudgetTokensTotal
+	}
+	reservationID, granted, err := db.ReserveEnvironmentTokens(env.ID, conversationID, conversationID+"-"+uuid.NewString(), requested)
+	if err != nil {
+		return ctx, cfg, noop, err
+	}
+	if reservationID == "" {
+		return ctx, cfg, noop, nil
+	}
+	if granted < requested || cfg.Agent.RunTokenBudget <= 0 {
+		cp := *cfg
+		cp.Agent.RunTokenBudget = granted
+		cp.Agent.RunTokenWarningBudget = granted * 6 / 10
+		cp.Agent.RunTokenPauseBudget = granted * 8 / 10
+		cfg = &cp
+	}
+	commit := &runBudgetCommit{db: db, reservationID: reservationID, granted: granted}
+	return withRunBudgetCommit(ctx, commit), cfg, commit.commit, nil
 }
 
 // RunStatusTokenBudgetExhausted is the RunResult.Status / progress event name used when a run is

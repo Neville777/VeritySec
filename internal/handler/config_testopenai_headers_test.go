@@ -19,7 +19,7 @@ func TestTestOpenAIForwardsCustomHeaders(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var gotSession, gotFlag, gotAuth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotSession = r.Header.Get("X-Opencode-Session")
 		gotFlag = r.Header.Get("X-Custom-Flag")
 		gotAuth = r.Header.Get("Authorization")
@@ -66,7 +66,7 @@ func TestTestOpenAIWithoutHeadersKeepsBuiltinAuth(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var gotAuth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"x","model":"m","choices":[{"message":{"role":"assistant","content":"pong"}}]}`))

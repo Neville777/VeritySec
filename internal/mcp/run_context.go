@@ -24,6 +24,8 @@ type einoExecuteRunRegistryCtxKey struct{}
 type mcpConversationIDCtxKey struct{}
 type mcpExecutionIDCtxKey struct{}
 type mcpProjectIDCtxKey struct{}
+type mcpEnvironmentIDCtxKey struct{}
+type resolvedEnvironmentCtxKey struct{}
 type completedExecutionsCtxKey struct{}
 
 // WithToolRunRegistry injects the registry into ctx (Eino / native Agent task ctx).
@@ -99,6 +101,54 @@ func MCPExecutionIDFromContext(ctx context.Context) string {
 		return ""
 	}
 	v, _ := ctx.Value(mcpExecutionIDCtxKey{}).(string)
+	return v
+}
+
+// WithMCPEnvironmentID injects an explicitly authorized environment ID into
+// ctx. It is used by direct MCP calls that identify their environment without a
+// conversation.
+func WithMCPEnvironmentID(ctx context.Context, environmentID string) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	id := strings.TrimSpace(environmentID)
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, mcpEnvironmentIDCtxKey{}, id)
+}
+
+// MCPEnvironmentIDFromContext reads an explicitly supplied environment ID.
+func MCPEnvironmentIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(mcpEnvironmentIDCtxKey{}).(string)
+	return v
+}
+
+// ResolvedEnvironment is a mutable holder the authorizer fills with the single
+// environment a call resolved to, so the execution record can be stamped
+// without re-resolving it.
+type ResolvedEnvironment struct {
+	ID string
+}
+
+// WithResolvedEnvironment attaches an empty holder for the authorizer.
+func WithResolvedEnvironment(ctx context.Context) (context.Context, *ResolvedEnvironment) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ref := &ResolvedEnvironment{}
+	return context.WithValue(ctx, resolvedEnvironmentCtxKey{}, ref), ref
+}
+
+// ResolvedEnvironmentFromContext returns the authorizer's holder, if any.
+func ResolvedEnvironmentFromContext(ctx context.Context) *ResolvedEnvironment {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(resolvedEnvironmentCtxKey{}).(*ResolvedEnvironment)
 	return v
 }
 

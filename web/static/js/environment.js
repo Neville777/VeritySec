@@ -111,6 +111,9 @@
             if (policy) {
                 parts.push('Run budget: ' + (policy.run_token_budget > 0 ? String(policy.run_token_budget) : 'application default'));
                 parts.push('Approval: ' + (policy.approval_mode || 'inherit'));
+                if (policy.budget_tokens_total > 0) {
+                    parts.push('Pool: ' + (policy.budget_used || 0) + ' used / ' + policy.budget_tokens_total);
+                }
             }
             description.textContent = parts.join(' · ');
         }
@@ -223,8 +226,10 @@
     function renderPolicyForm(policy) {
         currentPolicy = policy || null;
         var budget = byId('environment-policy-budget');
+        var total = byId('environment-policy-total');
         var approval = byId('environment-policy-approval');
         if (budget) budget.value = policy && policy.run_token_budget > 0 ? String(policy.run_token_budget) : '';
+        if (total) total.value = policy && policy.budget_tokens_total > 0 ? String(policy.budget_tokens_total) : '';
         if (approval) approval.value = (policy && policy.approval_mode) || 'inherit';
     }
 
@@ -233,8 +238,10 @@
         var budgetEl = byId('environment-policy-budget');
         var approvalEl = byId('environment-policy-approval');
         var button = byId('environment-policy-save');
+        var totalEl = byId('environment-policy-total');
         var body = {
             run_token_budget: budgetEl && budgetEl.value !== '' ? parseInt(budgetEl.value, 10) || 0 : 0,
+            budget_tokens_total: totalEl && totalEl.value !== '' ? parseInt(totalEl.value, 10) || 0 : 0,
             approval_mode: approvalEl ? approvalEl.value : 'inherit'
         };
         if (currentPolicy && typeof currentPolicy.version === 'number') body.if_version = currentPolicy.version;

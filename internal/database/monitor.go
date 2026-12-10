@@ -62,7 +62,7 @@ func (db *DB) SaveToolExecution(exec *mcp.ToolExecution) error {
 
 	_, err = db.Exec(query,
 		exec.ID,
-		nullIfEmpty(db.environmentIDForConversation(exec.ConversationID)),
+		nullIfEmpty(firstNonEmpty(exec.EnvironmentID, db.environmentIDForConversation(exec.ConversationID))),
 		exec.ToolName,
 		string(argsJSON),
 		exec.Status,
@@ -113,6 +113,15 @@ func (db *DB) UpdateToolExecutionResult(id string, result *mcp.ToolResult) error
 		db.logger.Warn("failed to update tool execution result", zap.Error(err), zap.String("executionId", id))
 	}
 	return err
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func sqlNullString(s string) sql.NullString {

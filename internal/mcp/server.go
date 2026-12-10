@@ -57,6 +57,7 @@ type Server struct {
 	httpToolTimeoutMinutes *int
 	httpToolTimeoutMu      sync.RWMutex
 	toolAuthorizer         func(context.Context, string, map[string]interface{}) error
+	toolCompletionHook     func(context.Context, string, string)
 	toolGuard              *toolguard.Manager
 	executionService       *ExecutionService
 	toolWaitTimeout        time.Duration
@@ -74,6 +75,17 @@ func (s *Server) SetToolAuthorizer(authorizer func(context.Context, string, map[
 	}
 	s.mu.Lock()
 	s.toolAuthorizer = authorizer
+	s.mu.Unlock()
+}
+
+// SetToolCompletionHook installs a callback invoked after every authorized tool
+// execution finishes, so resource reservations can be released even on failure.
+func (s *Server) SetToolCompletionHook(fn func(context.Context, string, string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.toolCompletionHook = fn
 	s.mu.Unlock()
 }
 
@@ -284,6 +296,19 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Every direct tool call must declare the environment it executes in.
+	if msg.Method == "tools/call" && strings.TrimSpace(r.Header.Get("X-Conversation-ID")) == "" && strings.TrimSpace(r.Header.Get("X-Environment-ID")) == "" && strings.TrimSpace(r.Header.Get("X-Engagement-ID")) == "" {
+		response := &Message{
+			ID:      msg.ID,
+			Type:    MessageTypeError,
+			Version: "2.0",
+			Error:   &Error{Code: -32003, Message: "Forbidden", Data: "direct MCP execution requires X-Conversation-ID, X-Environment-ID or X-Engagement-ID so environment authorization can be applied"},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(response)
+		return
+	}
+
 	// Set up execution context for direct MCP HTTP call
 	userID := ""
 	if principal, ok := authctx.PrincipalFromContext(r.Context()); ok {
@@ -296,6 +321,17 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx = WithDirectHTTP(ctx)
 	if eid != "" {
 		ctx = WithEngagementID(ctx, eid)
+	}
+	// Direct calls declare the environment they execute in. The authorizer
+	// validates access and fails closed when neither a conversation nor an
+	// engagement resolves one.
+	if cid := strings.TrimSpace(r.Header.Get("X-Conversation-ID")); cid != "" {
+		ctx = WithMCPConversationID(ctx, cid)
+		execCtx.ConversationID = cid
+		ctx = WithExecutionContext(ctx, execCtx)
+	}
+	if envID := strings.TrimSpace(r.Header.Get("X-Environment-ID")); envID != "" {
+		ctx = WithMCPEnvironmentID(ctx, envID)
 	}
 	response := s.handleMessage(ctx, &msg)
 	w.Header().Set("Content-Type", "application/json")
@@ -324,7 +360,21 @@ func (s *Server) serveSSESessionMessage(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	response := s.handleMessage(r.Context(), &msg)
+	if msg.Method == "tools/call" && strings.TrimSpace(r.Header.Get("X-Conversation-ID")) == "" && strings.TrimSpace(r.Header.Get("X-Environment-ID")) == "" && strings.TrimSpace(r.Header.Get("X-Engagement-ID")) == "" {
+		response := &Message{ID: msg.ID, Type: MessageTypeError, Version: "2.0",
+			Error: &Error{Code: -32003, Message: "Forbidden", Data: "direct MCP execution requires X-Conversation-ID, X-Environment-ID or X-Engagement-ID"}}
+		client.send <- mustMarshalMessage(response)
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	ctx := r.Context()
+	if cid := strings.TrimSpace(r.Header.Get("X-Conversation-ID")); cid != "" {
+		ctx = WithMCPConversationID(ctx, cid)
+	}
+	if envID := strings.TrimSpace(r.Header.Get("X-Environment-ID")); envID != "" {
+		ctx = WithMCPEnvironmentID(ctx, envID)
+	}
+	response := s.handleMessage(ctx, &msg)
 	if response == nil {
 		w.WriteHeader(http.StatusAccepted)
 		return
@@ -545,6 +595,11 @@ func (s *Server) handleCallTool(requestCtx context.Context, msg *Message) *Messa
 		}
 	}
 	_, authenticated := authctx.PrincipalFromContext(requestCtx)
+	// Allocate the execution ID before authorization so reservations and
+	// approval consumption are bound to a unique execution request.
+	executionID := uuid.New().String()
+	requestCtx = WithMCPExecutionID(requestCtx, executionID)
+	requestCtx, resolvedEnv := WithResolvedEnvironment(requestCtx)
 	s.mu.RLock()
 	authorizer := s.toolAuthorizer
 	s.mu.RUnlock()
@@ -556,7 +611,6 @@ func (s *Server) handleCallTool(requestCtx context.Context, msg *Message) *Messa
 		return &Message{ID: msg.ID, Type: MessageTypeError, Version: "2.0", Error: &Error{Code: -32003, Message: "Tool authorization policy is not configured"}}
 	}
 
-	executionID := uuid.New().String()
 	execution := &ToolExecution{
 		ID:        executionID,
 		ToolName:  req.Name,
@@ -568,12 +622,30 @@ func (s *Server) handleCallTool(requestCtx context.Context, msg *Message) *Messa
 		execution.OwnerUserID = principal.UserID
 	}
 	execution.ConversationID = MCPConversationIDFromContext(requestCtx)
+	if resolvedEnv != nil {
+		execution.EnvironmentID = resolvedEnv.ID
+	}
+	if execution.EnvironmentID == "" {
+		execution.EnvironmentID = MCPEnvironmentIDFromContext(requestCtx)
+	}
 
 	s.mu.Lock()
 	s.executions[executionID] = execution
 	// If the in-memory execution records exceed the limit, clean up the oldest records
 	s.cleanupOldExecutions()
 	s.mu.Unlock()
+
+	s.mu.RLock()
+	completionHook := s.toolCompletionHook
+	s.mu.RUnlock()
+	if completionHook != nil {
+		defer func() {
+			s.mu.RLock()
+			status := execution.Status
+			s.mu.RUnlock()
+			completionHook(requestCtx, executionID, status)
+		}()
+	}
 
 	if s.storage != nil {
 		if err := s.storage.SaveToolExecution(execution); err != nil {
@@ -955,6 +1027,7 @@ func (s *Server) CallTool(ctx context.Context, toolName string, args map[string]
 		ToolName:       toolName,
 		Arguments:      args,
 		ConversationID: MCPConversationIDFromContext(ctx),
+		EnvironmentID:  MCPEnvironmentIDFromContext(ctx),
 		OwnerUserID:    ownerUserID,
 		Run: func(runCtx context.Context) (*ToolResult, error) {
 			_, authenticated := authctx.PrincipalFromContext(runCtx)
@@ -981,8 +1054,15 @@ func (s *Server) CallTool(ctx context.Context, toolName string, args map[string]
 			return handler(runCtx, args)
 		},
 		OnDone: func(exec *ToolExecution) {
-			if exec != nil {
-				s.updateStats(toolName, exec.Status)
+			if exec == nil {
+				return
+			}
+			s.updateStats(toolName, exec.Status)
+			s.mu.RLock()
+			hook := s.toolCompletionHook
+			s.mu.RUnlock()
+			if hook != nil {
+				hook(ctx, exec.ID, exec.Status)
 			}
 		},
 	})
@@ -1765,4 +1845,9 @@ func (s *Server) sendError(w http.ResponseWriter, id interface{}, code int, mess
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(response)
+}
+
+func mustMarshalMessage(msg *Message) []byte {
+	b, _ := json.Marshal(msg)
+	return b
 }

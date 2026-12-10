@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -216,7 +215,7 @@ func TestClaudeSummaryLargeBudgetStreamsThroughNativeSDK(t *testing.T) {
 			started := make(chan struct{})
 			var requests atomic.Int32
 
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				request := requests.Add(1)
 				var body struct {
 					Stream    bool `json:"stream"`
@@ -377,7 +376,7 @@ func TestSummaryCompletionValidation(t *testing.T) {
 func TestOpenAIChatSummaryStreamCompletion(t *testing.T) {
 	for _, reason := range []string{"stop", "length", ""} {
 		t.Run(reason, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body struct {
 					Stream bool `json:"stream"`
 				}
