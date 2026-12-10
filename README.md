@@ -5,37 +5,43 @@
 <h1 align="center">VeritySec</h1>
 
 <p align="center">
-  <strong>AI-native cybersecurity platform — from intent to governed execution.</strong><br>
-  Autonomous agents plan, execute, and audit security operations while humans stay in the loop.
+  <strong>Persistent AI-native security operations — governed execution, durable investigations, real evidence.</strong>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> &middot;
   <a href="docs/en-US/README.md">Documentation</a> &middot;
   <a href="docs/en-US/security-hardening.md">Security Hardening</a> &middot;
-  <a href="https://discord.gg/8PjVCMu8Zw">Discord</a>
+  <a href="https://discord.gg/R3jqXn2Gn">Discord</a>
 </p>
 
 > [!IMPORTANT]
-> Use VeritySec only on systems you own or are explicitly authorized to test. Review the [security model](docs/en-US/security-model.md) and [hardening guide](docs/en-US/security-hardening.md) before enabling high-risk tools, WebShell, or C2 capabilities.
+> Use VeritySec only on systems you own or are explicitly authorized to test. Review the [security model](docs/en-US/security-model.md) and [hardening guide](docs/en-US/security-hardening.md) before enabling WebShell, C2, or high-risk tool capabilities.
 
 ---
 
 ## What is VeritySec?
 
-VeritySec is a self-hosted security operations platform built in Go. You describe what you want to test in plain language — the platform's AI agents break it into tasks, pick the right tools, execute them in sandboxed environments, collect evidence, and produce auditable results.
+VeritySec is a self-hosted security operations platform built in Go. You describe what you want to test in plain language. The platform's agents plan the work, pick the right tools, execute them in isolated Docker containers, collect evidence, and produce auditable results — across multiple sessions, without losing context.
 
-It combines **Eino-powered multi-agent orchestration**, **90+ security tools**, **MCP integration**, **RAG knowledge retrieval**, **attack chain modeling**, and a **full web UI** into a single binary.
+The core idea is that **the platform owns the state**, not the conversation. Investigations persist. Plans have versions. Evidence is linked to the specific tool execution that produced it. If a run stops mid-way, the system can resume from where it left off.
 
-### Why VeritySec?
+---
 
-| Problem | VeritySec's answer |
+## How it differs from agent frameworks
+
+Most AI security tools are wrappers: a model, some tools, a system prompt. When the conversation ends, the work ends.
+
+VeritySec treats a security engagement as a persistent environment. What was tested, what was found, what evidence was collected, what the agent decided and why — all of this survives across runs, model changes, and restarts.
+
+| Problem | VeritySec's approach |
 |---|---|
-| Running 10 tools manually per engagement | Agents chain tools automatically — nmap to nuclei to sqlmap |
-| Losing context between sessions | Projects link cross-session facts, evidence, and attack chains |
-| Tools fail silently, agents retry forever | Infrastructure failure detection stops retry loops immediately |
-| No audit trail for AI-driven actions | Every tool call is logged, capped, and stored with full provenance |
-| Managing API keys across team members | BYOK lets users bring their own keys; admins can view and revoke |
+| Losing context between sessions | Investigations persist with checklists, evidence, and event history |
+| Not knowing what was actually tested | Every tool call is logged with its result, linked to an execution record |
+| Agents inventing findings | Evidence must be tied to a specific tool execution before a finding is accepted |
+| Agents looping on failed tools | Infrastructure failure detection and action gates stop retry loops |
+| Unchecked autonomous action | RBAC, HITL approval modes, tool guards, and budget limits govern every dispatch |
+| Starting over after a crash | Startup reconciliation recovers running steps from durable execution records |
 
 ---
 
@@ -89,42 +95,58 @@ It combines **Eino-powered multi-agent orchestration**, **90+ security tools**, 
 
 ---
 
-## Key Features
+## What's actually implemented
 
 ### Agents & Orchestration
 
-- **Natural-language tasking** — describe an engagement in plain English, agents handle the rest
+- **Natural-language tasking** — describe an engagement in plain English; agents break it into tool calls
 - **Multi-agent modes** — single agent, Deep orchestration, Plan-Execute, and Supervisor patterns via Eino
 - **Graph workflows** — visual DAGs combining agents, tools, conditions, approvals, and outputs
 - **16 specialized agents** — recon, enumeration, vulnerability triage, lateral movement, privilege escalation, persistence, reporting, and more
-- **24 agent skills** — attack playbooks from web exploitation to zero-day discovery
+- **24 agent skills** — reusable attack playbooks from web exploitation to AD attacks to zero-day discovery
 - **13 security roles** — pre-configured tool policies and system prompts for common engagement types
 
-### Tools & Knowledge
+### Persistent Investigations
+
+This is the part most agent-based tools don't have. An investigation is a durable record that tracks what an agent is trying to answer, what it has tested, what evidence it has found, and what still needs work.
+
+- **Checklists** — required questions the agent must answer with evidence before concluding
+- **Versioned plans** — the adaptive controller generates plans, the platform persists them; replanning supersedes old plans without losing execution history
+- **Action gate** — after N tool calls without a checklist update, the agent is blocked until it records a result; wired into both single-agent and multi-agent runners
+- **Budget tracking** — token budgets per investigation, enforced across continuations
+- **Event history** — every controller decision, plan generation, step execution, and evidence link is recorded as a durable append-only event
+- **Crash recovery** — on restart, running steps are reconciled against their tool execution records; steps claimed but never dispatched are reset to pending
+
+The adaptive controller has two modes. When no model is configured, it uses deterministic signals: budget exhaustion, repeated actions, failed tools, unresolved hypotheses. When a model channel is configured, it uses a model-backed evaluator and planner — but the platform still owns the decision. The model proposes; the platform governs.
+
+### Tool Execution
 
 - **90+ security tools** as YAML recipes — nmap, nuclei, sqlmap, metasploit, trivy, bloodhound, and the full kill chain
+- **Docker sandbox** — every recipe runs in `veritysec-tools:latest` with a read-only root, dropped capabilities, and an isolated work directory; `network: host` means VPN targets (HTB, OSCP labs) are reachable from inside the container
 - **MCP integration** — HTTP, stdio, SSE, external federation, and dynamic tool discovery
+- **Tool search** — agents see only the most recently relevant tool schemas, not the full catalog; the rest are discoverable via `tool_search`
 - **Resilient execution** — bounded waits, resumable polling, circuit breakers, concurrency limits, infrastructure failure detection
-- **38-topic knowledge base** — RAG-powered retrieval with query rewriting, vector search, reranking, and post-processing
-- **Vision analysis** — screenshot, captcha, and UI understanding via dedicated vision model
-- **Tool search** — agents see only relevant tools per call, not the full 90+ catalog
+- **Result governance** — tool output is capped at source, oversized results spill to disk, every output passes through a prompt-injection guard before reaching the model
 
 ### Governance & Audit
 
-- **Human-in-the-loop** — approval modes, tool allowlists, audit-agent review, traceable decisions
-- **Platform RBAC** — users, system/custom roles, scoped permissions, ownership, and assignments
-- **Call blocking** — regex guards on MCP calls, dry runs, government-domain protection by default
-- **Result governance** — tool output capped at source, error results delivered directly to agents, oversized results spilled to disk
-- **Evidence pipeline** — every execution produces durable, queryable evidence with full provenance
+- **RBAC** — users, system/custom roles, scoped permissions, resource ownership
+- **HITL** — approval modes, tool allowlists, audit-agent review, traceable decisions
+- **Tool authorization** — every tool dispatch goes through the platform's authorization layer, including plan-driven execution; authorization cannot be bypassed by generating a plan
+- **Idempotent dispatch** — each plan step is claimed with a stable request ID before dispatch; a second request for the same step reconciles rather than re-dispatching
+- **Evidence chain** — `LinkEvidenceToStep` verifies that the evidence was produced by the step's specific execution and belongs to the investigation's conversation; arbitrary evidence cannot be substituted
+- **Prompt-injection guard** — tool results are scanned for instruction-injection patterns before reaching the model context
 - **Cost tracking** — real-time token usage and cost in USD and KES, per-session and aggregate
 
 ### Security Operations
 
 - **Projects & attack chains** — cross-session facts, risk scoring, graph visualization, step-by-step replay
-- **Asset management** — domains, IPs, ports, services with XLSX/CSV import/export, dedup, bulk maintenance
-- **Vulnerability management** — severity classification, lifecycle tracking, filtering, statistics
-- **Batch tasks** — queued execution, editing, status tracking, retained results
-- **BYOK (Bring Your Own Key)** — users store their own API keys per provider; admins manage all keys
+- **Asset management** — domains, IPs, ports, services with XLSX/CSV import/export
+- **Vulnerability management** — severity classification, lifecycle tracking, evidence linkage
+- **Hypotheses** — structured reasoning: propose, test, link evidence, promote to finding
+- **Knowledge graph** — engagement-scoped nodes and edges connecting discovered entities
+- **Batch tasks** — queued execution, status tracking, retained results
+- **BYOK** — users store their own API keys per provider; admins can view and revoke
 
 ### Authorized Operations
 
@@ -138,7 +160,7 @@ It combines **Eino-powered multi-agent orchestration**, **90+ security tools**, 
 
 ## Quick Start
 
-**Prerequisites:** Go 1.25+ &middot; Python 3.10+
+**Prerequisites:** Go 1.25+ &middot; Python 3.10+ &middot; Docker (recommended)
 
 ```bash
 git clone git@github.com:Neville777/VeritySec.git
@@ -190,65 +212,71 @@ docker run --rm -v "$(pwd)":/app -v go-mod-cache:/go/pkg/mod -w /app \
 
 </details>
 
-<details>
-<summary><strong>Install security tools (optional)</strong></summary>
+---
 
-Missing tools are skipped or substituted at runtime. Install what you need:
+## Docker Tool Sandbox
 
-**macOS:**
+The recommended way to run tools is inside the pre-built Docker image. This isolates every tool execution from the host, pins tool versions, and means you don't need to install anything on your machine.
+
 ```bash
-brew install nmap masscan sqlmap nikto gobuster ffuf hydra hashcat nuclei subfinder
-```
-
-**Kali / Debian / Ubuntu:**
-```bash
-sudo apt update && sudo apt install -y nmap masscan sqlmap nikto gobuster hydra hashcat john binwalk
-```
-
-Or use the **veritysec-tools** Docker image (60+ tools pre-installed):
-```bash
+# Standard build (~60 tools, ~2.5 GB)
 docker build -t veritysec-tools:latest docker/tools
+
+# With metasploit, msfvenom, and Ghidra (~4 GB)
+docker build --build-arg WITH_HEAVY=true -t veritysec-tools:latest docker/tools
 ```
 
-See [`tools/`](tools/) for the full list.
+Enable sandbox mode in `config.yaml`:
 
-</details>
+```yaml
+tool_execution:
+  container_runtime: docker
+  docker_image: veritysec-tools:latest
+  network: host      # shares host network — VPN targets are reachable
+  cap_add: [NET_RAW] # required for nmap/ping
+  memory: 1g
+  pids_limit: 256
+```
 
----
+`network: host` is what makes HackTheBox, OSCP, and other VPN-connected labs work. The container inherits your host's network interfaces including `tun0`, so nmap and other tools reach VPN targets without any extra configuration.
 
-## Tool Arsenal
-
-90+ curated tools covering the full kill chain:
-
-| Category | Tools |
-|---|---|
-| **Network** | nmap, masscan, rustscan, arp-scan, nbtscan |
-| **Web & App** | sqlmap, nikto, dirb, gobuster, feroxbuster, ffuf, httpx |
-| **Vulnerability** | nuclei, wpscan, wafw00f, dalfox, xsser |
-| **Subdomain** | subfinder, amass, findomain, dnsenum, fierce |
-| **OSINT** | fofa, zoomeye, quake, shodan, virustotal |
-| **API Security** | graphql-scanner, arjun, api-fuzzer, api-schema-analyzer |
-| **Container** | trivy, clair, docker-bench-security, kube-bench, kube-hunter |
-| **Cloud** | prowler, scout-suite, cloudmapper, pacu, terrascan, checkov |
-| **Binary** | gdb, radare2, ghidra, objdump, strings, binwalk |
-| **Exploitation** | metasploit, msfvenom, pwntools, ropper, ropgadget |
-| **Password** | hashcat, john, hashpump |
-| **Forensics** | volatility, volatility3, foremost, steghide, exiftool |
-| **Post-Exploitation** | linpeas, winpeas, mimikatz, bloodhound, impacket, responder |
-| **CTF** | stegsolve, zsteg, hash-identifier, fcrackzip, pdfcrack, cyberchef |
-
-See [`tools/README_EN.md`](tools/README_EN.md) for definitions and customization.
+For the **full tool list**, see [`docker/tools/Dockerfile`](docker/tools/Dockerfile) and [`tools/`](tools/).
 
 ---
 
-## Plugins
+## Using VeritySec for CTF and Lab Environments
 
-| Plugin | Description |
-|---|---|
-| **Burp Suite extension** | Proxy traffic through Burp, replay and analyze in VeritySec |
-| **Browser extension** | Capture DevTools network traffic and send to VeritySec |
+Connect your VPN, start VeritySec, and describe the target:
 
-Install: `chrome://extensions/` → Load unpacked → `plugins/browser-extension/veritysec-browser-extension/`
+```
+I have a HackTheBox machine at 10.10.11.X. Run a full port scan, enumerate services, identify vulnerabilities, and attempt exploitation.
+```
+
+The agent chains tools automatically. For harder boxes where one session won't finish the work, use investigations to track what's been tested:
+
+```bash
+# Create a persistent investigation with a checklist
+curl -sk https://localhost:8080/api/investigations \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "conversation_id": "<your-conversation-id>",
+    "case_id": "htb-example",
+    "title": "HTB Example Box",
+    "objective": "Obtain user and root flags on 10.10.11.X",
+    "budget_tokens": 200000,
+    "checks": [
+      {"check_id": "ports", "question": "All open ports and services identified?", "required": true},
+      {"check_id": "web-enum", "question": "Web directories and parameters enumerated?", "required": true},
+      {"check_id": "vuln", "question": "Exploitable vulnerability identified?", "required": true},
+      {"check_id": "user-flag", "question": "User flag obtained?", "required": true},
+      {"check_id": "privesc", "question": "Privilege escalation path identified?", "required": true},
+      {"check_id": "root-flag", "question": "Root flag obtained?", "required": true}
+    ]
+  }'
+```
+
+The agent sees the checklist in its context and must record evidence for each item before concluding. The investigation state persists across sessions — if you stop and come back, the agent picks up from where it left off.
 
 ---
 
@@ -276,6 +304,29 @@ Install: `chrome://extensions/` → Load unpacked → `plugins/browser-extension
 **16 agents** cover the full engagement lifecycle: reconnaissance, enumeration, vulnerability triage, penetration, lateral movement, privilege escalation, persistence, impact assessment, cleanup, and reporting.
 
 **24 skills** provide reusable playbooks: web attacks, cloud exploitation, AD attacks, binary reversing, blockchain auditing, wireless/hardware, zero-day discovery, and more.
+
+---
+
+## Tool Arsenal
+
+90+ curated tools covering the full kill chain:
+
+| Category | Tools |
+|---|---|
+| **Network** | nmap, masscan, rustscan, arp-scan, nbtscan |
+| **Web & App** | sqlmap, nikto, dirb, gobuster, feroxbuster, ffuf, httpx |
+| **Vulnerability** | nuclei, wpscan, wafw00f, dalfox, xsser |
+| **Subdomain** | subfinder, amass, findomain, dnsenum, fierce |
+| **OSINT** | fofa, zoomeye, quake, shodan, virustotal |
+| **API Security** | graphql-scanner, arjun, api-fuzzer, api-schema-analyzer |
+| **Container** | trivy, clair, docker-bench-security, kube-bench, kube-hunter |
+| **Cloud** | prowler, scout-suite, cloudmapper, pacu, terrascan, checkov |
+| **Binary** | gdb, radare2, ghidra, objdump, strings, binwalk |
+| **Exploitation** | metasploit, msfvenom, pwntools, ropper, ropgadget |
+| **Password** | hashcat, john, hashpump |
+| **Forensics** | volatility, volatility3, foremost, steghide, exiftool |
+| **Post-Exploitation** | linpeas, winpeas, mimikatz, bloodhound, impacket, responder |
+| **CTF** | stegsolve, zsteg, hash-identifier, fcrackzip, pdfcrack, cyberchef |
 
 ---
 
@@ -325,8 +376,17 @@ Your `config.yaml`, `tools/`, `roles/`, `skills/`, `agents/`, and `data/` are al
 ```
 VeritySec/
 ├── cmd/                  # Server and MCP stdio entrypoints
-├── internal/             # Core: agent, MCP, handlers, C2, security, database
+├── internal/             # Core platform
+│   ├── adaptive/         # Adaptive controller: deterministic and model-backed evaluator/planner
+│   ├── investigation/    # Investigation domain model and tool dispatcher
+│   ├── multiagent/       # Eino agent runners, action gate, toolregistry
+│   ├── database/         # Persistent state: investigations, plans, evidence, executions
+│   ├── mcp/              # MCP server, tool authorization, execution service
+│   ├── handler/          # HTTP API handlers
+│   ├── security/         # RBAC, process isolation, executor
+│   └── ...
 ├── web/                  # SPA frontend + templates
+├── docker/tools/         # Dockerfile for the veritysec-tools sandbox image
 ├── tools/                # 90+ YAML tool recipes
 ├── roles/                # 13 security testing roles
 ├── skills/               # 24 agent skill playbooks
@@ -356,6 +416,17 @@ Run a full recon engagement on target.com — subdomain enum, port scan, dir bru
 Use the pentest orchestrator to plan and execute a web app assessment
 Build an attack chain from the engagement and export high-severity findings
 ```
+
+---
+
+## Plugins
+
+| Plugin | Description |
+|---|---|
+| **Burp Suite extension** | Proxy traffic through Burp, replay and analyze in VeritySec |
+| **Browser extension** | Capture DevTools network traffic and send to VeritySec |
+
+Install: `chrome://extensions/` → Load unpacked → `plugins/browser-extension/veritysec-browser-extension/`
 
 ---
 
@@ -394,13 +465,8 @@ Member of <strong>404Starlink</strong>
 
 ## Community
 
-- **Discord**: [Join the server](https://discord.gg/8PjVCMu8Zw)
+- **Discord**: [Join the server](https://discord.gg/R3jqXn2Gn)
 - **Issues**: [Report bugs or request features](https://github.com/Neville777/VeritySec/issues)
-
-<details>
-<summary><strong>WeCom group</strong></summary>
-<img src="./images/wecom-group-veritysec-qr.png" alt="WeCom QR" width="280">
-</details>
 
 ---
 
