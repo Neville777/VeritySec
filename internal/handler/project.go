@@ -673,3 +673,49 @@ func (h *ProjectHandler) PromoteAttackChain(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, result)
 }
+
+// GetEnvironment GET /api/environments/:id
+// Returns the environment view of a project — same entity, domain-aware framing.
+func (h *ProjectHandler) GetEnvironment(c *gin.Context) {
+	id := c.Param("id")
+	session, ok := security.CurrentSession(c)
+	if !ok || !h.db.UserCanAccessResource(session.UserID, session.Scope, "project", id) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "access denied"})
+		return
+	}
+	env, err := h.db.GetEnvironment(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, env)
+}
+
+// GetEnvironmentSummary GET /api/environments/:id/summary
+// Returns a cross-domain summary: fact count, evidence, investigations, executions, etc.
+func (h *ProjectHandler) GetEnvironmentSummary(c *gin.Context) {
+	id := c.Param("id")
+	session, ok := security.CurrentSession(c)
+	if !ok || !h.db.UserCanAccessResource(session.UserID, session.Scope, "project", id) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "access denied"})
+		return
+	}
+	summary, err := h.db.GetEnvironmentSummary(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, summary)
+}
+
+// ListEnvironments GET /api/environments
+// Lists all accessible environments (active projects).
+func (h *ProjectHandler) ListEnvironments(c *gin.Context) {
+	status := c.DefaultQuery("status", "active")
+	envs, err := h.db.ListEnvironments(status)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"environments": envs})
+}

@@ -1756,6 +1756,10 @@ func setupRoutes(
 		protected.GET("/projects/:id/conversations", projectHandler.ListProjectConversations)
 		protected.GET("/projects/:id/workspace", projectHandler.GetProjectWorkspace)
 		protected.GET("/projects/:id", projectHandler.GetProject)
+		// Environment — domain-aware view of a project
+		protected.GET("/environments", security.RequirePermission("project:read"), projectHandler.ListEnvironments)
+		protected.GET("/environments/:id", security.RequirePermission("project:read"), projectHandler.GetEnvironment)
+		protected.GET("/environments/:id/summary", security.RequirePermission("project:read"), projectHandler.GetEnvironmentSummary)
 		protected.PUT("/projects/:id", projectHandler.UpdateProject)
 		protected.DELETE("/projects/:id", projectHandler.DeleteProject)
 		protected.GET("/projects/:id/fact-graph", projectHandler.GetFactGraph)

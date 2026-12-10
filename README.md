@@ -43,6 +43,32 @@ VeritySec treats a security engagement as a persistent environment. What was tes
 | Unchecked autonomous action | RBAC, HITL approval modes, tool guards, and budget limits govern every dispatch |
 | Starting over after a crash | Startup reconciliation recovers running steps from durable execution records |
 
+## The Environment
+
+The central concept is the **Environment** — a persistent context that owns the state of a security engagement across five domains:
+
+```
+Environment: Acme Corp Pentest
+│
+├── System Memory       verified facts, scope, architecture notes (project blackboard)
+├── Knowledge Memory    evidence, hypotheses, attack chains, vulnerability records
+├── Work Memory         investigations, versioned plans, executions, checklists
+├── Capabilities        tools, skills, agents available within this engagement
+└── Governance          permissions, budgets, audit events, human approvals
+```
+
+An environment corresponds to a Project in VeritySec. Multiple agents, models, and sessions can operate within the same environment. The state they produce — evidence, findings, plan steps — persists independently of which runtime produced it. When a session ends, the environment doesn't.
+
+You can query the environment's state across all five domains in a single call:
+
+```bash
+GET /api/environments/:id/summary
+```
+
+Returns live counts: facts in System Memory, evidence and hypotheses in Knowledge Memory, active investigations and running plan steps in Work Memory, total tool executions, and active budget tokens.
+
+This is what makes VeritySec different from a conversation with tools attached: the environment outlives any individual agent or session.
+
 ---
 
 ## Interface Preview
