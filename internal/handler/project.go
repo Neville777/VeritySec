@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"veritysec/internal/attackchain"
 	"veritysec/internal/database"
@@ -1021,6 +1022,7 @@ func (h *ProjectHandler) setEnvironmentMember(c *gin.Context, userID, role strin
 	if h.logger != nil {
 		h.logger.Info("environment membership changed", zap.String("environment_id", env.ID), zap.String("user_id", member.UserID), zap.String("role", member.Role), zap.String("changed_by", session.UserID))
 	}
+	_ = h.db.AppendEnvironmentAudit(env.ID, session.UserID, "membership.changed", member.UserID, fmt.Sprintf(`{"role":%q}`, member.Role))
 	c.JSON(http.StatusOK, gin.H{"member": member})
 }
 
@@ -1058,7 +1060,160 @@ func (h *ProjectHandler) RemoveEnvironmentMember(c *gin.Context) {
 	if h.logger != nil {
 		h.logger.Info("environment membership revoked", zap.String("environment_id", env.ID), zap.String("user_id", userID), zap.String("changed_by", session.UserID))
 	}
+	_ = h.db.AppendEnvironmentAudit(env.ID, session.UserID, "membership.revoked", userID, "{}")
 	c.JSON(http.StatusOK, gin.H{"removed": true, "user_id": userID})
+}
+
+// GetEnvironmentPolicy GET /api/environments/:id/policy
+func (h *ProjectHandler) GetEnvironmentPolicy(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	policy, err := h.db.GetEnvironmentPolicy(env.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"policy": policy})
+}
+
+type environmentPolicyRequest struct {
+	RunTokenBudget          *int     `json:"run_token_budget"`
+	MaxConcurrentExecutions *int     `json:"max_concurrent_executions"`
+	ApprovalMode            string   `json:"approval_mode"`
+	AllowedTools            []string `json:"allowed_tools"`
+	IfVersion               *int     `json:"if_version"`
+}
+
+// UpdateEnvironmentPolicy PUT /api/environments/:id/policy
+func (h *ProjectHandler) UpdateEnvironmentPolicy(c *gin.Context) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentManageCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	var req environmentPolicyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	policy, err := h.db.GetEnvironmentPolicy(env.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if req.RunTokenBudget != nil {
+		policy.RunTokenBudget = *req.RunTokenBudget
+	}
+	if req.MaxConcurrentExecutions != nil {
+		policy.MaxConcurrentExecutions = *req.MaxConcurrentExecutions
+	}
+	if req.ApprovalMode != "" {
+		policy.ApprovalMode = req.ApprovalMode
+	}
+	if req.AllowedTools != nil {
+		policy.AllowedTools = req.AllowedTools
+	}
+	expected := -1
+	if req.IfVersion != nil {
+		expected = *req.IfVersion
+	}
+	updated, err := h.db.UpdateEnvironmentPolicy(policy, session.UserID, expected)
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"policy": updated})
+}
+
+// ListEnvironmentCapabilities GET /api/environments/:id/capabilities
+func (h *ProjectHandler) ListEnvironmentCapabilities(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
+	capabilities, err := h.db.ListEnvironmentCapabilities(env.ID, c.Query("status"), limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capabilities": capabilities})
+}
+
+type environmentCapabilityRequest struct {
+	Status string `json:"status"`
+	Trust  string `json:"trust"`
+	Note   string `json:"note"`
+}
+
+// UpdateEnvironmentCapability PUT /api/environments/:id/capabilities/:tool
+func (h *ProjectHandler) UpdateEnvironmentCapability(c *gin.Context) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentManageCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	var req environmentCapabilityRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	capability, err := h.db.SetEnvironmentCapability(env.ID, c.Param("tool"), req.Status, req.Trust, req.Note, session.UserID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+// ListEnvironmentAudit GET /api/environments/:id/audit
+func (h *ProjectHandler) ListEnvironmentAudit(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	events, err := h.db.ListEnvironmentAudit(env.ID, limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"events": events})
 }
 
 // ListEnvironmentEvidence GET /api/environments/:id/evidence
@@ -1131,4 +1286,69 @@ func (h *ProjectHandler) ListEnvironmentFacts(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"facts": facts, "edges": edges})
+}
+
+// ListEnvironmentApprovals GET /api/environments/:id/approvals
+func (h *ProjectHandler) ListEnvironmentApprovals(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	approvals, err := h.db.ListEnvironmentApprovals(env.ID, c.Query("status"), limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"approvals": approvals})
+}
+
+type environmentApprovalDecision struct {
+	Reason string `json:"reason"`
+}
+
+// DecideEnvironmentApproval POST /api/environments/:id/approvals/:approvalId/approve|deny
+func (h *ProjectHandler) DecideEnvironmentApproval(c *gin.Context) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentManageCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	approve := c.Param("action") == "approve"
+	var req environmentApprovalDecision
+	_ = c.ShouldBindJSON(&req)
+	approval, err := h.db.GetEnvironmentApproval(c.Param("approvalId"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if approval.EnvironmentID != env.ID {
+		c.JSON(http.StatusNotFound, gin.H{"error": "approval belongs to another environment"})
+		return
+	}
+	decided, err := h.db.DecideEnvironmentApproval(approval.ID, approve, session.UserID, req.Reason, time.Now().UTC(), 30*time.Minute)
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	event := "approval.denied"
+	if approve {
+		event = "approval.approved"
+	}
+	_ = h.db.AppendEnvironmentAudit(env.ID, session.UserID, event, decided.ID, "{}")
+	c.JSON(http.StatusOK, gin.H{"approval": decided})
 }

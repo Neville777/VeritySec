@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 
 	"veritysec/internal/config"
@@ -37,6 +38,31 @@ func investigationBudgetConfig(cfg *config.Config, db *database.DB, conversation
 	cp.Agent.RunTokenBudget = remaining
 	cp.Agent.RunTokenWarningBudget = remaining * 7 / 10
 	cp.Agent.RunTokenPauseBudget = remaining * 84 / 100
+	return &cp
+}
+
+// environmentBudgetConfig narrows the run budget to the cap owned by the
+// conversation's environment. A zero environment budget means "inherit the
+// application budget". The environment can only lower the budget, never raise it.
+func environmentBudgetConfig(cfg *config.Config, db *database.DB, conversationID string) *config.Config {
+	if cfg == nil || db == nil || strings.TrimSpace(conversationID) == "" {
+		return cfg
+	}
+	env, err := db.ResolveEnvironmentForConversation(conversationID)
+	if err != nil || env == nil {
+		return cfg
+	}
+	budget := db.EnvironmentRunTokenBudget(env.ID)
+	if budget <= 0 {
+		return cfg
+	}
+	if cfg.Agent.RunTokenBudget > 0 && cfg.Agent.RunTokenBudget <= budget {
+		return cfg
+	}
+	cp := *cfg
+	cp.Agent.RunTokenBudget = budget
+	cp.Agent.RunTokenWarningBudget = budget * 6 / 10
+	cp.Agent.RunTokenPauseBudget = budget * 8 / 10
 	return &cp
 }
 

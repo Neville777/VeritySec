@@ -49,3 +49,11 @@ because = "Rebuilding attack_chain_edges to null the conversation foreign key pr
 rejected = ["Reusing project_fact_edges for attack-chain relationships", "Dropping attack-chain edges when a conversation is deleted"]
 links = ["attack_chain_edges", "project_fact_edges", "attack_chain_nodes"]
 proposed_by = "human"
+
+[[decision]]
+id = "environment-owns-execution-policy-and-governance"
+decision = "Run budget, capability status/trust, tool allowlist, approval mode, concurrency cap and governance audit are owned by the environment and resolved from the conversation's environment at dispatch; they are not application-global settings and not conversation properties."
+because = "If execution authority lives in application config or in the conversation, a new model or a new chat inherits different limits, and the environment's accumulated work is governed by whatever process or transcript happens to run it. Environment ownership makes authority part of the same persistence boundary as the work."
+rejected = ["Global-only run budget and capability state", "Environment policy passed in the request body", "Conversation-owned approvals"]
+links = ["environment_policies", "environment_capabilities", "environment_approvals", "environment_audit_events", "internal/database/environment_policy.go", "internal/database/environment_approvals.go", "internal/app/mcp_authorization.go", "internal/multiagent/run_token_budget.go"]
+proposed_by = "human"

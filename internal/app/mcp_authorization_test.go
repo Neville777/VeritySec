@@ -237,7 +237,7 @@ func TestMCPAssetToolAuthorizationUsesAssetPermissionsAndScope(t *testing.T) {
 }
 
 func TestExternalMCPRequiresDedicatedPermission(t *testing.T) {
-	authorize := externalMCPToolAuthorizer()
+	authorize := externalMCPToolAuthorizer(nil)
 	ctx := authctx.WithPrincipal(context.Background(), authctx.NewPrincipal("u1", "user", database.RBACScopeAssigned, map[string]bool{"agent:execute": true}))
 	if err := authorize(ctx, "server::tool", nil); err == nil {
 		t.Fatal("agent:execute alone authorized an external MCP tool")

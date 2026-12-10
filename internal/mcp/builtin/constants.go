@@ -44,6 +44,7 @@ const (
 	// Persistent environment retrieval
 	ToolEnvironmentActivity       = "environment_activity"
 	ToolEnvironmentInvestigations = "environment_investigations"
+	ToolEnvironmentPolicy         = "environment_policy"
 
 	// WebShell assistant tools (used by the AI in WebShell management - AI assistant)
 	ToolWebshellExec      = "webshell_exec"
@@ -266,6 +267,7 @@ func GetAllBuiltinTools() []string {
 		// Persistent environment retrieval
 		ToolEnvironmentActivity,
 		ToolEnvironmentInvestigations,
+		ToolEnvironmentPolicy,
 	}
 }
 
@@ -284,5 +286,6 @@ func GetEssentialBuiltinTools() []string {
 		ToolInvestigationStatus,
 		ToolEnvironmentActivity,
 		ToolEnvironmentInvestigations,
+		ToolEnvironmentPolicy,
 	}
 }

@@ -84,6 +84,13 @@ func envAuthRouter(db *database.DB, session security.Session, evidenceRoot strin
 	r.POST("/api/environments/:id/members", projectHandler.AddEnvironmentMember)
 	r.PUT("/api/environments/:id/members/:userId", projectHandler.UpdateEnvironmentMember)
 	r.DELETE("/api/environments/:id/members/:userId", projectHandler.RemoveEnvironmentMember)
+	r.GET("/api/environments/:id/policy", projectHandler.GetEnvironmentPolicy)
+	r.PUT("/api/environments/:id/policy", projectHandler.UpdateEnvironmentPolicy)
+	r.GET("/api/environments/:id/capabilities", projectHandler.ListEnvironmentCapabilities)
+	r.PUT("/api/environments/:id/capabilities/:tool", projectHandler.UpdateEnvironmentCapability)
+	r.GET("/api/environments/:id/audit", projectHandler.ListEnvironmentAudit)
+	r.GET("/api/environments/:id/approvals", projectHandler.ListEnvironmentApprovals)
+	r.POST("/api/environments/:id/approvals/:approvalId/:action", projectHandler.DecideEnvironmentApproval)
 	return r
 }
 

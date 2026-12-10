@@ -97,7 +97,7 @@
         if (content) content.style.display = '';
     }
 
-    function renderSummary(env, summary) {
+    function renderSummary(env, summary, policy) {
         lastEnvironment = env;
         setText('environment-panel-name', env.name || 'Environment');
         setText('environment-panel-id', 'Environment ID ' + env.id);
@@ -108,6 +108,10 @@
             parts.push('Projects: ' + ((env.project_ids && env.project_ids.length) || 0));
             parts.push('Attached chats: ' + ((env.active_conversation_ids && env.active_conversation_ids.length) || 0));
             parts.push('Status: ' + (env.status || 'active'));
+            if (policy) {
+                parts.push('Run budget: ' + (policy.run_token_budget > 0 ? String(policy.run_token_budget) : 'application default'));
+                parts.push('Approval: ' + (policy.approval_mode || 'inherit'));
+            }
             description.textContent = parts.join(' · ');
         }
         setText('env-facts', summary.fact_count || 0);
@@ -154,6 +158,105 @@
                 return [when, chat, a.id].filter(Boolean).join(' · ');
             }
         });
+    }
+
+    var currentPolicy = null;
+
+    function renderApprovals(data) {
+        var el = byId('environment-approvals-list');
+        if (!el) return;
+        el.textContent = '';
+        var rows = ((data && data.approvals) || []).filter(function (a) { return a.status === 'pending'; });
+        if (!rows.length) {
+            var none = document.createElement('span');
+            none.className = 'environment-panel-muted';
+            none.textContent = 'No pending approvals.';
+            el.appendChild(none);
+            return;
+        }
+        rows.forEach(function (approval) {
+            var row = document.createElement('div');
+            row.className = 'environment-panel-item';
+            var main = document.createElement('div');
+            main.textContent = approval.tool_name + ' · chat ' + String(approval.conversation_id || '').slice(0, 8);
+            row.appendChild(main);
+            var small = document.createElement('small');
+            small.textContent = 'args ' + String(approval.arguments_hash || '').slice(0, 12) + ' · expires ' + new Date(approval.expires_at).toLocaleTimeString();
+            row.appendChild(small);
+            var actions = document.createElement('div');
+            actions.className = 'environment-approval-actions';
+            [['approve', 'Approve'], ['deny', 'Deny']].forEach(function (pair) {
+                var button = document.createElement('button');
+                button.type = 'button';
+                button.textContent = pair[1];
+                if (pair[0] === 'deny') button.className = 'secondary';
+                button.addEventListener('click', function () { decideApproval(approval.id, pair[0], button); });
+                actions.appendChild(button);
+            });
+            row.appendChild(actions);
+            el.appendChild(row);
+        });
+    }
+
+    async function decideApproval(approvalID, action, button) {
+        if (!lastEnvironment) return;
+        if (button) button.disabled = true;
+        try {
+            var res = await window.apiFetch('/api/environments/' + encodeURIComponent(lastEnvironment.id) + '/approvals/' + encodeURIComponent(approvalID) + '/' + action, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            if (!res.ok) {
+                var detail = '';
+                try { detail = (await res.json()).error || ''; } catch (e) { /* ignore */ }
+                throw new Error(detail || ('HTTP ' + res.status));
+            }
+            toast(action === 'approve' ? 'Approved. The agent can retry that exact call.' : 'Denied.', 'success');
+            await refreshEnvironmentPanel();
+        } catch (err) {
+            toast('Could not ' + action + ' approval: ' + err.message, 'error');
+            if (button) button.disabled = false;
+        }
+    }
+
+    function renderPolicyForm(policy) {
+        currentPolicy = policy || null;
+        var budget = byId('environment-policy-budget');
+        var approval = byId('environment-policy-approval');
+        if (budget) budget.value = policy && policy.run_token_budget > 0 ? String(policy.run_token_budget) : '';
+        if (approval) approval.value = (policy && policy.approval_mode) || 'inherit';
+    }
+
+    async function savePolicy() {
+        if (!lastEnvironment) return;
+        var budgetEl = byId('environment-policy-budget');
+        var approvalEl = byId('environment-policy-approval');
+        var button = byId('environment-policy-save');
+        var body = {
+            run_token_budget: budgetEl && budgetEl.value !== '' ? parseInt(budgetEl.value, 10) || 0 : 0,
+            approval_mode: approvalEl ? approvalEl.value : 'inherit'
+        };
+        if (currentPolicy && typeof currentPolicy.version === 'number') body.if_version = currentPolicy.version;
+        if (button) button.disabled = true;
+        try {
+            var res = await window.apiFetch('/api/environments/' + encodeURIComponent(lastEnvironment.id) + '/policy', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            if (!res.ok) {
+                var detail = '';
+                try { detail = (await res.json()).error || ''; } catch (e) { /* ignore */ }
+                throw new Error(detail || ('HTTP ' + res.status));
+            }
+            toast('Environment policy saved. New runs use it.', 'success');
+            await refreshEnvironmentPanel();
+        } catch (err) {
+            toast('Could not save policy: ' + err.message, 'error');
+        } finally {
+            if (button) button.disabled = false;
+        }
     }
 
     async function loadAttachOptions(currentEnvID, seq) {
@@ -203,11 +306,15 @@
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/investigations'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/evidence?limit=10'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/facts?limit=10'),
-                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/activity?limit=20')
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/activity?limit=20'),
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/policy'),
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/approvals?status=pending')
             ]);
             if (seq !== requestSeq) return;
             showContent();
-            renderSummary(env, results[0] || {});
+            renderSummary(env, results[0] || {}, (results[5] && results[5].policy) || null);
+            renderPolicyForm((results[5] && results[5].policy) || null);
+            renderApprovals(results[6]);
             renderInvestigations(results[1]);
             renderEvidence(results[2]);
             renderFacts(results[3]);
@@ -266,6 +373,8 @@
     function install() {
         var refresh = byId('environment-panel-refresh');
         if (refresh) refresh.addEventListener('click', refreshEnvironmentPanel);
+        var save = byId('environment-policy-save');
+        if (save) save.addEventListener('click', savePolicy);
         var attach = byId('environment-attach-btn');
         if (attach) attach.addEventListener('click', attachConversation);
         var select = byId('environment-attach-select');

@@ -1367,6 +1367,20 @@
                                             <div id="environment-facts-list" class="environment-panel-list"><span class="environment-panel-muted">None yet.</span></div>
                                         </div>
                                         <div class="environment-panel-section">
+                                            <div class="environment-panel-section-title">Governance &amp; execution policy</div>
+                                            <div class="environment-panel-muted">Approvals and the execution policy belong to this environment, not to the chat. A required approval holds an exact tool call until a member approves it.</div>
+                                            <div id="environment-approvals-list" class="environment-panel-list"><span class="environment-panel-muted">No pending approvals.</span></div>
+                                            <div class="environment-policy-row">
+                                                <label>Run budget <input id="environment-policy-budget" type="number" min="0" step="1000" placeholder="app default"></label>
+                                                <label>Approval <select id="environment-policy-approval">
+                                                    <option value="inherit">inherit</option>
+                                                    <option value="auto">auto</option>
+                                                    <option value="required">required</option>
+                                                </select></label>
+                                                <button type="button" id="environment-policy-save">Save policy</button>
+                                            </div>
+                                        </div>
+                                        <div class="environment-panel-section">
                                             <div class="environment-panel-section-title">Continue in this environment</div>
                                             <div class="environment-panel-muted">Attach this conversation to another environment you can access. The work already there becomes visible to this chat; nothing is moved or deleted.</div>
                                             <div class="environment-attach-row">

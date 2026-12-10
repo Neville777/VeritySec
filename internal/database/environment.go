@@ -69,6 +69,9 @@ func (db *DB) initEnvironments() error {
 	if err := db.backfillEnvironmentLinks(); err != nil {
 		return err
 	}
+	if err := db.initEnvironmentGovernance(); err != nil {
+		return err
+	}
 	return db.backfillAllEnvironmentState()
 }
 
@@ -358,10 +361,9 @@ func (db *DB) activeEnvironmentForConversation(conversationID string) (*Environm
 	if err != nil {
 		return nil, err
 	}
-	e.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
-	e.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
-	e.ProjectID = db.primaryProjectID(e.ID, e.ProjectID)
-	return &e, nil
+	// Hydrate the relationship views the same way GetEnvironment does; the fast
+	// attach path must not hand callers an environment whose links look empty.
+	return db.GetEnvironment(e.ID)
 }
 
 func (db *DB) primaryProjectID(environmentID, legacyProjectID string) string {

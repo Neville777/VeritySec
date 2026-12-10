@@ -41,6 +41,15 @@ func TestResolveEnvironmentForUnboundConversationAutoCreates(t *testing.T) {
 	if env.Name != "ad-hoc scan" {
 		t.Fatalf("environment should take the conversation title, got %q", env.Name)
 	}
+	found := false
+	for _, id := range env.Conversations {
+		if id == conv.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("resolved environment must list its attached conversation: %+v", env.Conversations)
+	}
 
 	// Resolving again must return the same environment (idempotent).
 	again, err := db.ResolveEnvironmentForConversation(conv.ID)

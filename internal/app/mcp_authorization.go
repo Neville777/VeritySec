@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"veritysec/internal/agent"
 	"veritysec/internal/authctx"
@@ -17,6 +18,9 @@ func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string
 		principal, ok := authctx.PrincipalFromContext(ctx)
 		if !ok {
 			return fmt.Errorf("missing authenticated principal")
+		}
+		if err := authorizeEnvironmentToolUse(ctx, db, toolName, args); err != nil {
+			return err
 		}
 		require := func(permission string) error {
 			if !principal.HasPermission(permission) {
@@ -158,6 +162,26 @@ func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string
 			return require("knowledge:read")
 		case builtin.ToolIngestBreachReport:
 			return require("knowledge:write")
+		case builtin.ToolEnvironmentActivity, builtin.ToolEnvironmentPolicy,
+			builtin.ToolInvestigationStatus, ReadEvidenceToolName, QueryExecutionResultToolName:
+			if err := require("project:read"); err != nil {
+				return err
+			}
+			return conversationScopedAccess(ctx, principal, db, "project:read")
+		case builtin.ToolEnvironmentInvestigations:
+			permission := "project:read"
+			if mcpAuthorizationString(args, "action") == "resume" {
+				permission = "project:write"
+			}
+			if err := require(permission); err != nil {
+				return err
+			}
+			return conversationScopedAccess(ctx, principal, db, permission)
+		case builtin.ToolInvestigationCheck:
+			if err := require("project:write"); err != nil {
+				return err
+			}
+			return conversationScopedAccess(ctx, principal, db, "project:write")
 		case builtin.ToolListHypotheses:
 			return require("project:read")
 		case builtin.ToolCreateHypothesis, builtin.ToolLinkHypothesisEvidence,
@@ -257,8 +281,71 @@ func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string
 	}
 }
 
-func externalMCPToolAuthorizer() func(context.Context, string, map[string]interface{}) error {
-	return func(ctx context.Context, toolName string, _ map[string]interface{}) error {
+// authorizeEnvironmentToolUse applies the execution policy owned by the
+// conversation's environment: disabled, quarantined or untrusted capabilities
+// are rejected, a non-empty capability allowlist limits which tools may run,
+// max_concurrent_executions is checked against running work, and
+// approval_mode=required holds each tool call until a person approves that
+// exact call.
+func authorizeEnvironmentToolUse(ctx context.Context, db *database.DB, toolName string, args map[string]interface{}) error {
+	if db == nil || strings.TrimSpace(toolName) == "" {
+		return nil
+	}
+	conversationID := mcpAuthorizationConversationID(ctx)
+	if conversationID == "" {
+		return nil
+	}
+	env, err := db.ResolveEnvironmentForConversation(conversationID)
+	if err != nil || env == nil {
+		return nil
+	}
+	allowed, reason := db.EnvironmentToolAllowed(env.ID, toolName)
+	if !allowed {
+		return fmt.Errorf("%s", reason)
+	}
+	policy, err := db.GetEnvironmentPolicy(env.ID)
+	if err != nil {
+		return fmt.Errorf("failed to read environment policy: %w", err)
+	}
+	if policy.MaxConcurrentExecutions > 0 {
+		if running := db.EnvironmentRunningExecutions(env.ID); running >= policy.MaxConcurrentExecutions {
+			return fmt.Errorf("environment concurrency limit reached: %d of %d executions already running; wait for one to finish and retry", running, policy.MaxConcurrentExecutions)
+		}
+	}
+	if strings.EqualFold(policy.ApprovalMode, database.EnvironmentApprovalRequired) && !database.EnvironmentMetadataTool(toolName) {
+		return authorizeEnvironmentApproval(ctx, db, env.ID, conversationID, toolName, args)
+	}
+	return nil
+}
+
+// authorizeEnvironmentApproval consumes a person's approval for this exact call
+// or records a pending request and refuses the call until one is approved.
+func authorizeEnvironmentApproval(ctx context.Context, db *database.DB, environmentID, conversationID, toolName string, args map[string]interface{}) error {
+	now := time.Now().UTC()
+	hash := database.HashApprovalArguments(args)
+	approved, err := db.ConsumeEnvironmentApproval(environmentID, toolName, hash, now)
+	if err != nil {
+		return fmt.Errorf("failed to check environment approval: %w", err)
+	}
+	if approved {
+		return nil
+	}
+	req, created, err := db.RequestEnvironmentApproval(environmentID, conversationID, toolName, hash, now, 30*time.Minute)
+	if err != nil {
+		return fmt.Errorf("failed to request environment approval: %w", err)
+	}
+	if created {
+		actor := ""
+		if principal, ok := authctx.PrincipalFromContext(ctx); ok {
+			actor = principal.UserID
+		}
+		_ = db.AppendEnvironmentAudit(environmentID, actor, "approval.requested", req.ID, "{}")
+	}
+	return fmt.Errorf("approval required: %s; a person must approve this %s call in the environment governance view, then retry with identical arguments", req.ID, toolName)
+}
+
+func externalMCPToolAuthorizer(db *database.DB) func(context.Context, string, map[string]interface{}) error {
+	return func(ctx context.Context, toolName string, args map[string]interface{}) error {
 		principal, ok := authctx.PrincipalFromContext(ctx)
 		if !ok {
 			return fmt.Errorf("missing authenticated principal")
@@ -272,8 +359,22 @@ func externalMCPToolAuthorizer() func(context.Context, string, map[string]interf
 		if strings.TrimSpace(toolName) == "" {
 			return fmt.Errorf("missing external tool name")
 		}
+		if err := authorizeEnvironmentToolUse(ctx, db, toolName, args); err != nil {
+			return err
+		}
 		return nil
 	}
+}
+
+// conversationScopedAccess requires that the caller can reach the conversation
+// that the tool is running in. Environment membership is one of the accepted
+// paths, so this works for project-less conversations inside an environment.
+func conversationScopedAccess(ctx context.Context, principal authctx.Principal, db *database.DB, permission string) error {
+	conversationID := mcpAuthorizationConversationID(ctx)
+	if conversationID == "" || db == nil || !db.UserCanAccessResource(principal.UserID, principal.ScopeFor(permission), "conversation", conversationID) {
+		return fmt.Errorf("no access to conversation %s", conversationID)
+	}
+	return nil
 }
 
 func authorizeC2Action(ctx context.Context, principal authctx.Principal, db *database.DB, args map[string]interface{}, resourceType, argument string) error {

@@ -33,6 +33,15 @@ boundary for the application**.
 This is a correct persistence foundation. It is not a complete Agent OS, and
 environment ownership is not yet what controls data access.
 
+## Environment-owned execution and governance (next milestone)
+
+See `docs/milestones/environment-owned-execution-v1.md`. Environment policy now
+owns the per-run token cap, capability status/trust, tool allowlist, approval
+mode, concurrency cap and governance audit, and the dispatch authorizer applies
+them from the conversation's resolved environment. Approval is exact-call and
+single-use. Concurrency and budget remain per-run checks rather than hard
+distributed reservations.
+
 ## P0 remediation status (applied after the audit)
 
 The P0 authorization findings from this audit are fixed and covered by

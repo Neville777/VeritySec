@@ -83,6 +83,52 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 	})
 
 	mcpServer.RegisterTool(mcp.Tool{
+		Name:             builtin.ToolEnvironmentPolicy,
+		Description:      "Show the execution policy owned by the current environment: per-run token budget, approval mode, capability allowlist, and disabled/quarantined capabilities. Use this before planning a long run so you stay within the environment's allocation.",
+		ShortDescription: "Show the environment's execution policy",
+		InputSchema:      map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
+	}, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
+		env, err := currentEnvironment(db, ctx)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		policy, err := db.GetEnvironmentPolicy(env.ID)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		caps, err := db.ListEnvironmentCapabilities(env.ID, "", 200)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Environment policy for %s (%s):\n", env.Name, env.ID)
+		fmt.Fprintf(&b, "- run_token_budget: %d (0 = application default)\n", policy.RunTokenBudget)
+		fmt.Fprintf(&b, "- max_concurrent_executions: %d (0 = application default)\n", policy.MaxConcurrentExecutions)
+		fmt.Fprintf(&b, "- approval_mode: %s\n", policy.ApprovalMode)
+		if len(policy.AllowedTools) == 0 {
+			b.WriteString("- allowed_tools: (all registered capabilities)\n")
+		} else {
+			fmt.Fprintf(&b, "- allowed_tools: %s\n", strings.Join(policy.AllowedTools, ", "))
+		}
+		if len(caps) == 0 {
+			b.WriteString("- capability overrides: none\n")
+		} else {
+			b.WriteString("- capability overrides:\n")
+			for _, c := range caps {
+				fmt.Fprintf(&b, "  %s: %s (trust %s)\n", c.ToolName, c.Status, c.Trust)
+			}
+		}
+		if approvals, aerr := db.ListEnvironmentApprovals(env.ID, database.EnvironmentApprovalPending, 20); aerr == nil && len(approvals) > 0 {
+			fmt.Fprintf(&b, "- pending approvals: %d\n", len(approvals))
+			for _, a := range approvals {
+				fmt.Fprintf(&b, "  %s: %s (chat %s)\n", a.ID, a.ToolName, a.ConversationID)
+			}
+		}
+		b.WriteString("Rules enforced at dispatch: disabled/quarantined/untrusted capabilities are rejected; a non-empty allowlist limits tools; the budget can only lower the application run budget; max_concurrent_executions limits running work; approval_mode=required holds each tool call until a member approves that exact call.")
+		return textResult(b.String(), false), nil
+	})
+
+	mcpServer.RegisterTool(mcp.Tool{
 		Name:             builtin.ToolEnvironmentInvestigations,
 		Description:      "List the investigations of the current environment and resume one in this conversation. action=list returns id, case, status and checklist progress. action=resume with investigation_id attaches the case to this conversation (any model can continue it; the original conversation is kept as provenance). action=status shows the active checklist of this conversation.",
 		ShortDescription: "List or resume environment investigations",

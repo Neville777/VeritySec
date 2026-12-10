@@ -47,7 +47,9 @@ func RunEinoSingleChatModelAgent(
 	}
 	// agent.max_input_tokens_per_call (0 = off) lowers the per-call input window used by compaction/summarization.
 	appCfg = capMaxTotalTokens(appCfg)
+	appCfg = environmentBudgetConfig(appCfg, db, conversationID)
 	appCfg = investigationBudgetConfig(appCfg, db, conversationID)
+	appCfg = environmentBudgetConfig(appCfg, db, conversationID)
 	// agent.run_token_budget (0 = off): per-run guard checked before every model call (see run_token_budget.go).
 	tokenGuard := newRunTokenGuard(appCfg, logger)
 	runtimeUserMessage := prepareLatestUserMessageForModel(userMessage, appCfg, &ma.EinoMiddleware, conversationID, logger)
