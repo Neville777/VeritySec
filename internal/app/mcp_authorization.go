@@ -169,6 +169,21 @@ func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string
 				return err
 			}
 			return conversationScopedAccess(ctx, principal, db, "project:read")
+		case builtin.ToolEnvironmentObjective:
+			permission := "project:read"
+			switch mcpAuthorizationString(args, "action") {
+			case "create", "update":
+				permission = "project:write"
+			}
+			if err := require(permission); err != nil {
+				return err
+			}
+			return conversationScopedAccess(ctx, principal, db, permission)
+		case builtin.ToolCampaignCreate:
+			if err := require("project:write"); err != nil {
+				return err
+			}
+			return conversationScopedAccess(ctx, principal, db, "project:write")
 		case builtin.ToolEnvironmentWork, builtin.ToolEnvironmentInvestigations:
 			permission := "project:read"
 			switch mcpAuthorizationString(args, "action") {

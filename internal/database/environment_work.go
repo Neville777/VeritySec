@@ -924,6 +924,11 @@ func (db *DB) insertWorkEvent(e auditExecer, environmentID, workItemID, objectiv
 	return err
 }
 
+// RecordEnvironmentWorkEvent appends one agent-visible work event.
+func (db *DB) RecordEnvironmentWorkEvent(environmentID, workItemID, objectiveID, eventType, actor, conversationID string, detail interface{}) error {
+	return db.insertWorkEvent(db, strings.TrimSpace(environmentID), workItemID, objectiveID, eventType, actor, conversationID, detail, time.Now().UTC())
+}
+
 // ListEnvironmentWorkEvents returns the durable work timeline, newest first.
 func (db *DB) ListEnvironmentWorkEvents(environmentID, workItemID string, limit int) ([]*EnvironmentWorkEvent, error) {
 	if limit <= 0 || limit > 500 {

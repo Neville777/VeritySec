@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -415,6 +416,356 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 		}
 		return textResult(formatContextPack(pack), false), nil
 	})
+
+	mcpServer.RegisterTool(mcp.Tool{
+		Name:             builtin.ToolEnvironmentObjective,
+		Description:      "Environment objectives: the durable goals work items exist to achieve. action=list returns objectives; action=get returns one; action=create records a goal; action=update changes status, text or priority with optimistic versioning. Objectives are environment-owned; the creating conversation is provenance only. Prefer creating an objective before a multi-step campaign and close it as achieved or abandoned when the work ends.",
+		ShortDescription: "List, create and update environment objectives",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"action":              map[string]interface{}{"type": "string", "enum": []string{"list", "get", "create", "update"}, "description": "Default list."},
+				"objective_id":        map[string]interface{}{"type": "string", "description": "Required for get and update."},
+				"title":               map[string]interface{}{"type": "string", "description": "Objective title for create."},
+				"description":         map[string]interface{}{"type": "string", "description": "Objective detail."},
+				"status":              map[string]interface{}{"type": "string", "description": "proposed, active, blocked, achieved or abandoned."},
+				"priority":            map[string]interface{}{"type": "integer", "description": "Higher runs first."},
+				"acceptance_criteria": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "What proves the objective is achieved."},
+				"if_version":          map[string]interface{}{"type": "integer", "description": "Optimistic version for update."},
+				"include_closed":      map[string]interface{}{"type": "boolean", "description": "For list: include achieved and abandoned objectives."},
+			},
+		},
+	}, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
+		env, err := currentEnvironment(db, ctx)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		action := strings.ToLower(strings.TrimSpace(strArg(args, "action")))
+		if action == "" {
+			action = "list"
+		}
+		actor := conversationIDUser(ctx)
+		convID := conversationIDFromToolCtx(ctx)
+		switch action {
+		case "list":
+			objectives, err := db.ListEnvironmentObjectives(env.ID, strings.ToLower(strings.TrimSpace(strArg(args, "status"))), 100)
+			if err != nil {
+				return textResult("Error: "+err.Error(), true), nil
+			}
+			includeClosed := boolArg(args, "include_closed")
+			var b strings.Builder
+			fmt.Fprintf(&b, "Objectives in environment %s (%s):\n", env.Name, env.ID)
+			printed := 0
+			for _, o := range objectives {
+				if !includeClosed && (o.Status == database.ObjectiveStatusAchieved || o.Status == database.ObjectiveStatusAbandoned) {
+					continue
+				}
+				fmt.Fprintf(&b, "- %s | %s | %s | priority %d | v%d\n", o.ID, o.Title, o.Status, o.Priority, o.Version)
+				printed++
+			}
+			if printed == 0 {
+				b.WriteString("(no objectives)\n")
+			}
+			return textResult(strings.TrimSpace(b.String()), false), nil
+		case "get":
+			objective, err := db.GetEnvironmentObjective(env.ID, strings.TrimSpace(strArg(args, "objective_id")))
+			if err != nil {
+				return textResult("Error: "+err.Error(), true), nil
+			}
+			return textResult(formatObjective(objective), false), nil
+		case "create":
+			objective, err := db.CreateEnvironmentObjective(env.ID, database.CreateObjectiveInput{
+				Title:              strings.TrimSpace(strArg(args, "title")),
+				Description:        strArg(args, "description"),
+				Status:             strArg(args, "status"),
+				Priority:           intArg(args, "priority", 0),
+				AcceptanceCriteria: stringListArg(args, "acceptance_criteria"),
+			}, actor)
+			if err != nil {
+				return textResult("Error: "+err.Error(), true), nil
+			}
+			_ = db.RecordEnvironmentWorkEvent(env.ID, "", objective.ID, "objective.created", actor, convID, map[string]string{"title": objective.Title})
+			return textResult(formatObjective(objective), false), nil
+		case "update":
+			priority := intArg(args, "priority", 0)
+			var priorityPtr *int
+			if _, ok := args["priority"]; ok {
+				priorityPtr = &priority
+			}
+			objective, err := db.UpdateEnvironmentObjective(env.ID, strings.TrimSpace(strArg(args, "objective_id")), strArg(args, "status"),
+				strArg(args, "title"), strArg(args, "description"), priorityPtr, intArg(args, "if_version", 0), actor, convID)
+			if err != nil {
+				return textResult("Error: "+err.Error(), true), nil
+			}
+			return textResult(formatObjective(objective), false), nil
+		default:
+			return textResult("unknown action "+action, true), nil
+		}
+	})
+
+	mcpServer.RegisterTool(mcp.Tool{
+		Name:             builtin.ToolCampaignCreate,
+		Description:      "Bootstrap an environment-owned campaign from a strict template: creates an environment (or reuses one the caller manages), creates an objective, then creates a dependency-ordered work plan. Optionally discovers capabilities (discovery only; they still need install/validate/promote/approve/activate) and sets the initial policy. The current conversation is attached to the environment so this chat becomes a worker inside it. Use this instead of ad-hoc setup; the template and every created record are audited. Limits: 25 work items, 20 capabilities.",
+		ShortDescription: "Create an environment, objective and dependency-ordered work plan",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"name":                  map[string]interface{}{"type": "string", "description": "New environment name; required unless environment_id is set."},
+				"description":           map[string]interface{}{"type": "string", "description": "Campaign scope and constraints."},
+				"environment_id":        map[string]interface{}{"type": "string", "description": "Reuse an existing environment the caller can manage."},
+				"objective_title":       map[string]interface{}{"type": "string", "description": "Required campaign goal."},
+				"objective_description": map[string]interface{}{"type": "string", "description": "Goal detail."},
+				"acceptance_criteria":   map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "What proves the campaign succeeded."},
+				"work_plan": map[string]interface{}{
+					"type":        "array",
+					"description": "Ordered work items. Each item: title, description, kind (investigation|verification|remediation|reporting|generic), priority, depends_on (earlier indexes).",
+					"items": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"title":       map[string]interface{}{"type": "string"},
+							"description": map[string]interface{}{"type": "string"},
+							"kind":        map[string]interface{}{"type": "string"},
+							"priority":    map[string]interface{}{"type": "integer"},
+							"depends_on":  map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "integer"}},
+						},
+					},
+				},
+				"capabilities": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Capability/tool names to record as discovered."},
+				"policy": map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"run_token_budget":          map[string]interface{}{"type": "integer"},
+						"budget_tokens_total":       map[string]interface{}{"type": "integer"},
+						"max_concurrent_executions": map[string]interface{}{"type": "integer"},
+						"approval_mode":             map[string]interface{}{"type": "string"},
+					},
+				},
+				"attach_conversation": map[string]interface{}{"type": "boolean", "description": "Attach this conversation to the campaign environment (default true)."},
+			},
+		},
+	}, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
+		principal, ok := authctx.PrincipalFromContext(ctx)
+		if !ok || strings.TrimSpace(principal.UserID) == "" {
+			return textResult("Error: no authenticated principal", true), nil
+		}
+		convID := conversationIDFromToolCtx(ctx)
+		if convID == "" {
+			return textResult("Error: campaign_create requires a conversation", true), nil
+		}
+		writeScope := principal.ScopeFor("project:write")
+
+		objectiveTitle := strings.TrimSpace(strArg(args, "objective_title"))
+		if objectiveTitle == "" {
+			return textResult("objective_title is required", true), nil
+		}
+		plan, err := parseCampaignPlan(args["work_plan"])
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		if len(plan) > 25 {
+			return textResult("work_plan is limited to 25 items", true), nil
+		}
+		capabilities := stringListArg(args, "capabilities")
+		if len(capabilities) > 20 {
+			return textResult("capabilities is limited to 20 entries", true), nil
+		}
+
+		envID := strings.TrimSpace(strArg(args, "environment_id"))
+		createdEnvironment := false
+		var env *database.Environment
+		if envID == "" {
+			name := strings.TrimSpace(strArg(args, "name"))
+			if name == "" {
+				return textResult("name is required when environment_id is not set", true), nil
+			}
+			env, err = db.CreateEnvironment(principal.UserID, name, strArg(args, "description"))
+			if err != nil {
+				return textResult("Error: "+err.Error(), true), nil
+			}
+			envID = env.ID
+			createdEnvironment = true
+		} else {
+			env, err = db.GetEnvironment(envID)
+			if err != nil {
+				return textResult("Error: "+err.Error(), true), nil
+			}
+			if !db.UserCanManageEnvironment(envID, principal.UserID, writeScope) {
+				return textResult("Error: you cannot manage environment "+envID, true), nil
+			}
+		}
+
+		objective, err := db.CreateEnvironmentObjective(envID, database.CreateObjectiveInput{
+			Title: objectiveTitle, Description: strArg(args, "objective_description"),
+			AcceptanceCriteria: stringListArg(args, "acceptance_criteria"),
+		}, principal.UserID)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "Campaign created in environment %s (%s).\n", env.Name, envID)
+		fmt.Fprintf(&b, "objective: %s | %s\n", objective.ID, objective.Title)
+		created := make([]string, 0, len(plan))
+		warnings := []string{}
+		for i, entry := range plan {
+			var dependencyIDs []string
+			for _, idx := range entry.dependsOn {
+				dependencyIDs = append(dependencyIDs, created[idx])
+			}
+			item, err := db.CreateEnvironmentWorkItem(envID, database.CreateWorkItemInput{
+				ObjectiveID: objective.ID, Title: entry.title, Description: entry.description,
+				Kind: entry.kind, Priority: entry.priority, Dependencies: dependencyIDs,
+			}, principal.UserID, convID)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("work item %d (%s) failed: %v", i+1, entry.title, err))
+				created = append(created, "")
+				continue
+			}
+			created = append(created, item.ID)
+			fmt.Fprintf(&b, "work item %d: %s | %s%s\n", i+1, item.ID, item.Title, readinessSuffix(item.Ready))
+		}
+		for _, tool := range capabilities {
+			if _, err := db.DiscoverEnvironmentCapability(envID, tool, "campaign-template", "campaign:"+tool, "unversioned", "", nil, principal.UserID); err != nil {
+				warnings = append(warnings, fmt.Sprintf("capability %s not discovered: %v", tool, err))
+			}
+		}
+		if raw, ok := args["policy"].(map[string]interface{}); ok && raw != nil {
+			policy, err := db.GetEnvironmentPolicy(envID)
+			if err != nil {
+				warnings = append(warnings, "policy not applied: "+err.Error())
+			} else {
+				policy.RunTokenBudget = intFromMap(raw, "run_token_budget")
+				policy.BudgetTokensTotal = intFromMap(raw, "budget_tokens_total")
+				policy.MaxConcurrentExecutions = intFromMap(raw, "max_concurrent_executions")
+				if mode := strings.TrimSpace(strFromMap(raw, "approval_mode")); mode != "" {
+					policy.ApprovalMode = mode
+				}
+				if _, err := db.UpdateEnvironmentPolicy(policy, principal.UserID, policy.Version); err != nil {
+					warnings = append(warnings, "policy not applied: "+err.Error())
+				}
+			}
+		}
+		attach := true
+		if v, ok := args["attach_conversation"].(bool); ok {
+			attach = v
+		}
+		if attach {
+			if _, err := db.AttachConversationToEnvironment(convID, envID, principal.UserID); err != nil {
+				warnings = append(warnings, "conversation not attached: "+err.Error())
+			}
+		}
+		detail, _ := json.Marshal(map[string]interface{}{
+			"objective_id": objective.ID, "work_items": len(plan), "capabilities": capabilities,
+			"created_environment": createdEnvironment,
+		})
+		if err := db.AppendEnvironmentAudit(envID, principal.UserID, "campaign.created", objective.ID, string(detail)); err != nil {
+			warnings = append(warnings, "audit event not recorded: "+err.Error())
+		}
+		for _, warning := range warnings {
+			fmt.Fprintf(&b, "warning: %s\n", warning)
+		}
+		b.WriteString("Capabilities, if discovered, are not executable until installed, validated, promoted, approved and activated. Work is claimed per conversation; claim an item before starting it.")
+		return textResult(strings.TrimSpace(b.String()), false), nil
+	})
+}
+
+type campaignPlanEntry struct {
+	title       string
+	description string
+	kind        string
+	priority    int
+	dependsOn   []int
+}
+
+func parseCampaignPlan(raw interface{}) ([]campaignPlanEntry, error) {
+	rows, ok := raw.([]interface{})
+	if !ok || len(rows) == 0 {
+		if raw == nil {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("work_plan must be an array")
+	}
+	out := make([]campaignPlanEntry, 0, len(rows))
+	for i, row := range rows {
+		entry, ok := row.(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("work_plan[%d] must be an object", i)
+		}
+		title := strings.TrimSpace(strFromMap(entry, "title"))
+		if title == "" {
+			return nil, fmt.Errorf("work_plan[%d].title is required", i)
+		}
+		kind := strings.ToLower(strings.TrimSpace(strFromMap(entry, "kind")))
+		if kind == "" {
+			kind = database.WorkKindGeneric
+		}
+		switch kind {
+		case database.WorkKindInvestigation, database.WorkKindVerification, database.WorkKindRemediation, database.WorkKindReporting, database.WorkKindGeneric:
+		default:
+			return nil, fmt.Errorf("work_plan[%d].kind %q is not valid", i, kind)
+		}
+		var deps []int
+		if rawDeps, ok := entry["depends_on"].([]interface{}); ok {
+			for _, rawIdx := range rawDeps {
+				idx, ok := rawIdx.(float64)
+				if !ok || int(idx) < 0 || int(idx) >= i {
+					return nil, fmt.Errorf("work_plan[%d].depends_on must reference earlier indexes", i)
+				}
+				deps = append(deps, int(idx))
+			}
+		}
+		out = append(out, campaignPlanEntry{
+			title: title, description: strFromMap(entry, "description"), kind: kind,
+			priority: intFromMap(entry, "priority"), dependsOn: deps,
+		})
+	}
+	return out, nil
+}
+
+func formatObjective(o *database.EnvironmentObjective) string {
+	if o == nil {
+		return "objective: (none)"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "objective: %s | %s | %s | priority %d | v%d\n", o.ID, o.Title, o.Status, o.Priority, o.Version)
+	if o.Description != "" {
+		fmt.Fprintf(&b, "description: %s\n", truncateRunes(o.Description, 300))
+	}
+	if len(o.AcceptanceCriteria) > 0 {
+		fmt.Fprintf(&b, "acceptance: %s\n", strings.Join(o.AcceptanceCriteria, "; "))
+	}
+	if o.ConversationID != "" {
+		fmt.Fprintf(&b, "created in chat: %s\n", o.ConversationID)
+	}
+	b.WriteString("Objectives are environment-owned; closing the conversation does not close the objective.")
+	return strings.TrimSpace(b.String())
+}
+
+func readinessSuffix(ready bool) string {
+	if ready {
+		return " (ready)"
+	}
+	return " (waiting on dependencies)"
+}
+
+func strFromMap(m map[string]interface{}, key string) string {
+	if v, ok := m[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func intFromMap(m map[string]interface{}, key string) int {
+	switch v := m[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	default:
+		return 0
+	}
 }
 
 func formatWorkItems(env *database.Environment, items []*database.EnvironmentWorkItem) string {

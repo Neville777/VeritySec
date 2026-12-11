@@ -172,3 +172,10 @@ Not implemented:
 - Semantic retrieval with freshness and relevance scoring.
 - Work-to-investigation/plan synchronisation so resuming an investigation
   resumes its work items.
+
+## Follow-up: campaign bootstrap
+
+`environment_objective` and `campaign_create` are documented in
+`docs/milestones/environment-campaign-bootstrap-v1.md`. They let the agent
+bootstrap an environment, objective and dependency-ordered work plan, but
+capability promotion/approval remains a human decision.
