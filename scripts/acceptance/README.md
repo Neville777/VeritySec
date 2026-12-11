@@ -31,3 +31,19 @@ The same flow (minus the TCP listener) runs as
 `TestCapabilityLifecycleThroughRealRouter` in
 `internal/app/capability_lifecycle_http_test.go`, through the real Gin router
 with login and RBAC, so the routes can be verified without a running server.
+
+## Work memory and controlled retrieval
+
+`work_memory.sh` drives the environment-owned work queue against a live server:
+objectives, work items with dependencies, exclusive claims across two
+conversations, completion, dependent readiness, cross-conversation visibility
+of the durable result and timeline, bounded retrieval with provenance, and
+audit-chain verification.
+
+```bash
+BASE_URL=http://127.0.0.1:8765 ADMIN_PASS='...' scripts/acceptance/work_memory.sh
+```
+
+See `docs/milestones/environment-work-memory-v1.md`. The same flow (minus the
+TCP listener) runs as `TestWorkMemoryThroughRealRouter` in
+`internal/app/work_memory_http_test.go`.

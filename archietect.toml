@@ -73,3 +73,19 @@ because = "Discovering a capability is not installing it, installing it is not t
 rejected = ["Capability execution granted by status=available alone", "Trust promotion implicit in validation", "Global capability trust state shared by all environments", "Rewriting capability history in place"]
 links = ["environment_capabilities", "environment_capability_versions", "internal/database/environment_capabilities.go", "internal/app/mcp_authorization.go", "internal/handler/project.go", "internal/app/environment_tools.go"]
 proposed_by = "human"
+
+[[decision]]
+id = "work-memory-is-environment-owned-legal-entries"
+decision = "Objectives, work items, dependencies and work events are environment-owned records. environment_work_items leases bind an item to one conversation (or worker) at a time; claiming, completing, blocking or cancelling is provenance, not ownership transfer."
+because = "If work belonged to the conversation that created it, a closed chat would take the queue with it. The environment must retain outstanding and completed work so a different conversation can resume it, while a lease prevents two agents from executing the same item concurrently. Leases expire so a crashed worker's item returns to the queue instead of being stuck forever."
+rejected = ["Work items scoped to conversation_id", "Claim without a lease or expiry", "Deleting work items with their conversation", "A second chat window that owns work"]
+links = ["environment_objectives", "environment_work_items", "environment_work_dependencies", "environment_work_events", "internal/database/environment_work.go", "internal/handler/environment_work.go", "internal/app/environment_tools.go"]
+proposed_by = "human"
+
+[[decision]]
+id = "context-retrieval-is-controlled-not-dumped"
+decision = "Agents retrieve environment state through a bounded interface that takes kinds, a query and a token budget and returns provenance-tagged items; every retrieval records a context.retrieved governance audit event."
+because = "Injecting a growing summary into every prompt turns memory into another transcript and silently increases cost. A controlled interface lets the agent ask for what the task needs, keeps provenance so confidence can be judged, and makes the read auditable. The compact <environment_context> projection is a pointer into this interface, not a substitute for it."
+rejected = ["Whole-environment dump in the system prompt", "Retrieval without a token budget", "Retrieval results without provenance", "Unaudited memory reads"]
+links = ["internal/database/environment_retrieval.go", "internal/handler/project_context.go", "internal/app/environment_tools.go", "internal/handler/environment_work.go"]
+proposed_by = "human"

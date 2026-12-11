@@ -123,6 +123,8 @@
         setText('env-hypotheses', summary.hypothesis_count || 0);
         setText('env-investigations', summary.active_investigations || 0);
         setText('env-steps', summary.running_plan_steps || 0);
+        setText('env-objectives', summary.open_objectives || 0);
+        setText('env-ready-work', summary.ready_work_items || 0);
         setText('env-executions', summary.tool_execution_count || 0);
         setText('env-budget', summary.active_budget_tokens || 0);
     }
@@ -133,6 +135,114 @@
             main: function (i) { return i.title || i.case_id || i.id; },
             meta: function (i) { return [i.status || 'unknown', i.id].filter(Boolean).join(' · '); }
         });
+    }
+
+    function renderObjectives(data) {
+        var rows = (data && data.objectives) || [];
+        var open = rows.filter(function (o) { return ['achieved', 'abandoned'].indexOf(o.status) < 0; });
+        renderItems('environment-objectives-list', open, {
+            main: function (o) { return o.title || o.id; },
+            meta: function (o) { return [o.status, o.id].filter(Boolean).join(' · '); }
+        });
+    }
+
+    function renderWork(data) {
+        var el = byId('environment-work-list');
+        if (!el) return;
+        el.textContent = '';
+        var rows = (data && data.work_items) || [];
+        if (!rows.length) { emptyList('environment-work-list', 'No open work items.'); return; }
+        var cid = conversationID();
+        rows.forEach(function (item) {
+            var row = document.createElement('div');
+            row.className = 'environment-panel-item';
+            var main = document.createElement('div');
+            main.textContent = (item.title || item.id) + ' · ' + (item.kind || 'generic');
+            row.appendChild(main);
+            var meta = document.createElement('small');
+            var parts = [item.status || 'open', item.id];
+            if (item.claimed_by_conversation) parts.push(item.claimed_by_conversation === cid ? 'held by this chat' : 'held by chat ' + item.claimed_by_conversation.slice(0, 8));
+            if (item.blocked_reason) parts.push('blocked: ' + item.blocked_reason);
+            meta.textContent = parts.filter(Boolean).join(' · ');
+            row.appendChild(meta);
+            var actions = document.createElement('div');
+            actions.className = 'environment-approval-actions';
+            var heldByMe = item.status === 'claimed' && item.claimed_by_conversation && item.claimed_by_conversation === cid;
+            if (item.status === 'open' && item.ready && cid) {
+                addWorkAction(actions, 'Claim', function () { return workAction(item.id, 'claim', {}, false); });
+            }
+            if (heldByMe) {
+                addWorkAction(actions, 'Complete', function () { return workAction(item.id, 'complete', { result: 'completed from the environment panel', conversation_id: cid }, false); });
+                addWorkAction(actions, 'Release', function () { return workAction(item.id, 'release', { reason: 'released from the environment panel', conversation_id: cid }, true); });
+            }
+            if (heldByMe || item.status === 'open') {
+                addWorkAction(actions, 'Block', function () { return workAction(item.id, 'block', { reason: 'blocked from the environment panel', conversation_id: cid }, true); });
+            }
+            if (item.status === 'blocked') {
+                addWorkAction(actions, 'Unblock', function () { return workAction(item.id, 'unblock', { reason: 'unblocked from the environment panel', conversation_id: cid }, true); });
+            }
+            if (actions.childNodes.length) row.appendChild(actions);
+            el.appendChild(row);
+        });
+    }
+
+    function addWorkAction(parent, label, handler) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        if (label !== 'Complete' && label !== 'Unblock') button.className = 'secondary';
+        button.addEventListener('click', function () { handler().finally(function () { button.disabled = false; }); });
+        parent.appendChild(button);
+    }
+
+    async function workAction(itemID, action, body, silentSuccess) {
+        if (!lastEnvironment) return;
+        var payload = Object.assign({}, body);
+        if (!payload.conversation_id && conversationID()) payload.conversation_id = conversationID();
+        try {
+            var res = await window.apiFetch('/api/environments/' + encodeURIComponent(lastEnvironment.id) + '/work-items/' + encodeURIComponent(itemID) + '/' + action, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (!res.ok) {
+                var detail = '';
+                try { detail = (await res.json()).error || ''; } catch (e) { /* ignore */ }
+                throw new Error(detail || ('HTTP ' + res.status));
+            }
+            if (!silentSuccess) toast('Work item ' + action + ' recorded.', 'success');
+            await refreshEnvironmentPanel();
+        } catch (err) {
+            toast('Could not ' + action + ' work item: ' + err.message, 'error');
+        }
+    }
+
+    async function createWorkItem() {
+        if (!lastEnvironment) return;
+        var input = byId('environment-work-title');
+        var button = byId('environment-work-create');
+        var title = input ? String(input.value || '').trim() : '';
+        if (!title) { toast('Enter a work item title.', 'error'); return; }
+        if (button) button.disabled = true;
+        try {
+            var res = await window.apiFetch('/api/environments/' + encodeURIComponent(lastEnvironment.id) + '/work-items', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: title, conversation_id: conversationID() })
+            });
+            if (!res.ok) {
+                var detail = '';
+                try { detail = (await res.json()).error || ''; } catch (e) { /* ignore */ }
+                throw new Error(detail || ('HTTP ' + res.status));
+            }
+            if (input) input.value = '';
+            toast('Work item recorded in the environment.', 'success');
+            await refreshEnvironmentPanel();
+        } catch (err) {
+            toast('Could not add work item: ' + err.message, 'error');
+        } finally {
+            if (button) button.disabled = false;
+        }
     }
 
     function renderEvidence(data) {
@@ -452,7 +562,9 @@
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/activity?limit=20'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/policy'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/approvals?status=pending'),
-                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/capabilities')
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/capabilities'),
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/objectives'),
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/work-items')
             ]);
             if (seq !== requestSeq) return;
             showContent();
@@ -460,6 +572,8 @@
             renderPolicyForm((results[5] && results[5].policy) || null);
             renderApprovals(results[6]);
             renderCapabilities(results[7]);
+            renderObjectives(results[8]);
+            renderWork(results[9]);
             renderInvestigations(results[1]);
             renderEvidence(results[2]);
             renderFacts(results[3]);
@@ -522,6 +636,8 @@
         if (save) save.addEventListener('click', savePolicy);
         var discover = byId('environment-capability-discover');
         if (discover) discover.addEventListener('click', discoverCapability);
+        var createWork = byId('environment-work-create');
+        if (createWork) createWork.addEventListener('click', createWorkItem);
         var attach = byId('environment-attach-btn');
         if (attach) attach.addEventListener('click', attachConversation);
         var select = byId('environment-attach-select');

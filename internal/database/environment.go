@@ -72,6 +72,9 @@ func (db *DB) initEnvironments() error {
 	if err := db.initEnvironmentGovernance(); err != nil {
 		return err
 	}
+	if err := db.initEnvironmentWork(); err != nil {
+		return err
+	}
 	return db.backfillAllEnvironmentState()
 }
 
@@ -866,6 +869,12 @@ type EnvironmentSummary struct {
 	ActiveInvestigations int `json:"active_investigations"`
 	RunningPlanSteps     int `json:"running_plan_steps"`
 	OpenEngagements      int `json:"open_engagements"`
+	OpenObjectives       int `json:"open_objectives"`
+	OpenWorkItems        int `json:"open_work_items"`
+	ReadyWorkItems       int `json:"ready_work_items"`
+	ClaimedWorkItems     int `json:"claimed_work_items"`
+	BlockedWorkItems     int `json:"blocked_work_items"`
+	DoneWorkItems        int `json:"done_work_items"`
 
 	// Capabilities
 	ToolExecutionCount int `json:"tool_execution_count"`
@@ -893,6 +902,14 @@ func (db *DB) GetEnvironmentSummary(environmentID string) (*EnvironmentSummary, 
 	db.QueryRow(`SELECT COUNT(*) FROM investigations WHERE environment_id=? AND status IN ('pending','running')`, id).Scan(&s.ActiveInvestigations)
 	db.QueryRow(`SELECT COUNT(*) FROM investigation_plan_steps WHERE investigation_id IN (SELECT id FROM investigations WHERE environment_id=?) AND status='running'`, id).Scan(&s.RunningPlanSteps)
 	db.QueryRow(`SELECT COUNT(*) FROM engagements WHERE environment_id=? AND status NOT IN ('done','archived','cancelled')`, id).Scan(&s.OpenEngagements)
+	if work, err := db.EnvironmentWorkStats(id); err == nil {
+		s.OpenObjectives = work.OpenObjectives
+		s.OpenWorkItems = work.OpenWorkItems
+		s.ReadyWorkItems = work.ReadyWorkItems
+		s.ClaimedWorkItems = work.ClaimedItems
+		s.BlockedWorkItems = work.BlockedItems
+		s.DoneWorkItems = work.DoneWorkItems
+	}
 	db.QueryRow(`SELECT COUNT(*) FROM tool_executions WHERE environment_id=?`, id).Scan(&s.ToolExecutionCount)
 	db.QueryRow(`SELECT COALESCE(SUM(budget_tokens),0) FROM investigations WHERE environment_id=? AND status IN ('pending','running') AND budget_tokens > 0`, id).Scan(&s.ActiveBudgetTokens)
 	return s, nil

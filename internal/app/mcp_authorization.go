@@ -164,14 +164,16 @@ func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string
 		case builtin.ToolIngestBreachReport:
 			return require("knowledge:write")
 		case builtin.ToolEnvironmentActivity, builtin.ToolEnvironmentPolicy, builtin.ToolEnvironmentCapabilities,
-			builtin.ToolInvestigationStatus, ReadEvidenceToolName, QueryExecutionResultToolName:
+			builtin.ToolEnvironmentContext, builtin.ToolInvestigationStatus, ReadEvidenceToolName, QueryExecutionResultToolName:
 			if err := require("project:read"); err != nil {
 				return err
 			}
 			return conversationScopedAccess(ctx, principal, db, "project:read")
-		case builtin.ToolEnvironmentInvestigations:
+		case builtin.ToolEnvironmentWork, builtin.ToolEnvironmentInvestigations:
 			permission := "project:read"
-			if mcpAuthorizationString(args, "action") == "resume" {
+			switch mcpAuthorizationString(args, "action") {
+			case "", "list", "status":
+			default:
 				permission = "project:write"
 			}
 			if err := require(permission); err != nil {

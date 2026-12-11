@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"veritysec/internal/authctx"
 	"veritysec/internal/database"
 	"veritysec/internal/mcp"
 	"veritysec/internal/mcp/builtin"
@@ -282,6 +283,201 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 			return textResult(b.String(), false), nil
 		}
 	})
+
+	mcpServer.RegisterTool(mcp.Tool{
+		Name:             builtin.ToolEnvironmentWork,
+		Description:      "Work Memory: the environment's durable objectives and work items. The work belongs to the environment, not this conversation. action=list returns ready and claimed items with IDs. action=claim takes a ready item with a lease for THIS conversation; only the claiming conversation can heartbeat, release, complete, block or cancel it. action=create records a new work item (optionally under an objective, with dependencies). action=complete records a durable result and evidence IDs. If your conversation ends, another conversation can claim the item after the lease expires.",
+		ShortDescription: "List, claim and complete environment-owned work",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"action":         map[string]interface{}{"type": "string", "enum": []string{"list", "create", "claim", "heartbeat", "release", "complete", "block", "unblock", "cancel"}, "description": "Default list."},
+				"work_item_id":   map[string]interface{}{"type": "string", "description": "Target work item for non-list actions."},
+				"objective_id":   map[string]interface{}{"type": "string", "description": "Objective for action=create or list filter."},
+				"title":          map[string]interface{}{"type": "string", "description": "Title for action=create."},
+				"description":    map[string]interface{}{"type": "string", "description": "Description for action=create."},
+				"kind":           map[string]interface{}{"type": "string", "description": "investigation, verification, remediation, reporting or generic."},
+				"priority":       map[string]interface{}{"type": "integer", "description": "Higher runs first."},
+				"dependencies":   map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Work item IDs that must finish first."},
+				"result":         map[string]interface{}{"type": "string", "description": "Outcome for action=complete."},
+				"evidence_ids":   map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Evidence produced by action=complete."},
+				"reason":         map[string]interface{}{"type": "string", "description": "Reason for block, unblock, release or cancel."},
+				"lease_seconds":  map[string]interface{}{"type": "integer", "description": "Claim lease, default 1800 seconds."},
+				"ready":          map[string]interface{}{"type": "boolean", "description": "For action=list: only items whose dependencies are done."},
+				"include_closed": map[string]interface{}{"type": "boolean", "description": "For action=list: include done and cancelled items."},
+			},
+		},
+	}, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
+		env, err := currentEnvironment(db, ctx)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		convID := conversationIDFromToolCtx(ctx)
+		action := strings.ToLower(strings.TrimSpace(strArg(args, "action")))
+		if action == "" {
+			action = "list"
+		}
+		lease := database.DefaultWorkLease
+		if v, ok := args["lease_seconds"].(float64); ok && v > 0 {
+			lease = time.Duration(v) * time.Second
+		}
+		if action == "list" {
+			filter := database.WorkItemFilter{
+				ObjectiveID:   strings.TrimSpace(strArg(args, "objective_id")),
+				Kind:          strings.ToLower(strings.TrimSpace(strArg(args, "kind"))),
+				ReadyOnly:     boolArg(args, "ready"),
+				IncludeClosed: boolArg(args, "include_closed"),
+				Limit:         100,
+			}
+			items, err := db.ListEnvironmentWorkItems(env.ID, filter, conversationIDUser(ctx), convID)
+			if err != nil {
+				return textResult("Error: "+err.Error(), true), nil
+			}
+			return textResult(formatWorkItems(env, items), false), nil
+		}
+		if action == "create" {
+			item, err := db.CreateEnvironmentWorkItem(env.ID, database.CreateWorkItemInput{
+				ObjectiveID:  strings.TrimSpace(strArg(args, "objective_id")),
+				Title:        strings.TrimSpace(strArg(args, "title")),
+				Description:  strArg(args, "description"),
+				Kind:         strings.TrimSpace(strArg(args, "kind")),
+				Priority:     intArg(args, "priority", 0),
+				Dependencies: stringListArg(args, "dependencies"),
+			}, conversationIDUser(ctx), convID)
+			if err != nil {
+				return textResult("Error: "+err.Error(), true), nil
+			}
+			return textResult(formatWorkItems(env, []*database.EnvironmentWorkItem{item}), false), nil
+		}
+		workItemID := strings.TrimSpace(strArg(args, "work_item_id"))
+		if workItemID == "" {
+			return textResult("work_item_id is required for action="+action, true), nil
+		}
+		actor := conversationIDUser(ctx)
+		var item *database.EnvironmentWorkItem
+		switch action {
+		case "claim":
+			item, err = db.ClaimEnvironmentWorkItem(env.ID, workItemID, actor, convID, lease)
+		case "heartbeat":
+			item, err = db.HeartbeatEnvironmentWorkItem(env.ID, workItemID, actor, convID, lease)
+		case "release":
+			item, err = db.ReleaseEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "reason"))
+		case "complete":
+			item, err = db.CompleteEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "result"), stringListArg(args, "evidence_ids"))
+		case "block":
+			item, err = db.BlockEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "reason"))
+		case "unblock":
+			item, err = db.UnblockEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "reason"))
+		case "cancel":
+			item, err = db.CancelEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "reason"))
+		default:
+			return textResult("unknown action "+action, true), nil
+		}
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		result := formatWorkItems(env, []*database.EnvironmentWorkItem{item})
+		if action == "claim" {
+			result += "\nOnly this conversation may heartbeat, release or complete the item. Claiming it again from another conversation requires releasing it or waiting for the lease to expire."
+		}
+		return textResult(result, false), nil
+	})
+
+	mcpServer.RegisterTool(mcp.Tool{
+		Name:             builtin.ToolEnvironmentContext,
+		Description:      "Controlled retrieval from the current environment's persistent memory. Returns token-bounded, provenance-tagged items instead of a transcript dump. Choose kinds (work, objective, investigation, evidence, fact, hypothesis, work_event, activity, capability), an optional substring query, and a token budget. Defaults: all kinds, 20 items, 2000 tokens. The read is audited as context.retrieved.",
+		ShortDescription: "Retrieve bounded environment context with provenance",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"kinds":        map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Kinds to search; defaults to all."},
+				"query":        map[string]interface{}{"type": "string", "description": "Optional substring filter."},
+				"limit":        map[string]interface{}{"type": "integer", "description": "Max candidates (default 20, max 100)."},
+				"token_budget": map[string]interface{}{"type": "integer", "description": "Max estimated tokens (default 2000, max 16000)."},
+				"purpose":      map[string]interface{}{"type": "string", "description": "Why the context is needed; recorded in the audit."},
+			},
+		},
+	}, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
+		env, err := currentEnvironment(db, ctx)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		opts := database.RetrievalOptions{
+			Purpose:     strArg(args, "purpose"),
+			Query:       strArg(args, "query"),
+			Kinds:       stringListArg(args, "kinds"),
+			Limit:       intArg(args, "limit", 0),
+			TokenBudget: intArg(args, "token_budget", 0),
+		}
+		pack, err := db.RetrieveEnvironmentContext(env.ID, opts, conversationIDUser(ctx), conversationIDFromToolCtx(ctx))
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		return textResult(formatContextPack(pack), false), nil
+	})
+}
+
+func formatWorkItems(env *database.Environment, items []*database.EnvironmentWorkItem) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Work in environment %s (%s):\n", env.Name, env.ID)
+	if len(items) == 0 {
+		b.WriteString("(no matching work items)\n")
+		return strings.TrimSpace(b.String())
+	}
+	for _, item := range items {
+		ready := ""
+		if item.Ready {
+			ready = ", ready"
+		}
+		fmt.Fprintf(&b, "- %s | %s | %s | %s | priority %d%s\n", item.ID, item.Title, item.Kind, item.Status, item.Priority, ready)
+		if item.ObjectiveID != "" {
+			fmt.Fprintf(&b, "  objective %s\n", item.ObjectiveID)
+		}
+		if item.ClaimedByConversation != "" {
+			fmt.Fprintf(&b, "  claimed by chat %s (worker %s) until %s\n", item.ClaimedByConversation, item.ClaimedBy, formatCapabilityTime(derefTime(item.LeaseExpiresAt)))
+		}
+		if len(item.Dependencies) > 0 {
+			fmt.Fprintf(&b, "  depends on %s\n", strings.Join(item.Dependencies, ", "))
+		}
+		if item.BlockedReason != "" {
+			fmt.Fprintf(&b, "  blocked: %s\n", truncateRunes(item.BlockedReason, 160))
+		}
+		if item.ResultSummary != "" {
+			fmt.Fprintf(&b, "  result: %s\n", truncateRunes(item.ResultSummary, 200))
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func formatContextPack(pack *database.EnvironmentContextPack) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Environment context (%d items, ~%d/%d tokens, %d omitted):\n", len(pack.Items), pack.EstimatedTokens, pack.TokenBudget, pack.Omitted)
+	if len(pack.Items) == 0 {
+		b.WriteString("(nothing matched within the budget)\n")
+		return strings.TrimSpace(b.String())
+	}
+	for _, item := range pack.Items {
+		fmt.Fprintf(&b, "- [%s] %s | %s", item.Kind, item.ID, item.Title)
+		if item.Status != "" {
+			fmt.Fprintf(&b, " | %s", item.Status)
+		}
+		fmt.Fprintf(&b, " | provenance %s", item.Provenance)
+		if item.ConversationID != "" {
+			fmt.Fprintf(&b, " | chat %s", item.ConversationID)
+		}
+		b.WriteString("\n")
+		if item.Summary != "" {
+			fmt.Fprintf(&b, "  %s\n", truncateRunes(item.Summary, 240))
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func derefTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
 }
 
 func currentEnvironment(db *database.DB, ctx context.Context) (*database.Environment, error) {
@@ -311,4 +507,35 @@ func formatCapabilityTime(t time.Time) string {
 		return "—"
 	}
 	return t.UTC().Format("2006-01-02 15:04")
+}
+
+func conversationIDUser(ctx context.Context) string {
+	if principal, ok := authctx.PrincipalFromContext(ctx); ok {
+		return principal.UserID
+	}
+	return ""
+}
+
+func stringListArg(args map[string]interface{}, key string) []string {
+	switch v := args[key].(type) {
+	case []interface{}:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	case []string:
+		return v
+	case string:
+		var out []string
+		for _, part := range strings.Split(v, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				out = append(out, part)
+			}
+		}
+		return out
+	}
+	return nil
 }

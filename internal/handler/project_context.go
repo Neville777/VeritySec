@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"go.uber.org/zap"
+	"veritysec/internal/database"
 	"veritysec/internal/multiagent"
 	"veritysec/internal/project"
 )
@@ -71,7 +72,36 @@ func (h *AgentHandler) environmentContextBlock(conversationID string) string {
 		" hypotheses=" + strconv.Itoa(summary.HypothesisCount) +
 		" vulnerabilities=" + strconv.Itoa(summary.VulnerabilityCount) +
 		" active_investigations=" + strconv.Itoa(summary.ActiveInvestigations) +
-		" tool_executions=" + strconv.Itoa(summary.ToolExecutionCount))
+		" tool_executions=" + strconv.Itoa(summary.ToolExecutionCount) +
+		" open_objectives=" + strconv.Itoa(summary.OpenObjectives) +
+		" ready_work=" + strconv.Itoa(summary.ReadyWorkItems) +
+		" claimed_work=" + strconv.Itoa(summary.ClaimedWorkItems))
+	if objectives, err := h.db.ListEnvironmentObjectives(env.ID, "", 6); err == nil && len(objectives) > 0 {
+		b.WriteString("objectives:\n")
+		for _, o := range objectives {
+			if o.Status == database.ObjectiveStatusAchieved || o.Status == database.ObjectiveStatusAbandoned {
+				continue
+			}
+			b.WriteString("- [" + o.ID + "] " + truncateContextText(o.Title, 160) + " (" + o.Status + ")\n")
+		}
+	}
+	if ready, err := h.db.ListEnvironmentWorkItems(env.ID, database.WorkItemFilter{ReadyOnly: true, Status: []string{database.WorkStatusOpen}, Limit: 6}, "", conversationID); err == nil && len(ready) > 0 {
+		b.WriteString("ready_work:\n")
+		for _, w := range ready {
+			b.WriteString("- [" + w.ID + "] " + truncateContextText(w.Title, 160) + " (" + w.Kind + ")\n")
+		}
+	}
+	if claimed, err := h.db.ListEnvironmentWorkItems(env.ID, database.WorkItemFilter{Status: []string{database.WorkStatusClaimed}, Limit: 6}, "", conversationID); err == nil && len(claimed) > 0 {
+		b.WriteString("claimed_work:\n")
+		for _, w := range claimed {
+			claim := "another conversation"
+			if w.ClaimedByConversation == conversationID {
+				claim = "this conversation"
+			}
+			b.WriteString("- [" + w.ID + "] " + truncateContextText(w.Title, 160) + " (" + claim + ")\n")
+		}
+	}
+	b.WriteString("retrieval: call environment_work to list or claim ready work; claim before working on an item. Call environment_context with kinds, query and token_budget for bounded, provenance-tagged memory instead of assuming this summary is complete. Work claimed by another conversation must be released or its lease must expire before you can take it.\n")
 	if investigations, err := h.db.ListEnvironmentInvestigations(env.ID); err == nil && len(investigations) > 0 {
 		b.WriteString("\ninvestigations:\n")
 		for i, inv := range investigations {

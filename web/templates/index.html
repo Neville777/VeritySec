@@ -1345,9 +1345,19 @@
                                         <div class="environment-panel-domains">
                                             <div class="environment-domain"><span class="environment-domain-label">System Memory</span><span id="env-facts" class="environment-domain-value">—</span><span class="environment-domain-unit">facts</span></div>
                                             <div class="environment-domain"><span class="environment-domain-label">Knowledge</span><span id="env-evidence" class="environment-domain-value">—</span><span class="environment-domain-unit">evidence</span><span id="env-vulns" class="environment-domain-value">—</span><span class="environment-domain-unit">vulns</span><span id="env-hypotheses" class="environment-domain-value">—</span><span class="environment-domain-unit">hypotheses</span></div>
-                                            <div class="environment-domain"><span class="environment-domain-label">Work</span><span id="env-investigations" class="environment-domain-value">—</span><span class="environment-domain-unit">active investigations</span><span id="env-steps" class="environment-domain-value">—</span><span class="environment-domain-unit">running steps</span></div>
+                                            <div class="environment-domain"><span class="environment-domain-label">Work</span><span id="env-investigations" class="environment-domain-value">—</span><span class="environment-domain-unit">active investigations</span><span id="env-objectives" class="environment-domain-value">—</span><span class="environment-domain-unit">open objectives</span><span id="env-ready-work" class="environment-domain-value">—</span><span class="environment-domain-unit">ready work</span></div>
                                             <div class="environment-domain"><span class="environment-domain-label">Capabilities</span><span id="env-executions" class="environment-domain-value">—</span><span class="environment-domain-unit">tool executions</span></div>
                                             <div class="environment-domain"><span class="environment-domain-label">Governance</span><span id="env-budget" class="environment-domain-value">—</span><span class="environment-domain-unit">active budget tokens</span></div>
+                                        </div>
+                                        <div class="environment-panel-section">
+                                            <div class="environment-panel-section-title">Work memory</div>
+                                            <div class="environment-panel-muted">Objectives and work items belong to this environment. A claim is held by one conversation with a lease; closing the chat does not close the work.</div>
+                                            <div id="environment-objectives-list" class="environment-panel-list"><span class="environment-panel-muted">No objectives.</span></div>
+                                            <div id="environment-work-list" class="environment-panel-list"><span class="environment-panel-muted">No open work items.</span></div>
+                                            <div class="environment-capability-form">
+                                                <input id="environment-work-title" placeholder="new work item title">
+                                                <button type="button" id="environment-work-create">Add work item</button>
+                                            </div>
                                         </div>
                                         <div class="environment-panel-section">
                                             <div class="environment-panel-section-title">Work accumulated here</div>
