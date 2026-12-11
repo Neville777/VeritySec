@@ -118,7 +118,13 @@ func (e *Executor) newToolCommand(ctx context.Context, name string, args []strin
 	if abs, err := filepath.Abs(workDir); err == nil {
 		workDir = abs
 	}
-	cleanup := func() { _ = os.RemoveAll(workDir) }
+	var envFile string
+	cleanup := func() {
+		_ = os.RemoveAll(workDir)
+		if envFile != "" {
+			_ = os.Remove(envFile)
+		}
+	}
 	var sharedDir, sharedRoot string
 	if convID := strings.TrimSpace(mcp.MCPConversationIDFromContext(ctx)); convID != "" {
 		// Same layout the agent uses: <cwd>/tmp/workspace/conversations/<id>.
@@ -140,6 +146,13 @@ func (e *Executor) newToolCommand(ctx context.Context, name string, args []strin
 		cleanup()
 		return nil, ctx, noop, terr
 	}
+	containerEnv := egressContainerEnv(mcp.ResolvedEnvironmentFromContext(ctx))
+	var envErr error
+	envFile, envErr = writeEgressEnvFile(runRoot, containerEnv)
+	if envErr != nil {
+		cleanup()
+		return nil, ctx, noop, envErr
+	}
 	dargs, err := sandbox.BuildRunArgs(sandbox.Options{
 		SharedDir:     sharedDir,
 		SharedRoot:    sharedRoot,
@@ -152,7 +165,7 @@ func (e *Executor) newToolCommand(ctx context.Context, name string, args []strin
 		PidsLimit:     e.toolExec.PidsLimit,
 		WorkDir:       workDir,
 		Argv:          append([]string{sandboxArgv0(name)}, args...),
-		Env:           egressContainerEnv(mcp.ResolvedEnvironmentFromContext(ctx)),
+		EnvFile:       envFile,
 	})
 	if err != nil {
 		cleanup()

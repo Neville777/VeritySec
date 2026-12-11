@@ -69,6 +69,23 @@ type DB struct {
 	vulnerabilityCreatedHook func(*Vulnerability)
 	reservationMu            sync.Mutex
 	auditMu                  sync.Mutex
+	secretKey                string // encrypts sensitive profile fields at rest
+}
+
+// SetSecretKey configures the key used to encrypt sensitive values at rest.
+// An empty key keeps them plaintext (development/tests).
+func (db *DB) SetSecretKey(secret string) {
+	if db == nil {
+		return
+	}
+	db.secretKey = strings.TrimSpace(secret)
+}
+
+func (db *DB) secretKeyFor(scope string) string {
+	if db == nil || db.secretKey == "" {
+		return ""
+	}
+	return db.secretKey + "|" + scope
 }
 
 // startPassiveCheckpointLoop starts the background PASSIVE checkpoint loop.

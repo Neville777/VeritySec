@@ -257,6 +257,7 @@ func (db *DB) initEnvironmentGovernance() error {
 		{"environment_approvals", "capability_version", "INTEGER NOT NULL DEFAULT 0"},
 		{"environment_approvals", "request_key", "TEXT NOT NULL DEFAULT ''"},
 		{"environment_approvals", "used_by_execution_id", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_approvals", "egress_version", "INTEGER NOT NULL DEFAULT 0"},
 		{"environment_audit_events", "prev_hash", "TEXT NOT NULL DEFAULT ''"},
 		{"environment_audit_events", "hash", "TEXT NOT NULL DEFAULT ''"},
 	} {

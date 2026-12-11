@@ -32,11 +32,11 @@ func TestEnvironmentApprovalBoundToRequestContext(t *testing.T) {
 	now := time.Now().UTC()
 	hash := HashApprovalArguments(map[string]interface{}{"target": "example.test"})
 
-	first, created, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "http_probe", hash, 3, 1, now, time.Hour)
+	first, created, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "http_probe", hash, 3, 1, 0, now, time.Hour)
 	if err != nil || !created {
 		t.Fatalf("first request created=%v err=%v", created, err)
 	}
-	again, created, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "http_probe", hash, 3, 1, now, time.Hour)
+	again, created, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "http_probe", hash, 3, 1, 0, now, time.Hour)
 	if err != nil || created || again.ID != first.ID {
 		t.Fatalf("identical request should reuse: id=%s created=%v err=%v", again.ID, created, err)
 	}
@@ -45,11 +45,11 @@ func TestEnvironmentApprovalBoundToRequestContext(t *testing.T) {
 	}
 
 	// A different capability version (quarantine/re-trust) cannot replay it.
-	ok, _, err := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "http_probe", hash, 3, 2, "exec-1", now)
+	ok, _, err := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "http_probe", hash, 3, 2, 0, "exec-1", now)
 	if err != nil || ok {
 		t.Fatalf("changed capability version consumed an old approval: ok=%v err=%v", ok, err)
 	}
-	fresh, _, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "http_probe", hash, 3, 2, now, time.Hour)
+	fresh, _, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "http_probe", hash, 3, 2, 0, now, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,13 +60,13 @@ func TestEnvironmentApprovalBoundToRequestContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A different requester or conversation cannot use it either.
-	if ok, _, _ := db.ConsumeEnvironmentApproval(envID, convID, "user-b", "http_probe", hash, 3, 2, "exec-x", now); ok {
+	if ok, _, _ := db.ConsumeEnvironmentApproval(envID, convID, "user-b", "http_probe", hash, 3, 2, 0, "exec-x", now); ok {
 		t.Fatal("another user consumed the approval")
 	}
-	if ok, _, _ := db.ConsumeEnvironmentApproval(envID, "other-conv", "user-a", "http_probe", hash, 3, 2, "exec-x", now); ok {
+	if ok, _, _ := db.ConsumeEnvironmentApproval(envID, "other-conv", "user-a", "http_probe", hash, 3, 2, 0, "exec-x", now); ok {
 		t.Fatal("another conversation consumed the approval")
 	}
-	ok, used, err := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "http_probe", hash, 3, 2, "exec-2", now)
+	ok, used, err := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "http_probe", hash, 3, 2, 0, "exec-2", now)
 	if err != nil || !ok || used.UsedByExecutionID != "exec-2" {
 		t.Fatalf("matching approval should be consumed: ok=%v used=%+v err=%v", ok, used, err)
 	}
@@ -76,7 +76,7 @@ func TestEnvironmentApprovalConsumedOnceConcurrently(t *testing.T) {
 	db, envID, convID := approvalFixture(t)
 	now := time.Now().UTC()
 	hash := HashApprovalArguments(map[string]interface{}{"url": "http://127.0.0.1"})
-	req, _, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "curl", hash, 1, 0, now, time.Hour)
+	req, _, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "curl", hash, 1, 0, 0, now, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestEnvironmentApprovalConsumedOnceConcurrently(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			ok, _, _ := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "curl", hash, 1, 0, "exec-"+string(rune('a'+i)), now)
+			ok, _, _ := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "curl", hash, 1, 0, 0, "exec-"+string(rune('a'+i)), now)
 			results[i] = ok
 		}(i)
 	}
@@ -109,7 +109,7 @@ func TestEnvironmentApprovalConsumedOnceConcurrently(t *testing.T) {
 func TestEnvironmentApprovalExpires(t *testing.T) {
 	db, envID, convID := approvalFixture(t)
 	now := time.Now().UTC()
-	req, _, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "nmap", "h", 1, 0, now, time.Minute)
+	req, _, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "nmap", "h", 1, 0, 0, now, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestEnvironmentApprovalExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	later := now.Add(2 * time.Minute)
-	if ok, _, _ := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "nmap", "h", 1, 0, "exec", later); ok {
+	if ok, _, _ := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "nmap", "h", 1, 0, 0, "exec", later); ok {
 		t.Fatal("expired approval was consumed")
 	}
 }
@@ -129,7 +129,7 @@ func TestApprovalSupersededByPolicyVersionChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy, _ := db.GetEnvironmentPolicy(envID)
-	req, _, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "nmap", "h", policy.Version, 0, now, time.Hour)
+	req, _, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "nmap", "h", policy.Version, 0, 0, now, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,10 +140,10 @@ func TestApprovalSupersededByPolicyVersionChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	newPolicy, _ := db.GetEnvironmentPolicy(envID)
-	if ok, _, _ := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "nmap", "h", newPolicy.Version, 0, "exec", now); ok {
+	if ok, _, _ := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "nmap", "h", newPolicy.Version, 0, 0, "exec", now); ok {
 		t.Fatal("approval granted under an older policy version was consumed")
 	}
-	fresh, _, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "nmap", "h", newPolicy.Version, 0, now, time.Hour)
+	fresh, _, err := db.RequestEnvironmentApproval(envID, convID, "user-a", "nmap", "h", newPolicy.Version, 0, 0, now, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestApprovalSupersededByPolicyVersionChange(t *testing.T) {
 	if err := db.ApproveForTest(fresh.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _, err := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "nmap", "h", newPolicy.Version, 0, "exec", now); err != nil || !ok {
+	if ok, _, err := db.ConsumeEnvironmentApproval(envID, convID, "user-a", "nmap", "h", newPolicy.Version, 0, 0, "exec", now); err != nil || !ok {
 		t.Fatalf("fresh approval should consume: %v", err)
 	}
 }

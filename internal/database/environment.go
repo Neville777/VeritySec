@@ -1025,5 +1025,8 @@ func (db *DB) RemoveEnvironmentMember(environmentID, userID string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errors.New("member not found")
 	}
+	if _, err := db.invalidateEnvironmentApprovalsForMember(environmentID, userID, "system:membership"); err != nil {
+		return err
+	}
 	return nil
 }

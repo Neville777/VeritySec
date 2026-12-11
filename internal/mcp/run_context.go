@@ -138,6 +138,7 @@ type ResolvedEnvironment struct {
 	EgressDNS         string
 	EgressBind        string
 	EgressProxychains string
+	EgressExpectedIPs []string
 }
 
 // WithResolvedEnvironment attaches an empty holder for the authorizer.

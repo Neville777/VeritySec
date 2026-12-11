@@ -137,6 +137,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 			return nil, fmt.Errorf("failed to initialize database: %w", sqliteErr)
 		}
 	}
+	db.SetSecretKey(cfg.Security.SecretKey)
 	multiagent.ModelCallUsageSink = func(conversationID string, callIndex int, usage *schema.TokenUsage, manifestJSON string, costUSD *float64) {
 		if err := db.RecordModelCallUsageCost(conversationID, callIndex, usage, manifestJSON, costUSD); err != nil {
 			log.Logger.Warn("failed to record model call usage", zap.Error(err))

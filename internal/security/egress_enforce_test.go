@@ -76,8 +76,29 @@ func TestEgressContainerEnvCarriesProfileAndNothingElse(t *testing.T) {
 	}
 }
 
-func TestContainerExecutionReceivesEgressEnv(t *testing.T) {
-	out := fakeDocker(t)
+func TestContainerExecutionReceivesEgressThroughEnvFile(t *testing.T) {
+	orig := commandBuilder
+	defer func() { commandBuilder = orig }()
+	var argv []string
+	var envFileBody string
+	var envFilePath string
+	commandBuilder = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if name != "docker" {
+			t.Fatalf("unexpected command %q", name)
+		}
+		argv = append([]string{name}, args...)
+		for i, arg := range args {
+			if arg == "--env-file" && i+1 < len(args) {
+				envFilePath = args[i+1]
+				body, err := os.ReadFile(envFilePath)
+				if err != nil {
+					t.Fatalf("read env file: %v", err)
+				}
+				envFileBody = string(body)
+			}
+		}
+		return exec.CommandContext(ctx, "true")
+	}
 	e := newSandboxTestExecutor(t, "curl", []string{"-sS", "https://example.com"}, dockerCfg())
 	e.toolExec.Network = "host"
 	e.toolIndex["t1"].Network = "tcp_proxy"
@@ -88,15 +109,49 @@ func TestContainerExecutionReceivesEgressEnv(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("unexpected: %v %+v", err, res)
 	}
-	body, rerr := os.ReadFile(out)
-	if rerr != nil {
-		t.Fatalf("fake docker did not run: %v", rerr)
+	if envFileBody == "" {
+		t.Fatalf("container did not receive an env file: %v", argv)
 	}
-	args := "\n" + string(body) + "\n"
-	for _, want := range []string{"--env", "HTTP_PROXY=socks5://user:secret@127.0.0.1:1080", "HTTPS_PROXY=socks5://user:secret@127.0.0.1:1080", "NO_PROXY=localhost,127.0.0.1,::1", "VERITYSEC_EGRESS_ENVIRONMENT=env-1"} {
-		if !strings.Contains(args, want) {
-			t.Errorf("missing %q in docker args:\n%s", want, body)
+	for _, want := range []string{
+		"HTTP_PROXY=socks5://user:secret@127.0.0.1:1080",
+		"HTTPS_PROXY=socks5://user:secret@127.0.0.1:1080",
+		"NO_PROXY=localhost,127.0.0.1,::1",
+		"VERITYSEC_EGRESS_ENVIRONMENT=env-1",
+	} {
+		if !strings.Contains(envFileBody, want) {
+			t.Errorf("missing %q in env file:\n%s", want, envFileBody)
 		}
+	}
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, "--env-file") {
+		t.Fatalf("docker argv lacks --env-file: %v", argv)
+	}
+	if strings.Contains(joined, "secret") {
+		t.Errorf("credential leaked into docker argv: %v", argv)
+	}
+	if info, statErr := os.Stat(envFilePath); statErr == nil && info.Mode().Perm() != 0o600 {
+		t.Errorf("env file mode = %o", info.Mode().Perm())
+	}
+	if _, statErr := os.Stat(envFilePath); !os.IsNotExist(statErr) {
+		t.Errorf("env file survived cleanup: %v", statErr)
+	}
+}
+
+func TestWriteEgressEnvFileIsPrivateAndCleaned(t *testing.T) {
+	dir := t.TempDir()
+	path, err := writeEgressEnvFile(dir, map[string]string{"HTTP_PROXY": "socks5://u:p@127.0.0.1:1080"})
+	if err != nil || path == "" {
+		t.Fatalf("write: %q %v", path, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %o", info.Mode().Perm())
+	}
+	if _, err := writeEgressEnvFile(dir, map[string]string{"OK": "line1\nline2"}); err == nil || !strings.Contains(err.Error(), "newline") {
+		t.Fatalf("newline value should be rejected: %v", err)
 	}
 }
 

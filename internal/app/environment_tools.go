@@ -247,10 +247,11 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 		fmt.Fprintf(&b, "- bind address: %s\n", firstCapabilityText(profile.BindAddress))
 		fmt.Fprintf(&b, "- callback host: %s\n", firstCapabilityText(profile.CallbackHost))
 		fmt.Fprintf(&b, "- proxychains config: %s\n", firstCapabilityText(profile.ProxychainsConf))
+		fmt.Fprintf(&b, "- expected egress IPs: %s\n", firstCapabilityText(strings.Join(profile.ExpectedIPs, ", ")))
 		if profile.Notes != "" {
 			fmt.Fprintf(&b, "- notes: %s\n", truncateRunes(profile.Notes, 300))
 		}
-		b.WriteString("HTTP-aware tools inherit the proxy variables automatically, including inside tool containers. Raw-socket tools need proxychains4 -f <proxychains_conf> and are refused when a proxy is set without one. Every profiled execution pins this exact revision and probes the observed public IP from its own execution boundary; the result is recorded as a verification, not assumed from the configuration.")
+		b.WriteString("HTTP-aware tools inherit the proxy variables automatically, including inside tool containers. Raw-socket tools need proxychains4 -f <proxychains_conf> and are refused when a proxy is set without one. Every profiled execution pins this exact revision and probes the observed public IP from its own execution boundary. Results are recorded as observed (no expected IP set), matched or mismatched against expected_ips, or verification_failed.")
 		verifications, _ := db.ListEgressVerifications(env.ID, "", 5)
 		if len(verifications) == 0 {
 			b.WriteString("\n\nNo execution has been verified against this profile yet. The next profiled execution records the observed source IP.")
@@ -260,9 +261,11 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 				if index >= 3 {
 					break
 				}
-				state := "verification_failed"
-				if verification.Status == database.EgressVerificationVerified {
-					state = "verified"
+				state := verification.Status
+				switch state {
+				case database.EgressVerificationMatched, database.EgressVerificationObserved, database.EgressVerificationMismatched, database.EgressVerificationFailed:
+				default:
+					state = "unknown"
 				}
 				fmt.Fprintf(&b, "\n- %s %s via %s", verification.CreatedAt.UTC().Format(time.RFC3339), state, firstCapabilityText(verification.Method))
 				if verification.ObservedIP != "" {

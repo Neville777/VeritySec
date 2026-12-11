@@ -327,10 +327,17 @@ func (db *DB) QuarantineEnvironmentCapability(environmentID, toolName, reason, a
 	next.State = CapabilityStateQuarantined
 	next.Reason = strings.TrimSpace(reason)
 	next.UpdatedBy = actor
-	return db.capabilityTransition(environmentID, toolName,
+	updated, err := db.capabilityTransition(environmentID, toolName,
 		[]string{CapabilityStateDiscovered, CapabilityStateInstalled, CapabilityStateValidating,
 			CapabilityStateUnverified, CapabilityStateVerified, CapabilityStateApproved, CapabilityStateActive},
 		next, "capability.quarantined")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.InvalidateEnvironmentApprovalsForTool(environmentID, toolName, "capability quarantined", actor); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // RestoreEnvironmentCapability returns a quarantined capability to the state it
@@ -362,11 +369,18 @@ func (db *DB) RevokeEnvironmentCapability(environmentID, toolName, reason, actor
 	next.State = CapabilityStateRevoked
 	next.Reason = strings.TrimSpace(reason)
 	next.UpdatedBy = actor
-	return db.capabilityTransition(environmentID, toolName,
+	updated, err := db.capabilityTransition(environmentID, toolName,
 		[]string{CapabilityStateDiscovered, CapabilityStateInstalled, CapabilityStateValidating,
 			CapabilityStateUnverified, CapabilityStateVerified, CapabilityStateApproved, CapabilityStateActive,
 			CapabilityStateQuarantined},
 		next, "capability.revoked")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.InvalidateEnvironmentApprovalsForTool(environmentID, toolName, "capability revoked", actor); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // ReplaceEnvironmentCapability revokes the current revision and discovers a new

@@ -34,6 +34,7 @@ func environmentEgressObserver(db *database.DB, logger *zap.Logger) security.Egr
 			DNSResolver:     egress.EgressDNS,
 			BindAddress:     egress.EgressBind,
 			ProxychainsConf: egress.EgressProxychains,
+			ExpectedIPs:     egress.EgressExpectedIPs,
 			Runtime:         boundary.Runtime,
 			Image:           boundary.Image,
 			Network:         boundary.Network,
@@ -83,8 +84,14 @@ func verifyExecutionEgress(ctx context.Context, db *database.DB, logger *zap.Log
 	status := database.EgressVerificationFailed
 	event := "egress.verification_failed"
 	if result.Verified {
-		status = database.EgressVerificationVerified
-		event = "egress.verified"
+		switch {
+		case len(snapshot.ExpectedIPs) == 0:
+			status, event = database.EgressVerificationObserved, "egress.observed"
+		case database.EgressIPMatches(snapshot.ExpectedIPs, result.ObservedIP):
+			status, event = database.EgressVerificationMatched, "egress.matched"
+		default:
+			status, event = database.EgressVerificationMismatched, "egress.mismatched"
+		}
 	}
 	if err := db.RecordEgressVerification(&database.EgressVerification{
 		ExecutionID:    executionID,
@@ -109,6 +116,8 @@ func verifyExecutionEgress(ctx context.Context, db *database.DB, logger *zap.Log
 		"runtime":      snapshot.Runtime,
 		"method":       result.Method,
 		"observed_ip":  result.ObservedIP,
+		"expected_ips": snapshot.ExpectedIPs,
+		"status":       status,
 	})
 	_ = db.AppendEnvironmentAudit(environmentID, actor, event, toolName, string(detail))
 }

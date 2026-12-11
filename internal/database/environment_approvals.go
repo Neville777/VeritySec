@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -39,6 +40,7 @@ type EnvironmentApproval struct {
 	ArgumentsHash     string     `json:"arguments_hash"`
 	PolicyVersion     int        `json:"policy_version"`
 	CapabilityVersion int        `json:"capability_version"`
+	EgressVersion     int        `json:"egress_version"`
 	RequestKey        string     `json:"request_key"`
 	Status            string     `json:"status"`
 	RequestedAt       time.Time  `json:"requested_at"`
@@ -52,7 +54,7 @@ type EnvironmentApproval struct {
 
 const environmentApprovalCols = `id, environment_id, conversation_id, requested_by, tool_name, arguments_hash,
 	policy_version, capability_version, request_key, status, requested_at, expires_at, decided_at, decided_by,
-	decision_reason, used_at, used_by_execution_id`
+	decision_reason, used_at, used_by_execution_id, egress_version`
 
 func scanEnvironmentApproval(r rowScanner) (*EnvironmentApproval, error) {
 	var a EnvironmentApproval
@@ -60,7 +62,7 @@ func scanEnvironmentApproval(r rowScanner) (*EnvironmentApproval, error) {
 	var dec, used sql.NullString
 	if err := r.Scan(&a.ID, &a.EnvironmentID, &a.ConversationID, &a.RequestedBy, &a.ToolName, &a.ArgumentsHash,
 		&a.PolicyVersion, &a.CapabilityVersion, &a.RequestKey, &a.Status, &req, &exp, &dec, &a.DecidedBy,
-		&a.DecisionReason, &used, &a.UsedByExecutionID); err != nil {
+		&a.DecisionReason, &used, &a.UsedByExecutionID, &a.EgressVersion); err != nil {
 		return nil, err
 	}
 	a.RequestedAt, _ = ParseRFC3339Time(req)
@@ -76,9 +78,9 @@ func scanEnvironmentApproval(r rowScanner) (*EnvironmentApproval, error) {
 	return &a, nil
 }
 
-func environmentApprovalRequestKey(environmentID, conversationID, requestedBy, tool, argsHash string, policyVersion, capabilityVersion int) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d",
-		environmentID, conversationID, requestedBy, tool, argsHash, policyVersion, capabilityVersion)))
+func environmentApprovalRequestKey(environmentID, conversationID, requestedBy, tool, argsHash string, policyVersion, capabilityVersion, egressVersion int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d\x00%d",
+		environmentID, conversationID, requestedBy, tool, argsHash, policyVersion, capabilityVersion, egressVersion)))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -96,10 +98,10 @@ func (db *DB) EnvironmentCapabilityVersion(environmentID, toolName string) int {
 // RequestEnvironmentApproval returns the existing pending, unexpired request
 // for the same bound request, or creates one. A retry with identical request
 // context does not duplicate rows.
-func (db *DB) RequestEnvironmentApproval(environmentID, conversationID, requestedBy, tool, argsHash string, policyVersion, capabilityVersion int, now time.Time, ttl time.Duration) (*EnvironmentApproval, bool, error) {
+func (db *DB) RequestEnvironmentApproval(environmentID, conversationID, requestedBy, tool, argsHash string, policyVersion, capabilityVersion, egressVersion int, now time.Time, ttl time.Duration) (*EnvironmentApproval, bool, error) {
 	environmentID = strings.TrimSpace(environmentID)
 	tool = strings.TrimSpace(tool)
-	key := environmentApprovalRequestKey(environmentID, strings.TrimSpace(conversationID), strings.TrimSpace(requestedBy), tool, argsHash, policyVersion, capabilityVersion)
+	key := environmentApprovalRequestKey(environmentID, strings.TrimSpace(conversationID), strings.TrimSpace(requestedBy), tool, argsHash, policyVersion, capabilityVersion, egressVersion)
 	if environmentID == "" || tool == "" {
 		return nil, false, errors.New("environment_id and tool_name are required")
 	}
@@ -107,32 +109,41 @@ func (db *DB) RequestEnvironmentApproval(environmentID, conversationID, requeste
 		ttl = environmentApprovalTTL
 	}
 	db.auditMu.Lock()
-	defer db.auditMu.Unlock()
 	row := db.QueryRow(`SELECT `+environmentApprovalCols+` FROM environment_approvals
 		WHERE environment_id=? AND request_key=? AND status='pending'
 		AND strftime('%s', expires_at) > strftime('%s', ?) ORDER BY requested_at DESC LIMIT 1`,
 		environmentID, key, formatSQLiteUTC(now))
 	if a, err := scanEnvironmentApproval(row); err == nil {
+		db.auditMu.Unlock()
 		return a, false, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
+		db.auditMu.Unlock()
 		return nil, false, err
 	}
 	// A request with a changed context supersedes older decisions for the same
 	// call; they must not remain usable.
-	_, _ = db.Exec(`UPDATE environment_approvals SET status='invalidated', decision_reason='superseded by a newer request'
+	superseded, _ := db.Exec(`UPDATE environment_approvals SET status='invalidated', decision_reason='superseded by a newer request'
 		WHERE environment_id=? AND conversation_id=? AND tool_name=? AND status IN ('pending','approved')
 		AND used_at IS NULL AND request_key<>?`, environmentID, strings.TrimSpace(conversationID), tool, key)
 	a := &EnvironmentApproval{ID: uuid.NewString(), EnvironmentID: environmentID, ConversationID: strings.TrimSpace(conversationID),
 		RequestedBy: strings.TrimSpace(requestedBy), ToolName: tool, ArgumentsHash: argsHash,
-		PolicyVersion: policyVersion, CapabilityVersion: capabilityVersion, RequestKey: key,
+		PolicyVersion: policyVersion, CapabilityVersion: capabilityVersion, EgressVersion: egressVersion, RequestKey: key,
 		Status: EnvironmentApprovalPending, RequestedAt: now.UTC(), ExpiresAt: now.Add(ttl).UTC()}
 	if _, err := db.Exec(`INSERT INTO environment_approvals
-		(id, environment_id, conversation_id, requested_by, tool_name, arguments_hash, policy_version, capability_version, request_key, status, requested_at, expires_at)
-		VALUES (?,?,?,?,?,?,?,?,?, 'pending', ?, ?)`,
+		(id, environment_id, conversation_id, requested_by, tool_name, arguments_hash, policy_version, capability_version, request_key, status, requested_at, expires_at, egress_version)
+		VALUES (?,?,?,?,?,?,?,?,?, 'pending', ?, ?, ?)`,
 		a.ID, a.EnvironmentID, a.ConversationID, a.RequestedBy, a.ToolName, a.ArgumentsHash,
 		a.PolicyVersion, a.CapabilityVersion, a.RequestKey,
-		formatSQLiteUTC(a.RequestedAt), formatSQLiteUTC(a.ExpiresAt)); err != nil {
+		formatSQLiteUTC(a.RequestedAt), formatSQLiteUTC(a.ExpiresAt), a.EgressVersion); err != nil {
+		db.auditMu.Unlock()
 		return nil, false, err
+	}
+	db.auditMu.Unlock()
+	if n, _ := superseded.RowsAffected(); n > 0 {
+		detail, _ := json.Marshal(map[string]interface{}{
+			"count": n, "tool": tool, "egress_version": egressVersion, "policy_version": policyVersion, "capability_version": capabilityVersion,
+		})
+		_ = db.AppendEnvironmentAudit(environmentID, strings.TrimSpace(requestedBy), "approval.invalidated", tool, string(detail))
 	}
 	return a, true, nil
 }
@@ -140,10 +151,10 @@ func (db *DB) RequestEnvironmentApproval(environmentID, conversationID, requeste
 // ConsumeEnvironmentApproval atomically uses one approved, unexpired, unused
 // request that matches the full request key. Approvals for a different request
 // context are invalidated. Each approval authorizes exactly one execution.
-func (db *DB) ConsumeEnvironmentApproval(environmentID, conversationID, requestedBy, tool, argsHash string, policyVersion, capabilityVersion int, executionID string, now time.Time) (bool, *EnvironmentApproval, error) {
+func (db *DB) ConsumeEnvironmentApproval(environmentID, conversationID, requestedBy, tool, argsHash string, policyVersion, capabilityVersion, egressVersion int, executionID string, now time.Time) (bool, *EnvironmentApproval, error) {
 	environmentID = strings.TrimSpace(environmentID)
 	tool = strings.TrimSpace(tool)
-	key := environmentApprovalRequestKey(environmentID, strings.TrimSpace(conversationID), strings.TrimSpace(requestedBy), tool, argsHash, policyVersion, capabilityVersion)
+	key := environmentApprovalRequestKey(environmentID, strings.TrimSpace(conversationID), strings.TrimSpace(requestedBy), tool, argsHash, policyVersion, capabilityVersion, egressVersion)
 	db.auditMu.Lock()
 	defer db.auditMu.Unlock()
 	ts := formatSQLiteUTC(now)
@@ -262,4 +273,57 @@ func (db *DB) EnvironmentRunningExecutions(environmentID string) int {
 		return 0
 	}
 	return n
+}
+
+// invalidateEnvironmentApprovals revokes pending and approved-but-unused
+// approvals so a decision cannot survive a capability or membership change.
+// Empty toolName or requestedBy means "any".
+func (db *DB) invalidateEnvironmentApprovals(environmentID, toolName, requestedBy, reason, actor string) (int, error) {
+	environmentID = strings.TrimSpace(environmentID)
+	if environmentID == "" {
+		return 0, errors.New("environment_id is required")
+	}
+	query := `UPDATE environment_approvals SET status='invalidated', decision_reason=?
+		WHERE environment_id=? AND status IN ('pending','approved') AND used_at IS NULL`
+	args := []interface{}{strings.TrimSpace(reason), environmentID}
+	if tool := strings.TrimSpace(toolName); tool != "" {
+		query += ` AND tool_name=?`
+		args = append(args, tool)
+	}
+	if user := strings.TrimSpace(requestedBy); user != "" {
+		query += ` AND requested_by=?`
+		args = append(args, user)
+	}
+	db.auditMu.Lock()
+	res, err := db.Exec(query, args...)
+	db.auditMu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		detail, _ := json.Marshal(map[string]interface{}{
+			"count": n, "tool": strings.TrimSpace(toolName), "requested_by": strings.TrimSpace(requestedBy), "reason": strings.TrimSpace(reason),
+		})
+		if err := db.AppendEnvironmentAudit(environmentID, actor, "approval.invalidated", strings.TrimSpace(toolName), string(detail)); err != nil {
+			return int(n), err
+		}
+	}
+	return int(n), nil
+}
+
+// InvalidateEnvironmentApprovals revokes every outstanding approval in an
+// environment (for example when an administrator revokes broad access).
+func (db *DB) InvalidateEnvironmentApprovals(environmentID, reason, actor string) (int, error) {
+	return db.invalidateEnvironmentApprovals(environmentID, "", "", reason, actor)
+}
+
+// InvalidateEnvironmentApprovalsForTool revokes outstanding approvals for one
+// capability revision change (quarantine, revoke, replace).
+func (db *DB) InvalidateEnvironmentApprovalsForTool(environmentID, toolName, reason, actor string) (int, error) {
+	return db.invalidateEnvironmentApprovals(environmentID, toolName, "", reason, actor)
+}
+
+func (db *DB) invalidateEnvironmentApprovalsForMember(environmentID, userID, actor string) (int, error) {
+	return db.invalidateEnvironmentApprovals(environmentID, "", userID, "membership revoked", actor)
 }

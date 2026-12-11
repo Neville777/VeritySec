@@ -3,6 +3,8 @@ package security
 import (
 	"context"
 	"fmt"
+	"os"
+	"sort"
 	"strings"
 
 	"veritysec/internal/mcp"
@@ -104,4 +106,50 @@ func egressContainerEnv(egress *mcp.ResolvedEnvironment) map[string]string {
 		return nil
 	}
 	return env
+}
+
+// writeEgressEnvFile writes the container environment to a 0600 file so proxy
+// credentials appear in docker's --env-file path, not in the argument list.
+func writeEgressEnvFile(dir string, env map[string]string) (string, error) {
+	if len(env) == 0 {
+		return "", nil
+	}
+	file, err := os.CreateTemp(dir, ".egress-env-*")
+	if err != nil {
+		return "", fmt.Errorf("sandbox: create egress env file: %w", err)
+	}
+	path := file.Name()
+	keys := make([]string, 0, len(env))
+	for key := range env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, key := range keys {
+		value := env[key]
+		if strings.ContainsAny(value, "\r\n\x00") {
+			_ = file.Close()
+			_ = os.Remove(path)
+			return "", fmt.Errorf("sandbox: egress env %s contains a newline or NUL", key)
+		}
+		b.WriteString(key)
+		b.WriteString("=")
+		b.WriteString(value)
+		b.WriteString("\n")
+	}
+	if _, err := file.WriteString(b.String()); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("sandbox: write egress env file: %w", err)
+	}
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("sandbox: protect egress env file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("sandbox: close egress env file: %w", err)
+	}
+	return path, nil
 }

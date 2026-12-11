@@ -336,6 +336,7 @@ func authorizeEnvironmentToolUse(ctx context.Context, db *database.DB, toolName 
 				ref.EgressDNS = snapshot.DNSResolver
 				ref.EgressBind = snapshot.BindAddress
 				ref.EgressProxychains = snapshot.ProxychainsConf
+				ref.EgressExpectedIPs = snapshot.ExpectedIPs
 				if !database.EnvironmentMetadataTool(toolName) {
 					detail, _ := json.Marshal(map[string]interface{}{
 						"execution_id": executionID, "profile": pin.ProfileName, "version": pin.ProfileVersion,
@@ -345,13 +346,19 @@ func authorizeEnvironmentToolUse(ctx context.Context, db *database.DB, toolName 
 				goto environmentPolicy
 			}
 		}
-		if egress, eerr := db.GetEnvironmentEgress(envID); eerr == nil && egress != nil {
+		egress, eerr := db.GetEnvironmentEgress(envID)
+		if eerr != nil {
+			recordExecutionDecision(db, envID, principal.UserID, "execution.denied", executionID, toolName, "egress profile unreadable")
+			return fmt.Errorf("environment egress profile could not be read: %w", eerr)
+		}
+		if egress != nil {
 			ref.EgressProfile = egress.Name
 			ref.EgressVersion = egress.Version
 			ref.EgressProxy = egress.ProxyURL
 			ref.EgressDNS = egress.DNSResolver
 			ref.EgressBind = egress.BindAddress
 			ref.EgressProxychains = egress.ProxychainsConf
+			ref.EgressExpectedIPs = egress.ExpectedIPs
 			if !database.EnvironmentMetadataTool(toolName) {
 				detail, _ := json.Marshal(map[string]interface{}{
 					"execution_id": executionID, "profile": egress.Name, "version": egress.Version,
@@ -380,7 +387,11 @@ environmentPolicy:
 		slotHeld = true
 	}
 	if strings.EqualFold(policy.ApprovalMode, database.EnvironmentApprovalRequired) && !database.EnvironmentMetadataTool(toolName) {
-		if err := authorizeEnvironmentApproval(ctx, db, envID, conversationID, principal, toolName, args, policy, executionID); err != nil {
+		egressVersion := 0
+		if ref := mcp.ResolvedEnvironmentFromContext(ctx); ref != nil {
+			egressVersion = ref.EgressVersion
+		}
+		if err := authorizeEnvironmentApproval(ctx, db, envID, conversationID, principal, toolName, args, policy, egressVersion, executionID); err != nil {
 			// A held approval never reaches dispatch, so no completion hook
 			// will run. Give the concurrency slot back immediately.
 			if slotHeld {
@@ -441,12 +452,12 @@ func resolveExecutionEnvironment(ctx context.Context, db *database.DB, principal
 
 // authorizeEnvironmentApproval consumes an approval bound to this exact
 // execution request or records a pending one and holds the call.
-func authorizeEnvironmentApproval(ctx context.Context, db *database.DB, environmentID, conversationID string, principal authctx.Principal, toolName string, args map[string]interface{}, policy *database.EnvironmentPolicy, executionID string) error {
+func authorizeEnvironmentApproval(ctx context.Context, db *database.DB, environmentID, conversationID string, principal authctx.Principal, toolName string, args map[string]interface{}, policy *database.EnvironmentPolicy, egressVersion int, executionID string) error {
 	now := time.Now().UTC()
 	hash := database.HashApprovalArguments(args)
 	capabilityVersion := db.EnvironmentCapabilityVersion(environmentID, toolName)
 	ok, approval, err := db.ConsumeEnvironmentApproval(environmentID, conversationID, principal.UserID, toolName, hash,
-		policy.Version, capabilityVersion, executionID, now)
+		policy.Version, capabilityVersion, egressVersion, executionID, now)
 	if err != nil {
 		recordExecutionDecision(db, environmentID, principal.UserID, "execution.denied", executionID, toolName, "approval lookup failed")
 		return fmt.Errorf("failed to check environment approval: %w", err)
@@ -456,14 +467,20 @@ func authorizeEnvironmentApproval(ctx context.Context, db *database.DB, environm
 		return nil
 	}
 	req, created, err := db.RequestEnvironmentApproval(environmentID, conversationID, principal.UserID, toolName, hash,
-		policy.Version, capabilityVersion, now, 30*time.Minute)
+		policy.Version, capabilityVersion, egressVersion, now, 30*time.Minute)
 	if err != nil {
 		return fmt.Errorf("failed to request environment approval: %w", err)
 	}
 	if created {
-		_ = db.AppendEnvironmentAudit(environmentID, principal.UserID, "approval.requested", req.ID, `{"tool":"`+toolName+`"}`)
+		detail, _ := json.Marshal(map[string]interface{}{
+			"tool": toolName, "egress_version": egressVersion, "capability_version": capabilityVersion, "policy_version": policy.Version,
+		})
+		_ = db.AppendEnvironmentAudit(environmentID, principal.UserID, "approval.requested", req.ID, string(detail))
 	}
 	recordExecutionDecision(db, environmentID, principal.UserID, "execution.denied", executionID, toolName, "approval required "+req.ID)
+	if egressVersion > 0 {
+		return fmt.Errorf("approval required: %s; this call is bound to egress revision %d, so changing the environment egress profile requires a new approval. Approve it in the environment governance view, then retry with identical arguments", req.ID, egressVersion)
+	}
 	return fmt.Errorf("approval required: %s; a person must approve this %s call in the environment governance view, then retry with identical arguments", req.ID, toolName)
 }
 

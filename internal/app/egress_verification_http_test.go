@@ -114,7 +114,7 @@ func TestEgressVerificationsThroughRealRouter(t *testing.T) {
 	}
 	if err := writer.RecordEgressVerification(&database.EgressVerification{
 		ExecutionID: "exec-http-1", EnvironmentID: envID, ProfileName: "lab", ProfileVersion: 2,
-		Status: database.EgressVerificationVerified, Method: "docker-curl", ObservedIP: "203.0.113.77",
+		Status: database.EgressVerificationObserved, Method: "docker-curl", ObservedIP: "203.0.113.77",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestEgressVerificationsThroughRealRouter(t *testing.T) {
 		t.Fatalf("expected one verification: %v", list)
 	}
 	item := items[0].(map[string]interface{})
-	if item["observed_ip"] != "203.0.113.77" || item["status"] != "verified" || item["execution_id"] != "exec-http-1" {
+	if item["observed_ip"] != "203.0.113.77" || item["status"] != "observed" || item["execution_id"] != "exec-http-1" {
 		t.Fatalf("unexpected verification: %v", item)
 	}
 	code, filtered := call("GET", "/api/environments/"+envID+"/egress/verifications?execution_id=exec-http-1", admin, nil)

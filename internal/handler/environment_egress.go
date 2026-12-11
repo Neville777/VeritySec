@@ -25,14 +25,15 @@ func (h *ProjectHandler) GetEnvironmentEgress(c *gin.Context) {
 }
 
 type environmentEgressRequest struct {
-	Name            string `json:"name"`
-	ProxyURL        string `json:"proxy_url"`
-	DNSResolver     string `json:"dns_resolver"`
-	BindAddress     string `json:"bind_address"`
-	CallbackHost    string `json:"callback_host"`
-	ProxychainsConf string `json:"proxychains_conf"`
-	Notes           string `json:"notes"`
-	IfVersion       int    `json:"if_version"`
+	Name            string   `json:"name"`
+	ProxyURL        string   `json:"proxy_url"`
+	DNSResolver     string   `json:"dns_resolver"`
+	BindAddress     string   `json:"bind_address"`
+	CallbackHost    string   `json:"callback_host"`
+	ProxychainsConf string   `json:"proxychains_conf"`
+	ExpectedIPs     []string `json:"expected_ips"`
+	Notes           string   `json:"notes"`
+	IfVersion       int      `json:"if_version"`
 }
 
 // PutEnvironmentEgress PUT /api/environments/:id/egress
@@ -48,7 +49,8 @@ func (h *ProjectHandler) PutEnvironmentEgress(c *gin.Context) {
 	}
 	profile, err := h.db.UpsertEnvironmentEgress(&database.EnvironmentEgress{
 		EnvironmentID: env.ID, Name: req.Name, ProxyURL: req.ProxyURL, DNSResolver: req.DNSResolver,
-		BindAddress: req.BindAddress, CallbackHost: req.CallbackHost, ProxychainsConf: req.ProxychainsConf, Notes: req.Notes,
+		BindAddress: req.BindAddress, CallbackHost: req.CallbackHost, ProxychainsConf: req.ProxychainsConf,
+		ExpectedIPs: req.ExpectedIPs, Notes: req.Notes,
 	}, session.UserID, req.IfVersion)
 	if err != nil {
 		if strings.Contains(err.Error(), "version conflict") {
@@ -59,7 +61,7 @@ func (h *ProjectHandler) PutEnvironmentEgress(c *gin.Context) {
 		return
 	}
 	_ = h.db.AppendEnvironmentAudit(env.ID, session.UserID, "egress.configured", "",
-		`{"proxy":`+boolJSON(profile.ProxyURL != "")+`,"dns":`+boolJSON(profile.DNSResolver != "")+`,"bind":`+boolJSON(profile.BindAddress != "")+`,"version":`+strconv.Itoa(profile.Version)+`}`)
+		`{"proxy":`+boolJSON(profile.ProxyURL != "")+`,"dns":`+boolJSON(profile.DNSResolver != "")+`,"bind":`+boolJSON(profile.BindAddress != "")+`,"expected_ips":`+strconv.Itoa(len(profile.ExpectedIPs))+`,"version":`+strconv.Itoa(profile.Version)+`}`)
 	c.JSON(http.StatusOK, gin.H{"egress": profile})
 }
 

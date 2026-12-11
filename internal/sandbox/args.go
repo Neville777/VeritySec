@@ -35,6 +35,9 @@ type Options struct {
 	ToolsDir string
 	// Env is forwarded into the container as docker -e KEY=VALUE entries.
 	Env map[string]string
+	// EnvFile is passed to docker as --env-file, keeping credential-bearing
+	// values out of the process argument list.
+	EnvFile string
 }
 
 // toolsMount is where ToolsDir appears inside the container.
@@ -296,6 +299,12 @@ func BuildRunArgs(o Options) ([]string, error) {
 			return nil, fmt.Errorf("sandbox: env %s contains a newline or NUL", k)
 		}
 		args = append(args, "--env", k+"="+v)
+	}
+	if envFile := strings.TrimSpace(o.EnvFile); envFile != "" {
+		if strings.ContainsAny(envFile, "\r\n\x00") {
+			return nil, fmt.Errorf("sandbox: env file path contains a newline or NUL")
+		}
+		args = append(args, "--env-file", envFile)
 	}
 	args = append(args,
 		"--workdir", workdirArg,

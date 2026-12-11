@@ -16,7 +16,7 @@ func TestEnvironmentApprovalAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, _, err := f.db.RequestEnvironmentApproval(env.ID, adminConv.ID, f.admin.ID, "nmap", "hash", 0, 0, time.Now().UTC(), time.Hour)
+	req, _, err := f.db.RequestEnvironmentApproval(env.ID, adminConv.ID, f.admin.ID, "nmap", "hash", 0, 0, 0, time.Now().UTC(), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestEnvironmentApprovalAuthorization(t *testing.T) {
 	// Approving is a governance write reserved for editors and owners.
 	w = serveJSON(t, f.adminHTTP, http.MethodPost, "/api/environments/"+env.ID+"/approvals/"+req.ID+"/approve", map[string]string{})
 	wantStatus(t, w, http.StatusOK, "owner approve")
-	if ok, _, err := f.db.ConsumeEnvironmentApproval(env.ID, adminConv.ID, f.admin.ID, "nmap", "hash", 0, 0, "exec-handler", time.Now().UTC()); err != nil || !ok {
+	if ok, _, err := f.db.ConsumeEnvironmentApproval(env.ID, adminConv.ID, f.admin.ID, "nmap", "hash", 0, 0, 0, "exec-handler", time.Now().UTC()); err != nil || !ok {
 		t.Fatalf("approved request must be consumable: ok=%v err=%v", ok, err)
 	}
 	// A second decision is a conflict, not a silent overwrite.

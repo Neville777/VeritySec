@@ -115,6 +115,26 @@ func TestEnvironmentEgressThroughRealRouter(t *testing.T) {
 	if profile["proxy_url"] != "socks5://operator:secret@127.0.0.1:1080" || profile["version"].(float64) != 1 {
 		t.Fatalf("unexpected egress: %v", saved)
 	}
+	code, badExpected := call("PUT", "/api/environments/"+envID+"/egress", admin, map[string]interface{}{
+		"proxy_url": "socks5://127.0.0.1:1081", "if_version": 1, "expected_ips": []string{"not-an-ip"},
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid expected IP accepted: %d %v", code, badExpected)
+	}
+	code, withExpected := call("PUT", "/api/environments/"+envID+"/egress", admin, map[string]interface{}{
+		"name": "lab", "proxy_url": "socks5://operator:secret@127.0.0.1:1080",
+		"expected_ips": []string{"203.0.113.7", "198.51.100.0/24"}, "if_version": 1,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("save expected ips: %d %v", code, withExpected)
+	}
+	updated, _ := withExpected["egress"].(map[string]interface{})
+	if expected, _ := updated["expected_ips"].([]interface{}); len(expected) != 2 || expected[0] != "203.0.113.7" {
+		t.Fatalf("expected ips not stored: %v", withExpected)
+	}
+	if updated["proxy_url"] != "socks5://operator:secret@127.0.0.1:1080" {
+		t.Fatalf("proxy changed unexpectedly: %v", withExpected)
+	}
 	code, conflict := call("PUT", "/api/environments/"+envID+"/egress", admin, map[string]interface{}{
 		"proxy_url": "socks5://127.0.0.1:1081", "if_version": 99,
 	})

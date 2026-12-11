@@ -1,6 +1,8 @@
 # Milestone: Environment Egress Enforcement and Verification v1
 
-Status: implemented on `feature/investigations`.
+Status: implemented on `feature/investigations`; extended by
+`environment-execution-authorization-v3` (encrypted credentials, env-file
+delivery, expected-IP matching, revision-bound approvals).
 Previous milestone: `environment-egress-profile-v1`.
 Next milestone (recommended): capability-scoped claims and revocation hardening.
 
@@ -83,20 +85,15 @@ is the other.
 - **Raw-socket proxying is delegated to proxychains.** `nmap`/`masscan` can be
   routed only when the agent invokes `proxychains4`; masscan's raw-packet model
   is not transparently proxied by environment variables.
-- **No expected-IP comparison.** `egress.verified` means "the boundary returned
-  a public IP through the configured path". It does not compare against an
-  expected static egress IP because the profile has no such field yet.
-- **Credentials remain plaintext at rest.** Proxy credentials are stored in
-  `proxy_url` and passed to containers via `--env` (visible in the host process
-  list for the `docker run` invocation). Audit details record only booleans;
-  the agent tool redacts the password.
+- **No expected-IP comparison yet.** `egress.verified` means "the boundary
+  returned a public IP"; `expected_ips` matching arrives in the next milestone.
+- **Credentials plaintext at rest and in `docker run` argv** in this milestone;
+  the next milestone adds encryption and env-file delivery.
 - **Profile editors.** Any environment owner/editor (or linked project writer)
   can change the profile; there is no separate "egress approver" role. Running
   executions are insulated by the pin, but a new execution sees the new profile.
-- **Approvals bind the tool and arguments, not the egress revision.** The
-  revision is pinned at dispatch. A profile change between approval creation and
-  retry means the retry is pinned to the new revision; it is audited, but the
-  approval itself does not carry the old revision.
+- **Approvals bind the tool and arguments, not the egress revision** (fixed in
+  the next milestone).
 - **Refusals are visible in the execution result.** An incompatible
   tool/profile combination returns an error result and never starts a command;
   the refusal is not yet a separate environment audit event.

@@ -103,7 +103,7 @@ func TestEnvironmentEgressObserverPinsRevisionAuditsAndVerifies(t *testing.T) {
 	}
 
 	verifications := waitForVerifications(t, db, env.ID, "exec-egress-1")
-	if verifications[0].Status != database.EgressVerificationVerified || verifications[0].ObservedIP != "203.0.113.5" || verifications[0].Method != "docker-curl" {
+	if verifications[0].Status != database.EgressVerificationObserved || verifications[0].ObservedIP != "203.0.113.5" || verifications[0].Method != "docker-curl" {
 		t.Fatalf("verification: %+v", verifications[0])
 	}
 
@@ -119,10 +119,10 @@ func TestEnvironmentEgressObserverPinsRevisionAuditsAndVerifies(t *testing.T) {
 			if !strings.Contains(event.DetailJSON, `"execution_id":"exec-egress-1"`) || strings.Contains(event.DetailJSON, "secret") {
 				t.Errorf("applied audit: %s", event.DetailJSON)
 			}
-		case "egress.verified":
+		case "egress.observed":
 			sawVerified = true
 			if !strings.Contains(event.DetailJSON, `"observed_ip":"203.0.113.5"`) || !strings.Contains(event.DetailJSON, `"execution_id":"exec-egress-1"`) {
-				t.Errorf("verified audit: %s", event.DetailJSON)
+				t.Errorf("observed audit: %s", event.DetailJSON)
 			}
 		}
 	}
@@ -167,8 +167,8 @@ func TestEnvironmentEgressObserverRecordsFailedVerification(t *testing.T) {
 		if event.EventType == "egress.verification_failed" {
 			sawFailed = true
 		}
-		if event.EventType == "egress.verified" {
-			t.Fatalf("failed probe recorded as verified: %+v", event)
+		if event.EventType == "egress.matched" || event.EventType == "egress.observed" {
+			t.Fatalf("failed probe recorded as successful: %+v", event)
 		}
 	}
 	if !sawFailed {
@@ -210,7 +210,7 @@ func TestEgressToolShowsExecutionsObservationsNotConfiguration(t *testing.T) {
 		t.Fatalf("egress tool: %v %s", err, toolText(result))
 	}
 	body := toolText(result)
-	if !strings.Contains(body, "verified via docker-curl observed_ip=198.51.100.20") || !strings.Contains(body, "execution exec-view-1") {
+	if !strings.Contains(body, "matched via docker-curl observed_ip=198.51.100.20") || !strings.Contains(body, "execution exec-view-1") {
 		t.Fatalf("observation not shown: %s", body)
 	}
 	if strings.Contains(body, "secret") {
@@ -264,5 +264,65 @@ func TestResumedExecutionUsesPinnedEgressRevision(t *testing.T) {
 	}
 	if !sawRecovered {
 		t.Fatalf("recovery was not audited: %+v", events)
+	}
+}
+
+func TestEnvironmentEgressObserverComparesExpectedIdentity(t *testing.T) {
+	cases := []struct {
+		name       string
+		expected   []string
+		observed   string
+		wantStatus string
+		wantEvent  string
+	}{
+		{"no expectation is only observed", nil, "203.0.113.9", database.EgressVerificationObserved, "egress.observed"},
+		{"exact match", []string{"203.0.113.9"}, "203.0.113.9", database.EgressVerificationMatched, "egress.matched"},
+		{"cidr match", []string{"203.0.113.0/24"}, "203.0.113.9", database.EgressVerificationMatched, "egress.matched"},
+		{"mismatch", []string{"203.0.113.10"}, "203.0.113.9", database.EgressVerificationMismatched, "egress.mismatched"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := database.NewDB(filepath.Join(t.TempDir(), "expected.db"), zap.NewNop())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			user, conversation := newToolUser(t, db, "egress-expected")
+			env, err := db.CreateEnvironment(user.ID, "expected identity", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			installFakeEgressProbe(t, func(context.Context, security.EgressProbeSnapshot) security.EgressProbeResult {
+				return security.EgressProbeResult{Verified: true, Method: "docker-curl", ObservedIP: tc.observed}
+			})
+			principal := authctx.NewPrincipal(user.ID, user.Username, database.RBACScopeAll, nil)
+			ctx := authctx.WithPrincipal(mcp.WithMCPConversationID(context.Background(), conversation.ID), principal)
+			ctx, ref := mcp.WithResolvedEnvironment(ctx)
+			*ref = mcp.ResolvedEnvironment{
+				ID: env.ID, EgressProfile: "lab", EgressVersion: 1,
+				EgressProxy: "socks5://127.0.0.1:1080", EgressExpectedIPs: tc.expected,
+			}
+			ctx = mcp.WithMCPExecutionID(ctx, "exec-expected")
+			if err := environmentEgressObserver(db, zap.NewNop())(ctx, "curl", security.EgressBoundary{Runtime: "docker", Image: "img", Network: "host"}, ref); err != nil {
+				t.Fatalf("observer: %v", err)
+			}
+			got := waitForVerifications(t, db, env.ID, "exec-expected")
+			if got[0].Status != tc.wantStatus {
+				t.Fatalf("status = %q want %q", got[0].Status, tc.wantStatus)
+			}
+			events, err := db.ListEnvironmentAudit(env.ID, 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, event := range events {
+				if event.EventType == tc.wantEvent {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("missing %s in %+v", tc.wantEvent, events)
+			}
+		})
 	}
 }

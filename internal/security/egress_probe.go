@@ -11,15 +11,16 @@ import (
 // EgressProbeSnapshot is the immutable profile revision pinned to an execution.
 // Verification runs from the execution boundary described by Runtime/Image/Network.
 type EgressProbeSnapshot struct {
-	ProfileName     string `json:"profile_name"`
-	ProfileVersion  int    `json:"profile_version"`
-	ProxyURL        string `json:"proxy_url,omitempty"`
-	DNSResolver     string `json:"dns_resolver,omitempty"`
-	BindAddress     string `json:"bind_address,omitempty"`
-	ProxychainsConf string `json:"proxychains_conf,omitempty"`
-	Runtime         string `json:"runtime"`
-	Image           string `json:"image,omitempty"`
-	Network         string `json:"network,omitempty"`
+	ProfileName     string   `json:"profile_name"`
+	ProfileVersion  int      `json:"profile_version"`
+	ProxyURL        string   `json:"proxy_url,omitempty"`
+	DNSResolver     string   `json:"dns_resolver,omitempty"`
+	BindAddress     string   `json:"bind_address,omitempty"`
+	ProxychainsConf string   `json:"proxychains_conf,omitempty"`
+	ExpectedIPs     []string `json:"expected_ips,omitempty"`
+	Runtime         string   `json:"runtime"`
+	Image           string   `json:"image,omitempty"`
+	Network         string   `json:"network,omitempty"`
 }
 
 // EgressProbeResult is an observed answer, not the configuration that was sent.

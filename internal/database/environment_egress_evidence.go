@@ -39,9 +39,15 @@ type EgressVerification struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+// Verification statuses distinguish observing an address from matching the
+// environment's expected egress identity.
 const (
-	EgressVerificationVerified = "verified"
-	EgressVerificationFailed   = "verification_failed"
+	EgressVerificationObserved   = "observed"
+	EgressVerificationMatched    = "matched"
+	EgressVerificationMismatched = "mismatched"
+	EgressVerificationFailed     = "verification_failed"
+	// EgressVerificationVerified is kept as an alias for matched.
+	EgressVerificationVerified = EgressVerificationMatched
 )
 
 func (db *DB) initEnvironmentEgressEvidence() error {
@@ -126,8 +132,10 @@ func (db *DB) RecordEgressVerification(v *EgressVerification) error {
 	if v == nil || strings.TrimSpace(v.ExecutionID) == "" || strings.TrimSpace(v.EnvironmentID) == "" {
 		return errors.New("execution_id and environment_id are required")
 	}
-	if v.Status != EgressVerificationVerified && v.Status != EgressVerificationFailed {
-		return errors.New("verification status must be verified or verification_failed")
+	switch v.Status {
+	case EgressVerificationObserved, EgressVerificationMatched, EgressVerificationMismatched, EgressVerificationFailed:
+	default:
+		return errors.New("verification status must be observed, matched, mismatched or verification_failed")
 	}
 	v.ID = uuid.NewString()
 	if v.CreatedAt.IsZero() {
