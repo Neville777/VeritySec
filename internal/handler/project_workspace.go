@@ -161,6 +161,16 @@ func (h *ProjectHandler) GetProjectWorkspace(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	artifactCount, err := h.db.CountProjectArtifacts(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	artifacts, err := h.db.ListProjectArtifacts(id, 100)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 
 	counts := database.ProjectWorkspaceCounts{
 		Conversations: conversationCount,
@@ -172,6 +182,7 @@ func (h *ProjectHandler) GetProjectWorkspace(c *gin.Context) {
 		Facts:         factCount,
 		BatchQueues:   batchQueueCount,
 		Reports:       engagementCount, // one report entry per accessible engagement
+		Artifacts:     artifactCount,
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -185,5 +196,6 @@ func (h *ProjectHandler) GetProjectWorkspace(c *gin.Context) {
 		"files":         buildWorkspaceFiles(fileArtifacts),
 		"batch_queues":  batchQueues,
 		"reports":       buildWorkspaceReports(engagements),
+		"artifacts":     artifacts,
 	})
 }

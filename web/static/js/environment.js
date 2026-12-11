@@ -10,6 +10,7 @@
     var refreshTimer = null;
     var pendingTaskConversationID = '';
     var closeTimer = null;
+    var streamTimer = null;
     var seenKeys = Object.create(null);
     var lastCounts = Object.create(null);
     var primedEnvID = '';
@@ -94,7 +95,7 @@
         switch (String(status || '').toLowerCase()) {
             case 'active': case 'open': case 'approved': case 'completed': case 'ready': case 'verified':
                 return 'ok';
-            case 'claimed': case 'running': case 'pending': case 'validating': case 'discovered': case 'installed':
+            case 'claimed': case 'running': case 'pending': case 'validating': case 'discovered': case 'installed': case 'streaming':
                 return 'accent';
             case 'blocked': case 'quarantined': case 'unverified': case 'paused':
                 return 'warn';
@@ -212,7 +213,7 @@
         setCount('env-budget', summary.active_budget_tokens || 0);
     }
 
-    function renderBadges(summary, approvals, capabilities) {
+    function renderBadges(summary, approvals, capabilities, artifactsData) {
         var s = summary || {};
         var openApprovals = ((approvals && approvals.approvals) || []).filter(function (a) { return a.status === 'pending'; }).length;
         setCount('env-pending', openApprovals);
@@ -222,7 +223,8 @@
             return String(row.state || row.status || '').toLowerCase() === 'active';
         }).length);
         setBadge('environment-work-count', (s.active_investigations || 0) + (s.open_objectives || 0) + (s.open_work_items || 0));
-        setBadge('environment-knowledge-count', (s.evidence_count || 0) + (s.vulnerability_count || 0) + (s.hypothesis_count || 0) + (s.attack_chain_nodes || 0));
+        var artifactCount = ((artifactsData && artifactsData.artifacts) || []).length;
+        setBadge('environment-knowledge-count', artifactCount + (s.evidence_count || 0) + (s.vulnerability_count || 0) + (s.hypothesis_count || 0) + (s.attack_chain_nodes || 0));
         setBadge('environment-system-count', (s.fact_count || 0) + (s.open_engagements || 0));
         setBadge('environment-capabilities-count', capabilityRows.length);
         setBadge('environment-governance-count', openApprovals);
@@ -428,6 +430,69 @@
             meta: function (e) { return [{ text: e.kind || 'evidence' }, { text: e.origin || '' }, { text: shorten(e.id, 10) }]; },
             tone: function () { return 'accent'; },
             empty: 'No evidence recorded yet. Executions that produce artifacts will appear here.'
+        });
+    }
+
+    function formatBytes(value) {
+        var n = Number(value) || 0;
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+        return (n / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
+    }
+
+    function renderArtifacts(data, envID) {
+        var rows = (data && data.artifacts) || [];
+        setCount('env-artifacts', rows.length);
+        renderList('environment-artifacts-list', rows, {
+            title: function (a) { return a.title || a.tool_name || 'Artifact'; },
+            meta: function (a) {
+                var chips = [
+                    { text: a.state || 'streaming', tone: toneForStatus(a.state === 'partial' ? 'paused' : a.state) },
+                    { text: (a.kind || 'unknown') + (a.format && a.format !== 'unknown' ? ' / ' + a.format : ''), tone: 'accent' }
+                ];
+                if (a.sensitivity === 'secret' || a.sensitivity === 'restricted') {
+                    chips.push({ text: a.sensitivity, tone: a.sensitivity === 'secret' ? 'danger' : 'warn' });
+                }
+                if (a.state === 'streaming') {
+                    chips.push({ text: formatBytes(a.durable_bytes) + ' durable of ' + formatBytes(a.received_bytes) });
+                } else {
+                    chips.push({ text: formatBytes(a.size_bytes || a.bytes_written) });
+                }
+                if (a.truncated) chips.push({ text: 'truncated', tone: 'warn' });
+                if (a.project_id) chips.push({ text: 'project ' + shorten(a.project_id, 8) });
+                return chips;
+            },
+            actions: function (a, row) {
+                if (!a.storage_path || !envID) return;
+                var button = el('button', 'secondary', a.state === 'streaming' ? 'Open received' : 'Open');
+                button.type = 'button';
+                button.addEventListener('click', function () {
+                    window.open('/api/environments/' + encodeURIComponent(envID) + '/artifacts/' + encodeURIComponent(a.id) + '/content', '_blank', 'noopener');
+                });
+                var actions = el('div', 'environment-approval-actions');
+                actions.appendChild(button);
+                if (a.state === 'complete' || a.state === 'partial') {
+                    var verify = el('button', 'ghost', 'Verify');
+                    verify.type = 'button';
+                    verify.addEventListener('click', async function () {
+                        verify.disabled = true;
+                        try {
+                            var res = await window.apiFetch('/api/environments/' + encodeURIComponent(envID) + '/artifacts/' + encodeURIComponent(a.id) + '/verify', { method: 'POST' });
+                            var body = await res.json().catch(function () { return {}; });
+                            if (!res.ok) throw new Error(body.error || ('HTTP ' + res.status));
+                            toast(body.verified ? 'Artifact hash verified.' : 'Artifact content no longer matches its hash.', body.verified ? 'success' : 'error');
+                        } catch (err) {
+                            toast('Could not verify artifact: ' + err.message, 'error');
+                        } finally {
+                            verify.disabled = false;
+                        }
+                    });
+                    actions.appendChild(verify);
+                }
+                row.appendChild(actions);
+            },
+            empty: 'No streamed tool output yet. Long-running tools persist their output as it arrives.'
         });
     }
 
@@ -737,9 +802,23 @@
         node.classList.add('is-fresh');
     }
 
+    // While any artifact is still being captured, poll so durable byte counts
+    // advance in place instead of waiting for the next user action.
+    function scheduleStreamRefresh(artifactsData) {
+        if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
+        var rows = (artifactsData && artifactsData.artifacts) || [];
+        var streaming = rows.some(function (a) { return a && a.state === 'streaming'; });
+        if (!streaming) return;
+        streamTimer = setTimeout(function () {
+            streamTimer = null;
+            refreshEnvironmentPanel();
+        }, 3000);
+    }
+
     async function refreshEnvironmentPanel() {
         var p = panel();
         if (!p || !p.classList.contains('is-open')) return;
+        if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
         var cid = conversationID();
         if (!cid) { showEmpty('Open or start a conversation to enter an environment.'); return; }
         var seq = ++requestSeq;
@@ -762,7 +841,8 @@
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/objectives'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/work-items'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/attack-chain'),
-                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/members')
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/members'),
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/artifacts?limit=10')
             ]);
             if (seq !== requestSeq) return;
             showContent();
@@ -770,19 +850,21 @@
             var policy = (results[5] && results[5].policy) || null;
             renderSummary(env, summary, policy);
             renderPolicyForm(policy);
-            renderBadges(summary, results[6], results[7]);
+            renderBadges(summary, results[6], results[7], results[12]);
             renderApprovals(results[6]);
             renderCapabilities(results[7]);
             renderObjectives(results[8]);
             renderWork(results[9]);
             renderAttackChain(results[10]);
             renderMembers(results[11]);
+            renderArtifacts(results[12], env.id);
             renderInvestigations(results[1]);
             renderEvidence(results[2]);
             renderFacts(results[3]);
             renderActivity(results[4]);
             loadAttachOptions(env.id, seq);
             stampUpdated();
+            scheduleStreamRefresh(results[12]);
         } catch (err) {
             if (seq !== requestSeq) return;
             showEmpty(err.status === 403 ? 'You do not have access to this environment.' : ('Environment state unavailable: ' + err.message));
@@ -819,6 +901,7 @@
         var shell = chatShell();
         if (shell) shell.classList.remove('environment-open');
         var button = byId('environment-btn');
+        if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
         if (button) button.setAttribute('aria-expanded', 'false');
         closeTimer = setTimeout(function () {
             if (p.classList.contains('is-open')) return;

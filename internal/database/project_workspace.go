@@ -76,6 +76,7 @@ type ProjectWorkspaceCounts struct {
 	Facts         int `json:"facts"`
 	BatchQueues   int `json:"batch_queues"`
 	Reports       int `json:"reports"`
+	Artifacts     int `json:"artifacts"`
 }
 
 // workspaceListLimit caps every list on the project workspace endpoint.

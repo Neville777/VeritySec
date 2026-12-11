@@ -31,6 +31,11 @@ import (
 // It is passed through context so the MCP ToolHandler signature does not change, which would cause the "hard-coded tool" problem.
 type ToolOutputCallback func(chunk string)
 
+// DurableSinkFactory creates an incremental artifact writer for one tool
+// execution. It receives the authorized execution context, so the environment
+// and project come from authorization, not from tool arguments.
+type DurableSinkFactory func(ctx context.Context, toolName string) tooloutput.DurableSink
+
 type toolOutputCallbackCtxKey struct{}
 
 // ToolOutputCallbackCtxKey is the context key under which the Agent stores the callback; the Executor reads it and streams through it.
@@ -48,6 +53,8 @@ type Executor struct {
 	toolExec                config.ToolExecutionConfig // zero value => runtime "none"
 	sandboxBaseDir          string                     // data directory under which per-run work dirs are created
 	egressObserver          EgressObserver
+	durableOutput           DurableSinkFactory
+	artifactIngest          func(ctx context.Context, toolName, title, path string) error
 }
 
 // commandBuilder is the seam used to construct the tool host process.
@@ -99,7 +106,7 @@ func sandboxInstallerRuntime(cfg config.ToolExecutionConfig, dataDir string, doc
 // (read-only rootfs, dropped caps, no-new-privileges, memory/pids limits, only
 // a per-run work dir mounted). It does NOT limit network access when network is
 // "host": the tool then shares the host network namespace.
-func (e *Executor) newToolCommand(ctx context.Context, name string, args []string) (*exec.Cmd, context.Context, func(), error) {
+func (e *Executor) newToolCommand(ctx context.Context, toolName, name string, args []string) (*exec.Cmd, context.Context, func(), error) {
 	noop := func() {}
 	if e.toolExec.ContainerRuntimeEffective() != "docker" {
 		return commandBuilder(ctx, name, args...), ctx, noop, nil
@@ -120,6 +127,7 @@ func (e *Executor) newToolCommand(ctx context.Context, name string, args []strin
 	}
 	var envFile string
 	cleanup := func() {
+		e.ingestWorkDir(ctx, toolName, workDir)
 		_ = os.RemoveAll(workDir)
 		if envFile != "" {
 			_ = os.Remove(envFile)
@@ -267,6 +275,63 @@ func (e *Executor) SetToolOutputSpillRoot(rootDir string) {
 	e.spillRootDir = strings.TrimSpace(rootDir)
 }
 
+// SetDurableOutputFactory streams every exec/PTY output chunk into an
+// environment-owned artifact. A nil factory keeps the reducer-only behavior.
+func (e *Executor) SetDurableOutputFactory(f DurableSinkFactory) {
+	e.durableOutput = f
+}
+
+// SetArtifactIngester wires file ingestion for sandbox work directories so a
+// tool that writes a dump instead of printing it still produces an artifact.
+func (e *Executor) SetArtifactIngester(f func(ctx context.Context, toolName, title, path string) error) {
+	e.artifactIngest = f
+}
+
+// ingestWorkDir persists regular files the tool wrote into its isolated work
+// directory before that directory is removed. It runs without cancellation so a
+// dropped connection does not discard a completed dump.
+func (e *Executor) ingestWorkDir(ctx context.Context, toolName, dir string) {
+	if e == nil || e.artifactIngest == nil || strings.TrimSpace(dir) == "" {
+		return
+	}
+	ingestCtx := context.WithoutCancel(ctx)
+	ingested := 0
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil || info.Size() == 0 {
+			return nil
+		}
+		rel, relErr := filepath.Rel(dir, path)
+		if relErr != nil || strings.HasPrefix(rel, "..") {
+			return nil
+		}
+		if e.artifactIngest(ingestCtx, toolName, "file: "+filepath.ToSlash(rel), path) == nil {
+			ingested++
+		}
+		if ingested >= 200 {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+}
+
+func newTeeFor(ctx context.Context, spill tooloutput.SpillOpts, maxBytes int, factory DurableSinkFactory) *tooloutput.Tee {
+	if maxBytes <= 0 && factory == nil {
+		return nil
+	}
+	tee := tooloutput.NewTee(spill)
+	if factory != nil {
+		tee.SetDurable(factory(ctx, spill.ToolName))
+	}
+	return tee
+}
+
 func (e *Executor) wrapToolOutputCallback(ctx context.Context, cb ToolOutputCallback) ToolOutputCallback {
 	executionID := mcp.MCPExecutionIDFromContext(ctx)
 	if e == nil || e.mcpServer == nil || strings.TrimSpace(executionID) == "" {
@@ -382,7 +447,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 	}
 
 	// Execute command
-	cmd, ctx, cleanupCmd, cmdErr := e.newToolCommand(ctx, toolConfig.Command, cmdArgs)
+	cmd, ctx, cleanupCmd, cmdErr := e.newToolCommand(ctx, toolName, toolConfig.Command, cmdArgs)
 	if cmdErr != nil {
 		errText := fmt.Sprintf("tool %s not run: %v", toolName, cmdErr)
 		if isInfrastructureError(0, errText) {
@@ -413,7 +478,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 	// If the upper layer provided a stdout/stderr incremental callback, or we are inside an MCP execution, read and call back while executing.
 	if cb, ok := ctx.Value(ToolOutputCallbackCtxKey).(ToolOutputCallback); (ok && cb != nil) || mcp.MCPExecutionIDFromContext(ctx) != "" {
 		cb = e.wrapToolOutputCallback(ctx, cb)
-		output, err = streamCommandOutput(ctx, cmd, cb, ResolveShellNoOutputTimeoutSeconds(e.shellNoOutputTimeoutSec), e.toolOutputMaxBytes, spill)
+		output, err = streamCommandOutput(ctx, cmd, cb, ResolveShellNoOutputTimeoutSeconds(e.shellNoOutputTimeoutSec), e.toolOutputMaxBytes, spill, e.durableOutput)
 		if err != nil && sandboxed && shouldRetryWithPTY(output) {
 			if cmd2 := dockerPTYRetryCmd(ctx, cmd); cmd2 != nil {
 				e.logger.Info("tool requires a TTY, retrying with docker -t",
@@ -423,7 +488,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 				applyEgressEnv(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
 				attachNonInteractiveStdin(cmd2)
 				_ = prepareShellCmdSession(cmd2)
-				output, err = streamCommandOutput(ctx, cmd2, cb, ResolveShellNoOutputTimeoutSeconds(e.shellNoOutputTimeoutSec), e.toolOutputMaxBytes, spill)
+				output, err = streamCommandOutput(ctx, cmd2, cb, ResolveShellNoOutputTimeoutSeconds(e.shellNoOutputTimeoutSec), e.toolOutputMaxBytes, spill, e.durableOutput)
 			}
 		} else if err != nil && !sandboxed && shouldRetryWithPTY(output) {
 			e.logger.Info("tool requires a TTY, retrying with PTY",
@@ -433,11 +498,11 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 			applyDefaultTerminalEnv(cmd2)
 			applyEgressEnv(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
 			_ = prepareShellCmdSession(cmd2)
-			output, err = runCommandWithPTY(ctx, cmd2, cb, e.toolOutputMaxBytes, spill)
+			output, err = runCommandWithPTY(ctx, cmd2, cb, e.toolOutputMaxBytes, spill, e.durableOutput)
 		}
 	} else {
 		// Non-streaming: in-memory buffer + ctx cancellation kills the process group; behavior matches the original CombinedOutput, avoiding deadlocks from dual-stream pipe fan-in.
-		output, err = combinedOutputCancellableWithLimit(ctx, cmd, e.toolOutputMaxBytes, spill)
+		output, err = combinedOutputCancellableWithLimit(ctx, cmd, e.toolOutputMaxBytes, spill, e.durableOutput)
 		if err != nil && sandboxed && shouldRetryWithPTY(output) {
 			if cmd2 := dockerPTYRetryCmd(ctx, cmd); cmd2 != nil {
 				e.logger.Info("tool requires a TTY, retrying with docker -t",
@@ -447,7 +512,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 				applyEgressEnv(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
 				attachNonInteractiveStdin(cmd2)
 				_ = prepareShellCmdSession(cmd2)
-				output, err = combinedOutputCancellableWithLimit(ctx, cmd2, e.toolOutputMaxBytes, spill)
+				output, err = combinedOutputCancellableWithLimit(ctx, cmd2, e.toolOutputMaxBytes, spill, e.durableOutput)
 			}
 		} else if err != nil && !sandboxed && shouldRetryWithPTY(output) {
 			e.logger.Info("tool requires a TTY, retrying with PTY",
@@ -457,7 +522,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 			applyDefaultTerminalEnv(cmd2)
 			applyEgressEnv(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
 			_ = prepareShellCmdSession(cmd2)
-			output, err = runCommandWithPTY(ctx, cmd2, nil, e.toolOutputMaxBytes, spill)
+			output, err = runCommandWithPTY(ctx, cmd2, nil, e.toolOutputMaxBytes, spill, e.durableOutput)
 		}
 	}
 	if err != nil {
@@ -1121,7 +1186,7 @@ func (e *Executor) executeSystemCommand(ctx context.Context, args map[string]int
 	// If the upper layer provided a tool output incremental callback, or we are inside an MCP execution, read streaming while executing.
 	if cb, ok := ctx.Value(ToolOutputCallbackCtxKey).(ToolOutputCallback); (ok && cb != nil) || mcp.MCPExecutionIDFromContext(ctx) != "" {
 		cb = e.wrapToolOutputCallback(ctx, cb)
-		output, err = streamCommandOutput(ctx, cmd, cb, ResolveShellNoOutputTimeoutSeconds(e.shellNoOutputTimeoutSec), e.toolOutputMaxBytes, spill)
+		output, err = streamCommandOutput(ctx, cmd, cb, ResolveShellNoOutputTimeoutSeconds(e.shellNoOutputTimeoutSec), e.toolOutputMaxBytes, spill, e.durableOutput)
 		if err != nil && shouldRetryWithPTY(output) {
 			e.logger.Info("system command requires a TTY, retrying with PTY")
 			cmd2 := exec.CommandContext(ctx, shell, "-c", command)
@@ -1129,10 +1194,10 @@ func (e *Executor) executeSystemCommand(ctx context.Context, args map[string]int
 				cmd2.Dir = workDir
 			}
 			ConfigureShellCmdForAgentExecuteWithEgress(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
-			output, err = runCommandWithPTY(ctx, cmd2, cb, e.toolOutputMaxBytes, spill)
+			output, err = runCommandWithPTY(ctx, cmd2, cb, e.toolOutputMaxBytes, spill, e.durableOutput)
 		}
 	} else {
-		output, err = combinedOutputCancellableWithLimit(ctx, cmd, e.toolOutputMaxBytes, spill)
+		output, err = combinedOutputCancellableWithLimit(ctx, cmd, e.toolOutputMaxBytes, spill, e.durableOutput)
 		if err != nil && shouldRetryWithPTY(output) {
 			e.logger.Info("system command requires a TTY, retrying with PTY")
 			cmd2 := exec.CommandContext(ctx, shell, "-c", command)
@@ -1140,7 +1205,7 @@ func (e *Executor) executeSystemCommand(ctx context.Context, args map[string]int
 				cmd2.Dir = workDir
 			}
 			ConfigureShellCmdForAgentExecuteWithEgress(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
-			output, err = runCommandWithPTY(ctx, cmd2, nil, e.toolOutputMaxBytes, spill)
+			output, err = runCommandWithPTY(ctx, cmd2, nil, e.toolOutputMaxBytes, spill, e.durableOutput)
 		}
 	}
 	if err != nil {
@@ -1181,14 +1246,13 @@ func (e *Executor) executeSystemCommand(ctx context.Context, args map[string]int
 // The non-streaming path does not use dual-stream pipe fan-in, to avoid a deadlock when stderr fills the pipe buffer and blocks stdout.
 // Idle-output detection is handled by the upper-layer agent.tool_timeout_minutes; the original CombinedOutput semantics are unchanged.
 func combinedOutputCancellable(ctx context.Context, cmd *exec.Cmd) (string, error) {
-	return combinedOutputCancellableWithLimit(ctx, cmd, 0, tooloutput.SpillOpts{})
+	return combinedOutputCancellableWithLimit(ctx, cmd, 0, tooloutput.SpillOpts{}, nil)
 }
 
-func combinedOutputCancellableWithLimit(ctx context.Context, cmd *exec.Cmd, maxBytes int, spill tooloutput.SpillOpts) (string, error) {
-	var tee *tooloutput.Tee
-	if maxBytes > 0 {
-		tee = tooloutput.NewTee(spill)
-		defer func() { _ = tee.Close() }()
+func combinedOutputCancellableWithLimit(ctx context.Context, cmd *exec.Cmd, maxBytes int, spill tooloutput.SpillOpts, factory DurableSinkFactory) (string, error) {
+	tee := newTeeFor(ctx, spill, maxBytes, factory)
+	if tee != nil {
+		defer func() { _ = tee.CloseWith(false, "stream ended without a completion record") }()
 	}
 	stdoutBuf := newBoundedOutputCollector(maxBytes, tee)
 	stderrBuf := newBoundedOutputCollector(maxBytes, tee)
@@ -1220,9 +1284,9 @@ func combinedOutputCancellableWithLimit(ctx context.Context, cmd *exec.Cmd, maxB
 	case waitErr = <-done:
 	case <-ctx.Done():
 		waitErr = <-done
-		return finalizeJoinedBoundedOutputs(stdoutBuf, stderrBuf, maxBytes, tee), ctx.Err()
+		return finalizeJoinedBoundedOutputs(stdoutBuf, stderrBuf, maxBytes, tee, false), ctx.Err()
 	}
-	return finalizeJoinedBoundedOutputs(stdoutBuf, stderrBuf, maxBytes, tee), waitErr
+	return finalizeJoinedBoundedOutputs(stdoutBuf, stderrBuf, maxBytes, tee, true), waitErr
 }
 
 func joinCommandOutput(stdout, stderr string) string {
@@ -1287,9 +1351,9 @@ func (b *boundedOutputCollector) String() string {
 	return b.builder.String()
 }
 
-func finalizeJoinedBoundedOutputs(stdout, stderr *boundedOutputCollector, maxBytes int, tee *tooloutput.Tee) string {
+func finalizeJoinedBoundedOutputs(stdout, stderr *boundedOutputCollector, maxBytes int, tee *tooloutput.Tee, complete bool) string {
 	if tee != nil {
-		_ = tee.Close()
+		_ = tee.CloseWith(complete, "")
 	}
 	truncated := (stdout != nil && stdout.truncated) || (stderr != nil && stderr.truncated)
 	seen := 0
@@ -1343,9 +1407,9 @@ func finalizeJoinedBoundedOutputs(stdout, stderr *boundedOutputCollector, maxByt
 	return joined
 }
 
-func finalizeBoundedOutput(collector *boundedOutputCollector, maxBytes int, tee *tooloutput.Tee) string {
+func finalizeBoundedOutput(collector *boundedOutputCollector, maxBytes int, tee *tooloutput.Tee, complete bool) string {
 	if tee != nil {
-		_ = tee.Close()
+		_ = tee.CloseWith(complete, "")
 	}
 	if collector == nil {
 		return ""
@@ -1400,7 +1464,7 @@ func truncateStringBytes(s string, maxBytes int) string {
 
 // streamCommandOutput reads command stdout/stderr while calling back as data arrives.
 // It uses fixed-size chunk reads so line-based reads don't block forever on output without newlines; ctx cancellation kills the process tree.
-func streamCommandOutput(ctx context.Context, cmd *exec.Cmd, cb ToolOutputCallback, noOutputSec int, maxBytes int, spill tooloutput.SpillOpts) (string, error) {
+func streamCommandOutput(ctx context.Context, cmd *exec.Cmd, cb ToolOutputCallback, noOutputSec int, maxBytes int, spill tooloutput.SpillOpts, factory DurableSinkFactory) (string, error) {
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
@@ -1458,10 +1522,9 @@ func streamCommandOutput(ctx context.Context, cmd *exec.Cmd, cb ToolOutputCallba
 		close(chunks)
 	}()
 
-	tee := (*tooloutput.Tee)(nil)
-	if maxBytes > 0 {
-		tee = tooloutput.NewTee(spill)
-		defer func() { _ = tee.Close() }()
+	tee := newTeeFor(ctx, spill, maxBytes, factory)
+	if tee != nil {
+		defer func() { _ = tee.CloseWith(false, "stream ended without a completion record") }()
 	}
 	outBuilder := newBoundedOutputCollector(maxBytes, tee)
 	var deltaBuilder strings.Builder
@@ -1504,10 +1567,10 @@ chunksLoop:
 			TerminateShellCmdSession(session)
 			flush()
 			_ = session.Wait()
-			return outBuilder.String(), ctx.Err()
+			return finalizeBoundedOutput(outBuilder, maxBytes, tee, false), ctx.Err()
 		case <-idleCh:
 			fireInactivity()
-			return finalizeBoundedOutput(outBuilder, maxBytes, tee), fmt.Errorf("shell inactivity timeout (%ds)", idleWatch.Sec)
+			return finalizeBoundedOutput(outBuilder, maxBytes, tee, false), fmt.Errorf("shell inactivity timeout (%ds)", idleWatch.Sec)
 		case chunk, ok := <-chunks:
 			if !ok {
 				break chunksLoop
@@ -1526,7 +1589,7 @@ chunksLoop:
 
 	// Wait for the command to finish and return the final exit status
 	waitErr := session.Wait()
-	return finalizeBoundedOutput(outBuilder, maxBytes, tee), waitErr
+	return finalizeBoundedOutput(outBuilder, maxBytes, tee, true), waitErr
 }
 
 // applyDefaultTerminalEnv fills in common terminal environment variables for external tools.
@@ -1579,14 +1642,14 @@ func shouldRetryWithPTY(output string) bool {
 
 // runCommandWithPTY allocates a PTY for the child process, for tools that need an interactive terminal (such as autorecon).
 // If cb != nil, incremental output is continuously passed to the callback (for SSE).
-func runCommandWithPTY(ctx context.Context, cmd *exec.Cmd, cb ToolOutputCallback, maxBytes int, spill tooloutput.SpillOpts) (string, error) {
+func runCommandWithPTY(ctx context.Context, cmd *exec.Cmd, cb ToolOutputCallback, maxBytes int, spill tooloutput.SpillOpts, factory DurableSinkFactory) (string, error) {
 	if runtime.GOOS == "windows" {
 		// The PTY approach is Unix-like; Windows uses the original logic
 		if cb != nil {
-			return streamCommandOutput(ctx, cmd, cb, 0, maxBytes, spill)
+			return streamCommandOutput(ctx, cmd, cb, 0, maxBytes, spill, factory)
 		}
 		_ = prepareShellCmdSession(cmd)
-		return combinedOutputCancellableWithLimit(ctx, cmd, maxBytes, spill)
+		return combinedOutputCancellableWithLimit(ctx, cmd, maxBytes, spill, factory)
 	}
 
 	_ = prepareShellCmdSession(cmd)
@@ -1613,10 +1676,9 @@ func runCommandWithPTY(ctx context.Context, cmd *exec.Cmd, cb ToolOutputCallback
 	}()
 	defer close(done)
 
-	tee := (*tooloutput.Tee)(nil)
-	if maxBytes > 0 {
-		tee = tooloutput.NewTee(spill)
-		defer func() { _ = tee.Close() }()
+	tee := newTeeFor(ctx, spill, maxBytes, factory)
+	if tee != nil {
+		defer func() { _ = tee.CloseWith(false, "pty stream ended without a completion record") }()
 	}
 	outBuilder := newBoundedOutputCollector(maxBytes, tee)
 	var deltaBuilder strings.Builder
@@ -1653,7 +1715,7 @@ func runCommandWithPTY(ctx context.Context, cmd *exec.Cmd, cb ToolOutputCallback
 	flush()
 
 	waitErr := session.Wait()
-	return finalizeBoundedOutput(outBuilder, maxBytes, tee), waitErr
+	return finalizeBoundedOutput(outBuilder, maxBytes, tee, ctx.Err() == nil), waitErr
 }
 
 // executeInternalTool executes an internal tool (does not execute external commands)

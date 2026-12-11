@@ -1365,7 +1365,7 @@
                                                 <span class="environment-domain-label">Knowledge memory</span>
                                                 <span class="environment-domain-number" id="env-evidence">0</span>
                                                 <span class="environment-domain-sub">evidence items</span>
-                                                <span class="environment-domain-detail"><span id="env-vulns">0</span> vulns · <span id="env-hypotheses">0</span> hypotheses · <span id="env-chain">0</span> chain nodes</span>
+                                                <span class="environment-domain-detail"><span id="env-artifacts">0</span> artifacts · <span id="env-vulns">0</span> vulns · <span id="env-chain">0</span> chain nodes</span>
                                             </button>
                                             <button type="button" class="environment-domain-card" data-jump="environment-section-system" aria-label="Jump to system memory">
                                                 <span class="environment-domain-index">03</span>
@@ -1418,6 +1418,8 @@
                                                 <span id="environment-knowledge-count" class="environment-count-badge">0</span>
                                             </summary>
                                             <p class="environment-section-hint">What the environment has learned, with provenance. An observation is not knowledge until it is recorded as evidence, a hypothesis or a fact.</p>
+                                            <div class="environment-subhead">Streamed artifacts</div>
+                                            <div id="environment-artifacts-list" class="environment-panel-list" data-empty="No streamed tool output yet. Long-running tools persist their output as it arrives."></div>
                                             <div class="environment-subhead">Evidence</div>
                                             <div id="environment-evidence-list" class="environment-panel-list" data-empty="No evidence yet."></div>
                                             <div class="environment-subhead">Attack chain</div>

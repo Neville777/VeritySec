@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"veritysec/internal/artifactstream"
 	"veritysec/internal/attackchain"
 	"veritysec/internal/database"
 	"veritysec/internal/project"
@@ -30,8 +31,12 @@ func clampProjectDescription(s string) string {
 
 // NewProjectHandler creates the project management handler.
 type ProjectHandler struct {
-	db     *database.DB
-	logger *zap.Logger
+	db        *database.DB
+	logger    *zap.Logger
+	artifacts interface {
+		Open(*database.EnvironmentArtifact) (*artifactstream.Content, error)
+		Verify(*database.EnvironmentArtifact) (*artifactstream.Content, string, int64, error)
+	}
 }
 
 // updateProjectRequest partial update: omitted fields are left unchanged; pass null or "" to clear string fields.

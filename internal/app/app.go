@@ -19,6 +19,7 @@ import (
 	"veritysec/internal/toolinstall"
 
 	"veritysec/internal/agent"
+	"veritysec/internal/artifactstream"
 	"veritysec/internal/audit"
 	"veritysec/internal/authctx"
 	"veritysec/internal/breachintel"
@@ -280,6 +281,30 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	executor.SetToolOutputSpillRoot(cfg.MultiAgent.EinoMiddleware.ReductionRootDir)
 	executor.SetToolExecution(cfg.ToolExecution, filepath.Dir(cfg.Database.Path))
 	executor.SetEgressObserver(environmentEgressObserver(db, log.Logger))
+	artifactRoot := strings.TrimSpace(cfg.Agent.EnvironmentArtifactsDir)
+	if artifactRoot == "" {
+		artifactRoot = filepath.Join(filepath.Dir(dbPath), "environment_artifacts")
+	}
+	artifactSync := time.Duration(cfg.Agent.EnvironmentArtifactSyncSeconds) * time.Second
+	if artifactSync <= 0 {
+		artifactSync = time.Second
+	}
+	artifactStore := artifactstream.New(db, artifactstream.Config{
+		Root:            artifactRoot,
+		MaxBytes:        cfg.Agent.EnvironmentArtifactMaxBytes,
+		SyncInterval:    artifactSync,
+		ChunkBytes:      cfg.Agent.EnvironmentArtifactChunkBytes,
+		RetainChunks:    cfg.Agent.EnvironmentArtifactRetainChunks,
+		ProcessMaxBytes: cfg.Agent.EnvironmentArtifactProcessMaxBytes,
+	}, log.Logger)
+	if recovered, failed, err := artifactStore.Recover(context.Background()); err != nil {
+		log.Logger.Warn("failed to recover streamed environment artifacts", zap.Error(err))
+	} else if recovered > 0 || failed > 0 {
+		log.Logger.Info("recovered streamed environment artifacts", zap.Int("partial", recovered), zap.Int("failed", failed))
+	}
+	go artifactStore.RunProcessor(context.Background())
+	executor.SetDurableOutputFactory(artifactStore.NewSink)
+	executor.SetArtifactIngester(artifactStore.IngestFile)
 
 	// register tools
 	executor.RegisterTools(mcpServer)
@@ -615,6 +640,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	vulnerabilityHandler.SetVerifier(&database.EvidenceStore{Root: filepath.Join(filepath.Dir(dbPath), "evidence")}, cfg)
 	assetHandler := handler.NewAssetHandler(db, log.Logger)
 	projectHandler := handler.NewProjectHandler(db, log.Logger)
+	projectHandler.SetArtifactStore(artifactStore)
 	engagementHandler := handler.NewEngagementHandler(db, filepath.Join(filepath.Dir(dbPath), "evidence"), log.Logger)
 	engagementHandler.SetRetention(func() int { return cfg.Evidence.RetentionDaysEffective() })
 	engagementHandler.SetAudit(auditSvc)
@@ -1768,6 +1794,7 @@ func setupRoutes(
 		protected.GET("/projects/:id/stats", projectHandler.GetProjectStats)
 		protected.GET("/projects/:id/conversations", projectHandler.ListProjectConversations)
 		protected.GET("/projects/:id/workspace", projectHandler.GetProjectWorkspace)
+		protected.GET("/projects/:id/artifacts", security.RequirePermission("project:read"), projectHandler.ListProjectArtifacts)
 		protected.GET("/projects/:id", projectHandler.GetProject)
 		// Environment — the persistent container every conversation works within
 		protected.GET("/environments", security.RequirePermission("project:read"), projectHandler.ListEnvironments)
@@ -1780,6 +1807,13 @@ func setupRoutes(
 		protected.DELETE("/environments/:id/conversations/:conversationId", security.RequirePermission("project:write"), projectHandler.DetachEnvironmentConversation)
 		protected.GET("/environments/:id/investigations", security.RequirePermission("project:read"), projectHandler.ListEnvironmentInvestigations)
 		protected.GET("/environments/:id/evidence", security.RequirePermission("project:read"), projectHandler.ListEnvironmentEvidence)
+		protected.GET("/environments/:id/artifacts", security.RequirePermission("project:read"), projectHandler.ListEnvironmentArtifacts)
+		protected.GET("/environments/:id/artifacts/:artifactId", security.RequirePermission("project:read"), projectHandler.GetEnvironmentArtifact)
+		protected.GET("/environments/:id/artifacts/:artifactId/content", security.RequirePermission("project:read"), projectHandler.DownloadEnvironmentArtifact)
+		protected.GET("/environments/:id/artifacts/:artifactId/chunks", security.RequirePermission("project:read"), projectHandler.ListEnvironmentArtifactChunks)
+		protected.GET("/environments/:id/artifacts/:artifactId/chunks/:sequence", security.RequirePermission("project:read"), projectHandler.DownloadEnvironmentArtifactChunk)
+		protected.GET("/environments/:id/artifacts/:artifactId/processing", security.RequirePermission("project:read"), projectHandler.ListEnvironmentArtifactProcessing)
+		protected.POST("/environments/:id/artifacts/:artifactId/verify", security.RequirePermission("project:read"), projectHandler.VerifyEnvironmentArtifact)
 		protected.GET("/environments/:id/attack-chain", security.RequirePermission("project:read"), projectHandler.ListEnvironmentAttackChain)
 		protected.GET("/environments/:id/facts", security.RequirePermission("project:read"), projectHandler.ListEnvironmentFacts)
 		protected.GET("/environments/:id/activity", security.RequirePermission("project:read"), projectHandler.ListEnvironmentActivity)

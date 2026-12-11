@@ -1,79 +1,64 @@
-# Where exploited data is stored today
+# Where exploited data is stored
 
 Question: after a tool exploits a target and pulls database data, how is it
 stored and how is it read back per project?
 
-## Current reality (honest)
+## Current reality
 
-There is no first-class "exfiltrated database" record. Data lands in one of
-four places, depending on how it was produced:
+Shell-based tools (nmap, sqlmap, curl, custom commands, PTY tools) now stream
+their output into an **environment-owned artifact** while the tool runs. See
+`docs/milestones/environment-streaming-artifacts-v1.md`.
+
+Containerized tools additionally produce one artifact per regular file written
+to their isolated work directory (`sqlmap` dumps, nmap XML, downloaded SQLite
+files), so a tool that writes a dump instead of printing it is still captured.
 
 | Path | What is stored | Survives conversation delete? |
 |---|---|---|
-| Evidence (`evidence` table) | Metadata row with `sha256`, `size_bytes`, `kind`, `source_tool`, `tool_execution_id`, `environment_id`; content under the evidence root `<engagement_id>/<evidence_id>` | Yes; row outlives the conversation. Engagement and environment stay linked. |
-| Tool-output spill (`tmp/reduction/...`) | Oversized tool stdout/stderr, one file per execution, under `projects/<id>` or `conversations/<id>` | Project-bound: yes. Conversation-bound: no, deleted with the conversation. |
-| Chat files (`chat_uploads/`, `data/conversation_artifacts/`) | User uploads, agent downloads, summaries and file artifacts | No; deleted with the conversation. |
-| Agent workspace (`tmp/workspace/...`) | Files the agent wrote/read while working | Project-bound: yes. Conversation-bound: no. |
+| `environment_artifacts` + `environment_artifact_chunks` + `<artifacts_root>/<env>/objects/<sha>` | Stdout/stderr of an exec/PTY tool plus files written to a container work dir; captured as bounded fsynced segments, classified by kind/format/sensitivity; processing queue parses text formats without touching the bytes; state `complete`, `partial` or `failed` | Yes; environment-owned |
+| `evidence` + evidence root | Metadata and content for tool results recorded by the engagement pipeline | Yes |
+| `tmp/reduction/...` | Reduction spill used by `read_file` | Project-bound: yes. Conversation-bound: no |
+| `chat_uploads/`, `data/conversation_artifacts/` | User uploads, agent downloads, summaries | No; deleted with the conversation |
+| `tmp/workspace/...` | Files the agent wrote/read while working | Project-bound: yes. Conversation-bound: no |
 
-Reading it back:
+Read back:
 
-- Evidence: `GET /api/engagements/:id/evidence`, evidence content endpoints,
-  and `GET /api/environments/:id/evidence` (environment-owned rows).
-- Project view: `GET /api/projects/:id/workspace` returns conversations,
-  findings, assets, engagements, evidence metadata, files and report links for
-  the project. Files use the `chat-files` download route, which authorizes by
-  conversation ownership.
-- Chat files: `chat-files` list/download endpoints, scoped to the conversation.
+- Streamed artifacts: `GET /api/environments/:id/artifacts`,
+  `.../artifacts/:artifactId/content`,
+  and `GET /api/projects/:id/artifacts` for the project view.
+- Evidence: `/api/environments/:id/evidence`, `/api/engagements/:id/evidence`.
+- Project workspace: `GET /api/projects/:id/workspace`.
+- Project artifacts: `GET /api/projects/:id/artifacts`; the workspace response
+  also carries `artifacts` and `counts.artifacts`.
 
-What is *not* there:
+Important distinctions:
 
-- No dedicated artifact type for database dumps, credential dumps, `.sqlite`,
-  `.csv` or webshell output.
-- No classification, provenance chain, retention class or hash-verification
-  view for exfiltrated data in the UI.
-- No parsing/indexing of SQL/CSV dumps into Knowledge Memory. The environment
-  sees the evidence row, not the tables inside it.
-- Evidence content is engagement-scoped on disk, not environment-scoped.
+- The environment is the security boundary. Project filters are verified
+  against `environment_projects`; a conversation or project endpoint cannot be
+  used to read another environment's artifact.
+- An artifact remains readable when the stream was cut short. Its state says
+  `partial`; the bytes received up to that point are kept.
+- A DB dump produced by a shell tool is typically `kind=db_dump`. It is not yet
+  parsed into tables/columns/rows in Knowledge Memory.
 
-## Proposed design: environment-owned artifacts
+## Still missing
 
-Add an `environment_artifacts` record (the evidence table already has most of
-the columns; a separate record keeps evidence semantics and file semantics
-apart):
+- Streaming for external MCP tool bodies, webshell reads and C2 output.
+- A dedicated `db_dump` parser that turns tables into typed facts with
+  provenance edges.
+- Per-environment storage quota, retention classes and encryption at rest.
+- Artifacts are captured first and parsed afterwards. `environment_artifact_processing`
+  extracts schema/counts from text formats (SQL, CSV, JSON, XML, text) with
+  provenance; raw records and credential dumps stay in restricted artifact
+  storage rather than being copied into the derived facts. Membership is
+  re-checked on every artifact, chunk, processing and verify read.
 
-```
-environment_artifacts
-  id, environment_id, project_id (nullable), engagement_id (nullable),
-  conversation_id, tool_execution_id, investigation_id (nullable),
-  kind        -- db_dump | credential_dump | file_tree | webshell_output | other
-  title, media_type, size_bytes, sha256, storage_path,
-  classification, retention, created_at, content_deleted_at
-```
+## Proposed next step
 
-Rules:
-
-- `environment_id` comes from the resolved execution context, never from the
-  request body or model output.
-- Content is written once, addressed by `sha256`, under an environment-owned
-  root (`data/environments/<env>/artifacts/<sha256>`), so deleting a
-  conversation or unlinking a project cannot delete it.
-- Reading requires environment membership (`environment:read`), plus
-  `project:read` when a project filter is used.
-- A project view filters by `project_id`; the environment view shows every
-  artifact regardless of project.
-- A DB dump can be parsed asynchronously into Knowledge Memory as typed facts
-  (`table`, `column`, `row_count`, sample values) with a provenance edge back
-  to the artifact and the execution that produced it.
-- Credentials are stored in the artifact but summarized as a redacted fact;
-  raw values require an explicit `artifact:secret` read, and every read is
-  audited.
-
-## Migration order
-
-1. Add `environment_artifacts` and dual-write from the tool-result recorder.
-2. Backfill from `evidence` rows that carry an `environment_id` and a tool
-   provenance.
-3. Expose `GET /api/environments/:id/artifacts` and
-   `GET /api/projects/:id/artifacts`.
-4. Add an Artifacts sub-section to Knowledge memory in the workspace panel.
-5. Only then add SQL/CSV parsing into Knowledge Memory.
+1. Attach the same `artifactstream.Writer` to external MCP and webshell/C2
+   result paths, so every execution route has one durability model.
+2. Add an async parser worker: `db_dump` → tables, columns, row counts, sample
+   values and credential references, written as Knowledge Memory facts with
+   `artifact_id` provenance.
+3. Add a project/environment artifact browser with retention and delete
+   policy, backed by the same membership checks as the existing endpoints.

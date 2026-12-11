@@ -1403,6 +1403,18 @@ type AgentConfig struct {
 	WorkspaceRootDir string `yaml:"workspace_root_dir,omitempty" json:"workspace_root_dir,omitempty"`
 	// SystemPromptPath: path to the single-agent system prompt file (Markdown/text; relative to the config.yaml directory, or an absolute path). When non-empty and readable it replaces the built-in single-agent prompt; leave empty to use the built-in.
 	SystemPromptPath string `yaml:"system_prompt_path,omitempty" json:"system_prompt_path,omitempty"`
+	// EnvironmentArtifactsDir: root for streamed tool-output artifacts; empty = <database dir>/environment_artifacts.
+	EnvironmentArtifactsDir string `yaml:"environment_artifacts_dir,omitempty" json:"environment_artifacts_dir,omitempty"`
+	// EnvironmentArtifactMaxBytes caps one streamed artifact (default 512 MiB); 0 keeps the default, negative disables the cap.
+	EnvironmentArtifactMaxBytes int64 `yaml:"environment_artifact_max_bytes,omitempty" json:"environment_artifact_max_bytes,omitempty"`
+	// EnvironmentArtifactSyncSeconds is the fsync interval while streaming (default 1; minimum 1).
+	EnvironmentArtifactSyncSeconds int `yaml:"environment_artifact_sync_seconds,omitempty" json:"environment_artifact_sync_seconds,omitempty"`
+	// EnvironmentArtifactChunkBytes is the sealed segment size (default 8 MiB; minimum 64 KiB).
+	EnvironmentArtifactChunkBytes int64 `yaml:"environment_artifact_chunk_bytes,omitempty" json:"environment_artifact_chunk_bytes,omitempty"`
+	// EnvironmentArtifactRetainChunks keeps sealed segments after consolidation (default false).
+	EnvironmentArtifactRetainChunks bool `yaml:"environment_artifact_retain_chunks,omitempty" json:"environment_artifact_retain_chunks,omitempty"`
+	// EnvironmentArtifactProcessMaxBytes bounds how much of an artifact a parser reads (default 32 MiB).
+	EnvironmentArtifactProcessMaxBytes int64 `yaml:"environment_artifact_process_max_bytes,omitempty" json:"environment_artifact_process_max_bytes,omitempty"`
 }
 
 // HitlConfig holds global human-in-the-loop options; merged as a union with the allowlist in the session sidebar/API for decisions.

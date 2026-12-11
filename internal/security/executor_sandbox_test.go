@@ -62,7 +62,7 @@ func TestSandboxRuntimeNoneLaunchArgvUnchanged(t *testing.T) {
 	if gotName != "echo" || strings.Join(gotArgs, " ") != "hello" {
 		t.Fatalf("argv changed under runtime none: %q %q", gotName, gotArgs)
 	}
-	cmd, _, _, err := e.newToolCommand(context.Background(), "echo", []string{"a", "b"})
+	cmd, _, _, err := e.newToolCommand(context.Background(), "echo", "echo", []string{"a", "b"})
 	if err != nil || strings.Join(cmd.Args, " ") != "echo a b" {
 		t.Fatalf("cmd.Args=%v err=%v", cmd.Args, err)
 	}
@@ -114,7 +114,7 @@ func TestSandboxDockerRefusalDoesNotRun(t *testing.T) {
 	if _, serr := os.Stat(out); !os.IsNotExist(serr) {
 		t.Fatalf("fake docker was executed on refusal")
 	}
-	if _, _, _, cerr := e.newToolCommand(context.Background(), "bad name", nil); cerr == nil {
+	if _, _, _, cerr := e.newToolCommand(context.Background(), "docker", "bad name", nil); cerr == nil {
 		t.Fatal("expected error from newToolCommand")
 	}
 }

@@ -77,3 +77,13 @@ test('domain counts shown in cards are backed by summary fields', () => {
     assert.match(js, /\/attack-chain'/);
     assert.match(js, /\/members'/);
 });
+
+test('streamed artifacts are visible in knowledge memory and open the durable content route', () => {
+    const knowledge = section(html, 'environment-section-knowledge');
+    assert.match(knowledge, /environment-artifacts-list/);
+    assert.match(knowledge, /Streamed artifacts/);
+    assert.match(js, /function renderArtifacts\(/);
+    assert.match(js, /\/artifacts\?limit=10/);
+    assert.match(js, /\/artifacts\/' \+ encodeURIComponent\(a\.id\) \+ '\/content/);
+    assert.match(js, /a\.state === 'streaming' \? 'Open received' : 'Open'/);
+});

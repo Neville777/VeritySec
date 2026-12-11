@@ -28,6 +28,14 @@ type SpillOpts struct {
 	ExecutionID    string // preferred file name; empty → uuid
 }
 
+// DurableSink stores the same chunks as the reduction spill, but in a
+// crash-safe, environment-owned location. The Tee never fails the tool pipe
+// because of a sink error: the sink records its own failure and keeps going.
+type DurableSink interface {
+	Write(p []byte) (int, error)
+	Finalize(complete bool, note string)
+}
+
 // SpillOpts returns a copy of the tee's spill options.
 func (t *Tee) SpillOpts() SpillOpts {
 	if t == nil {
@@ -215,12 +223,13 @@ func sanitizeSegment(s string) string {
 // Tee writes every byte to a trunc file while callers keep only a bounded
 // in-memory prefix. Safe for concurrent stdout/stderr writers.
 type Tee struct {
-	mu   sync.Mutex
-	opts SpillOpts
-	file *os.File
-	path string
-	err  error
-	open bool
+	mu      sync.Mutex
+	opts    SpillOpts
+	file    *os.File
+	path    string
+	err     error
+	open    bool
+	durable DurableSink
 }
 
 // NewTee prepares a lazy spill file (created on first Write).
@@ -228,10 +237,27 @@ func NewTee(opts SpillOpts) *Tee {
 	return &Tee{opts: opts}
 }
 
+// SetDurable attaches the incremental durable writer. Safe to call once, before
+// the first Write.
+func (t *Tee) SetDurable(d DurableSink) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.durable = d
+	t.mu.Unlock()
+}
+
 // Write appends to the spill file, creating it on first use.
 func (t *Tee) Write(p []byte) (int, error) {
 	if t == nil {
 		return len(p), nil
+	}
+	t.mu.Lock()
+	durable := t.durable
+	t.mu.Unlock()
+	if durable != nil {
+		_, _ = durable.Write(p)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -287,11 +313,22 @@ func (t *Tee) Path() string {
 
 // Close flushes and closes the spill file.
 func (t *Tee) Close() error {
+	return t.CloseWith(true, "")
+}
+
+// CloseWith finalizes both the spill file and the durable sink. A false
+// complete marks the streamed artifact partial while keeping the received bytes.
+func (t *Tee) CloseWith(complete bool, note string) error {
 	if t == nil {
 		return nil
 	}
 	t.mu.Lock()
+	durable := t.durable
+	t.durable = nil
 	defer t.mu.Unlock()
+	if durable != nil {
+		durable.Finalize(complete, note)
+	}
 	if t.file == nil {
 		return nil
 	}

@@ -1,0 +1,1328 @@
+// Package artifactstream persists tool output incrementally, while the tool is
+// still producing it, so a dropped network connection, cancelled request or
+// restart does not lose the bytes that already arrived.
+//
+// Capture is chunked: each execution writes bounded, fsynced segments under
+// <env>/incoming/<artifact-id>/chunks/NNNNNNNN.part and records a chunk row only
+// after the segment is durable. On completion the segments are hashed in order,
+// concatenated into one content-addressed object and the artifact row is
+// finalized as complete or partial. A restart rebuilds whatever verified prefix
+// survived instead of discarding it.
+package artifactstream
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"veritysec/internal/database"
+	"veritysec/internal/mcp"
+	"veritysec/internal/tooloutput"
+
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+)
+
+const (
+	headSniffBytes   = 4096
+	incomingDir      = "incoming"
+	objectsDir       = "objects"
+	objectsTmpDir    = "tmp"
+	chunksDir        = "chunks"
+	manifestName     = "manifest.json"
+	defaultChunkSize = 8 << 20
+	minChunkSize     = 64 << 10
+)
+
+// Config controls durability and size limits for streamed artifacts.
+type Config struct {
+	Root         string        // empty → data/environment_artifacts
+	SyncInterval time.Duration // default 1s
+	SyncBytes    int64         // default 1 MiB
+	MaxBytes     int64         // default 512 MiB per artifact; 0 keeps the default, negative disables the cap
+	ChunkBytes   int64         // sealed segment size; default 8 MiB, minimum 64 KiB
+	// RetainChunks keeps the sealed segment files after the content-addressed
+	// object is written. Default false: segments are folded into the object and
+	// only their metadata rows remain.
+	RetainChunks bool
+	// ProcessMaxBytes bounds how much content a parser reads (default 32 MiB).
+	ProcessMaxBytes int64
+}
+
+// Store owns the artifact root and the database rows that describe it.
+type Store struct {
+	cfg    Config
+	db     *database.DB
+	logger *zap.Logger
+}
+
+// New creates a stream store. A nil db makes NewSink return nil (durability is
+// unavailable, the tool still runs).
+func New(db *database.DB, cfg Config, logger *zap.Logger) *Store {
+	if strings.TrimSpace(cfg.Root) == "" {
+		cfg.Root = filepath.Join("data", "environment_artifacts")
+	}
+	if cfg.SyncInterval <= 0 {
+		cfg.SyncInterval = time.Second
+	}
+	if cfg.SyncBytes <= 0 {
+		cfg.SyncBytes = 1 << 20
+	}
+	if cfg.MaxBytes == 0 {
+		cfg.MaxBytes = 512 << 20
+	} else if cfg.MaxBytes < 0 {
+		cfg.MaxBytes = 0
+	}
+	if cfg.ChunkBytes == 0 {
+		cfg.ChunkBytes = defaultChunkSize
+	}
+	if cfg.ChunkBytes < minChunkSize {
+		cfg.ChunkBytes = minChunkSize
+	}
+	if cfg.ProcessMaxBytes <= 0 {
+		cfg.ProcessMaxBytes = 32 << 20
+	}
+	return &Store{cfg: cfg, db: db, logger: logger}
+}
+
+// Root returns the absolute artifact root (best effort).
+func (s *Store) Root() string {
+	if s == nil {
+		return ""
+	}
+	if abs, err := filepath.Abs(s.cfg.Root); err == nil {
+		return abs
+	}
+	return s.cfg.Root
+}
+
+// NewSink resolves the authenticated environment from the execution context and
+// returns a durable writer, or nil when no environment can be established.
+func (s *Store) NewSink(ctx context.Context, toolName string) tooloutput.DurableSink {
+	return s.NewSinkWithTitle(ctx, toolName, strings.TrimSpace(toolName)+" output")
+}
+
+// NewSinkWithTitle is NewSink with an explicit title (used for tool-written
+// files, where the title is the file's relative path).
+func (s *Store) NewSinkWithTitle(ctx context.Context, toolName, title string) tooloutput.DurableSink {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	envID, projectID, convID := s.scopeFromContext(ctx)
+	if envID == "" {
+		return nil
+	}
+	execID := mcp.MCPExecutionIDFromContext(ctx)
+	if strings.TrimSpace(execID) == "" {
+		execID = uuid.NewString()
+	}
+	id := uuid.NewString()
+	dirRel := filepath.ToSlash(filepath.Join(safeSegment(envID), incomingDir, id))
+	dirAbs, err := s.abs(dirRel)
+	if err != nil {
+		return nil
+	}
+	row := &database.EnvironmentArtifact{
+		ID:             id,
+		EnvironmentID:  envID,
+		ProjectID:      projectID,
+		ConversationID: convID,
+		ExecutionID:    execID,
+		ToolName:       toolName,
+		Title:          strings.TrimSpace(title),
+		Kind:           database.EnvironmentArtifactKindUnknown,
+		Format:         "unknown",
+		Sensitivity:    database.EnvironmentArtifactSensitivityInternal,
+		ContentType:    "application/octet-stream",
+		State:          database.EnvironmentArtifactStreaming,
+		StoragePath:    dirRel,
+	}
+	if err := s.db.BeginEnvironmentArtifact(row); err != nil {
+		if s.logger != nil {
+			s.logger.Warn("artifact stream: begin failed", zap.String("environmentId", envID), zap.String("executionId", execID), zap.Error(err))
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(dirAbs, chunksDir), 0o700); err != nil {
+		_ = s.db.MarkEnvironmentArtifactState(id, database.EnvironmentArtifactFailed, "create incoming directory: "+err.Error())
+		return nil
+	}
+	return &Writer{
+		store:      s,
+		artifactID: id,
+		envID:      envID,
+		dirAbs:     dirAbs,
+		dirRel:     dirRel,
+		toolName:   toolName,
+		title:      strings.TrimSpace(title),
+		lastSync:   time.Now(),
+	}
+}
+
+// IngestFile streams one regular file produced by a tool into an artifact. Used
+// for sandbox work directories, so database dumps, XML reports and downloaded
+// files are persisted instead of disappearing with the work directory.
+func (s *Store) IngestFile(ctx context.Context, toolName, title, path string) error {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Size() == 0 {
+		return nil
+	}
+	sink := s.NewSinkWithTitle(ctx, toolName, title)
+	if sink == nil {
+		return nil
+	}
+	w, ok := sink.(*Writer)
+	if !ok || w == nil {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		w.Finalize(false, "open produced file: "+err.Error())
+		return err
+	}
+	defer f.Close()
+	buf := make([]byte, 256<<10)
+	complete := true
+	note := ""
+	for {
+		if ctx != nil {
+			select {
+			case <-ctx.Done():
+				complete = false
+				note = "execution ended while ingesting the produced file"
+			default:
+			}
+		}
+		if !complete {
+			break
+		}
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			_, _ = w.Write(buf[:n])
+			if w.Truncated() {
+				complete = false
+				note = "produced file exceeded the configured size limit"
+				break
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				complete = false
+				note = "read produced file: " + readErr.Error()
+			}
+			break
+		}
+	}
+	w.Finalize(complete, note)
+	return nil
+}
+
+// Truncated reports whether the size cap was reached.
+func (w *Writer) Truncated() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.truncated
+}
+
+// scopeFromContext reads the authorization-resolved environment. A conversation
+// without an explicit environment is resolved through the database, which is the
+// same environment the conversation is attached to.
+func (s *Store) scopeFromContext(ctx context.Context) (envID, projectID, conversationID string) {
+	if ctx == nil {
+		return "", "", ""
+	}
+	envID = strings.TrimSpace(mcp.MCPEnvironmentIDFromContext(ctx))
+	if envID == "" {
+		if ref := mcp.ResolvedEnvironmentFromContext(ctx); ref != nil {
+			envID = strings.TrimSpace(ref.ID)
+		}
+	}
+	conversationID = strings.TrimSpace(mcp.MCPConversationIDFromContext(ctx))
+	projectID = strings.TrimSpace(mcp.MCPProjectIDFromContext(ctx))
+	if conversationID != "" {
+		if projectID == "" {
+			if conv, err := s.db.GetConversation(conversationID); err == nil {
+				projectID = strings.TrimSpace(conv.ProjectID)
+			}
+		}
+		if envID == "" {
+			if env, err := s.db.ResolveEnvironmentForConversation(conversationID); err == nil && env != nil {
+				envID = env.ID
+			}
+		}
+	}
+	return envID, projectID, conversationID
+}
+
+type segment struct {
+	abs    string
+	size   int64
+	sha256 string
+	sealed bool
+}
+
+// Writer is one in-flight artifact stream. It never fails the tool pipe: write
+// and sync errors are recorded and the tool keeps running.
+type Writer struct {
+	store      *Store
+	artifactID string
+	envID      string
+	dirAbs     string
+	dirRel     string
+	toolName   string
+	title      string
+
+	mu          sync.Mutex
+	file        *os.File
+	seq         int
+	chunkOffset int64
+	chunkBytes  int64
+	received    int64
+	sealedBytes int64
+	sealed      []segment
+	head        []byte
+	truncated   bool
+	writeErr    error
+	lastSync    time.Time
+	lastSynced  int64
+	closed      bool
+	finalized   bool
+}
+
+func (w *Writer) chunkRel(seq int) string {
+	return filepath.ToSlash(filepath.Join(w.dirRel, chunksDir, fmt.Sprintf("%08d.part", seq)))
+}
+
+func (w *Writer) openChunkLocked() error {
+	if w.file != nil {
+		return nil
+	}
+	rel := w.chunkRel(w.seq)
+	abs, err := w.store.abs(rel)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(abs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	w.file = f
+	return nil
+}
+
+// Write appends one chunk, splitting it across bounded segments and sealing each
+// segment with fsync before its chunk row is recorded.
+func (w *Writer) Write(p []byte) (int, error) {
+	if w == nil || len(p) == 0 {
+		return len(p), nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.writeErr != nil {
+		return len(p), nil
+	}
+	original := len(p)
+	if w.store.cfg.MaxBytes > 0 {
+		remaining := w.store.cfg.MaxBytes - w.received
+		if remaining <= 0 {
+			w.truncated = true
+			return original, nil
+		}
+		if int64(len(p)) > remaining {
+			p = p[:remaining]
+			w.truncated = true
+		}
+	}
+	if len(w.head) < headSniffBytes {
+		room := headSniffBytes - len(w.head)
+		if room > len(p) {
+			room = len(p)
+		}
+		w.head = append(w.head, p[:room]...)
+	}
+	for len(p) > 0 {
+		if err := w.openChunkLocked(); err != nil {
+			w.writeErr = err
+			return original, nil
+		}
+		capacity := w.store.cfg.ChunkBytes - w.chunkBytes
+		if capacity <= 0 {
+			if err := w.sealChunkLocked(); err != nil {
+				w.writeErr = err
+				return original, nil
+			}
+			continue
+		}
+		writeLen := int64(len(p))
+		if writeLen > capacity {
+			writeLen = capacity
+		}
+		n, err := w.file.Write(p[:writeLen])
+		if n > 0 {
+			w.chunkBytes += int64(n)
+			w.received += int64(n)
+		}
+		if err != nil {
+			w.writeErr = err
+			return original, nil
+		}
+		p = p[n:]
+		if w.chunkBytes >= w.store.cfg.ChunkBytes {
+			if err := w.sealChunkLocked(); err != nil {
+				w.writeErr = err
+				return original, nil
+			}
+		}
+	}
+	if time.Since(w.lastSync) >= w.store.cfg.SyncInterval || w.received-w.lastSynced >= w.store.cfg.SyncBytes {
+		w.syncLocked()
+	}
+	return original, nil
+}
+
+// sealChunkLocked fsyncs the open segment, records its hash and rotates to the
+// next segment. The DB only learns about bytes that are already on disk.
+func (w *Writer) sealChunkLocked() error {
+	if w.file == nil || w.chunkBytes == 0 {
+		return nil
+	}
+	rel := w.chunkRel(w.seq)
+	abs, err := w.store.abs(rel)
+	if err != nil {
+		return err
+	}
+	if err := w.file.Sync(); err != nil {
+		return err
+	}
+	if err := w.file.Close(); err != nil {
+		return err
+	}
+	w.file = nil
+	sum, err := hashFile(abs)
+	if err != nil {
+		return err
+	}
+	size := w.chunkBytes
+	chunk := &database.EnvironmentArtifactChunk{
+		ID:         uuid.NewString(),
+		ArtifactID: w.artifactID,
+		Sequence:   w.seq,
+		Offset:     w.chunkOffset,
+		SizeBytes:  size,
+		SHA256:     sum,
+		StorageKey: rel,
+		DurableAt:  time.Now().UTC(),
+	}
+	if err := w.store.db.AppendEnvironmentArtifactChunk(chunk); err != nil {
+		return err
+	}
+	w.sealed = append(w.sealed, segment{abs: abs, size: size, sha256: sum, sealed: true})
+	w.sealedBytes += size
+	w.chunkOffset += size
+	w.chunkBytes = 0
+	w.seq++
+	w.lastSynced = w.sealedBytes
+	w.writeManifestLocked(database.EnvironmentArtifactStreaming)
+	if err := w.store.db.UpdateEnvironmentArtifactCounters(w.artifactID, w.received, w.sealedBytes); err != nil && w.store.logger != nil {
+		w.store.logger.Warn("artifact stream: counter update failed", zap.String("artifactId", w.artifactID), zap.Error(err))
+	}
+	return nil
+}
+
+func (w *Writer) syncLocked() {
+	if w.file == nil {
+		return
+	}
+	if err := w.file.Sync(); err != nil {
+		w.writeErr = err
+		return
+	}
+	w.lastSync = time.Now()
+	w.lastSynced = w.sealedBytes + w.chunkBytes
+	_ = w.store.db.UpdateEnvironmentArtifactCounters(w.artifactID, w.received, w.lastSynced)
+}
+
+type manifest struct {
+	ArtifactID  string          `json:"artifact_id"`
+	Environment string          `json:"environment_id"`
+	Tool        string          `json:"tool"`
+	Title       string          `json:"title,omitempty"`
+	State       string          `json:"state"`
+	Received    int64           `json:"received_bytes"`
+	Durable     int64           `json:"durable_bytes"`
+	Chunks      []manifestChunk `json:"chunks"`
+	Updated     time.Time       `json:"updated_at"`
+}
+
+type manifestChunk struct {
+	Sequence int    `json:"sequence"`
+	Size     int64  `json:"size_bytes"`
+	SHA256   string `json:"sha256"`
+}
+
+func (w *Writer) writeManifestLocked(state string) {
+	chunks := make([]manifestChunk, 0, len(w.sealed))
+	for _, c := range w.sealed {
+		chunks = append(chunks, manifestChunk{Size: c.size, SHA256: c.sha256})
+	}
+	for i := range chunks {
+		chunks[i].Sequence = i
+	}
+	m := manifest{
+		ArtifactID:  w.artifactID,
+		Environment: w.envID,
+		Tool:        w.toolName,
+		Title:       w.title,
+		State:       state,
+		Received:    w.received,
+		Durable:     w.sealedBytes,
+		Chunks:      chunks,
+		Updated:     time.Now().UTC(),
+	}
+	body, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	path := filepath.Join(w.dirAbs, manifestName)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, body, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
+// Finalize closes the stream. complete=false marks the artifact partial; the
+// bytes that arrived are still consolidated into an object and remain readable.
+func (w *Writer) Finalize(complete bool, note string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.finalized {
+		w.mu.Unlock()
+		return
+	}
+	w.finalized = true
+	if err := w.sealChunkLocked(); err != nil && w.writeErr == nil {
+		w.writeErr = err
+	}
+	size := w.received
+	head := append([]byte(nil), w.head...)
+	truncated := w.truncated
+	writeErr := w.writeErr
+	segs := append([]segment(nil), w.sealed...)
+	w.closed = true
+	w.writeManifestLocked(database.EnvironmentArtifactPartial)
+	w.mu.Unlock()
+
+	if writeErr != nil {
+		complete = false
+		if note == "" {
+			note = "write error: " + writeErr.Error()
+		}
+	}
+	if truncated {
+		complete = false
+		if note == "" {
+			note = "artifact exceeded the configured size limit"
+		}
+	}
+	if size == 0 {
+		_ = os.RemoveAll(w.dirAbs)
+		state := database.EnvironmentArtifactComplete
+		if !complete {
+			state = database.EnvironmentArtifactFailed
+		}
+		_ = w.store.db.FinishEnvironmentArtifact(w.artifactID, "", "", database.EnvironmentArtifactKindUnknown, "unknown", database.EnvironmentArtifactSensitivityInternal, "application/octet-stream", state, note, 0, false)
+		return
+	}
+	sha, objectRel, storedSize, mismatch, err := w.store.buildObject(w.envID, segs)
+	if err != nil {
+		_ = w.store.db.MarkEnvironmentArtifactState(w.artifactID, database.EnvironmentArtifactFailed, "consolidate chunks: "+err.Error())
+		return
+	}
+	if mismatch {
+		complete = false
+		if note == "" {
+			note = "a sealed chunk no longer matched its recorded hash"
+		}
+	}
+	kind, format, contentType := ClassifyArtifact(head, w.toolName, w.title)
+	sensitivity := sensitivityFor(kind, format, w.title, head)
+	_ = w.store.db.StageEnvironmentArtifactObject(w.artifactID, sha, objectRel, storedSize)
+	state := database.EnvironmentArtifactComplete
+	if !complete {
+		state = database.EnvironmentArtifactPartial
+	}
+	_ = w.store.db.FinishEnvironmentArtifact(w.artifactID, sha, objectRel, kind, format, sensitivity, contentType, state, note, storedSize, truncated)
+	w.store.consolidateChunks(w.artifactID, w.dirAbs, w.dirRel)
+	if proc := processorFor(format); proc != "" {
+		_ = w.store.db.EnqueueEnvironmentArtifactProcessing(w.artifactID, w.envID, proc, ProcessorVersion)
+	}
+}
+
+// Abandon closes the descriptor without finalizing, leaving the row "streaming"
+// and the sealed segments on disk. Used by recovery tests and crash simulation.
+func (w *Writer) Abandon() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	w.closed = true
+	if w.file != nil {
+		_ = w.file.Sync()
+		_ = w.file.Close()
+		w.file = nil
+	}
+}
+
+func (s *Store) consolidateChunks(artifactID, dirAbs, dirRel string) {
+	if s.cfg.RetainChunks {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(dirAbs, chunksDir))
+	_ = s.db.MarkEnvironmentArtifactChunksConsolidated(artifactID)
+	_ = os.RemoveAll(dirAbs)
+}
+
+// buildObject concatenates segments in order into one content-addressed object
+// and returns its sha256, relative path and size.
+func (s *Store) buildObject(envID string, segs []segment) (sha, objectRel string, size int64, mismatch bool, err error) {
+	tmpRel := filepath.ToSlash(filepath.Join(safeSegment(envID), objectsDir, objectsTmpDir, uuid.NewString()))
+	tmpAbs, err := s.abs(tmpRel)
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(tmpAbs), 0o700); err != nil {
+		return "", "", 0, false, err
+	}
+	out, err := os.OpenFile(tmpAbs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	h := sha256.New()
+	for _, seg := range segs {
+		st, serr := os.Stat(seg.abs)
+		if serr != nil || st.Size() != seg.size {
+			_ = out.Close()
+			_ = os.Remove(tmpAbs)
+			return "", "", 0, false, fmt.Errorf("segment %s is missing or changed size", seg.abs)
+		}
+		in, oerr := os.Open(seg.abs)
+		if oerr != nil {
+			_ = out.Close()
+			_ = os.Remove(tmpAbs)
+			return "", "", 0, false, oerr
+		}
+		ch := sha256.New()
+		_, cerr := io.Copy(io.MultiWriter(out, h), io.TeeReader(in, ch))
+		_ = in.Close()
+		if cerr != nil {
+			_ = out.Close()
+			_ = os.Remove(tmpAbs)
+			return "", "", 0, false, cerr
+		}
+		if seg.sealed && seg.sha256 != "" && hex.EncodeToString(ch.Sum(nil)) != seg.sha256 {
+			mismatch = true
+		}
+		size += seg.size
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpAbs)
+		return "", "", 0, mismatch, err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmpAbs)
+		return "", "", 0, mismatch, err
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	objectRel = objectPath(envID, sum)
+	objectAbs, err := s.abs(objectRel)
+	if err != nil {
+		_ = os.Remove(tmpAbs)
+		return "", "", 0, mismatch, err
+	}
+	if err := os.MkdirAll(filepath.Dir(objectAbs), 0o700); err != nil {
+		_ = os.Remove(tmpAbs)
+		return "", "", 0, mismatch, err
+	}
+	if _, statErr := os.Stat(objectAbs); statErr == nil {
+		_ = os.Remove(tmpAbs)
+	} else if err := os.Rename(tmpAbs, objectAbs); err != nil {
+		_ = os.Remove(tmpAbs)
+		return "", "", 0, mismatch, err
+	} else {
+		syncDir(filepath.Dir(objectAbs))
+	}
+	return sum, objectRel, size, mismatch, nil
+}
+
+// Recover finalizes rows left in "streaming" by a previous process. Sealed,
+// hash-verified chunks are rebuilt into a partial object; unsealed trailing
+// bytes are kept as-is; a row with nothing recoverable is marked failed.
+func (s *Store) Recover(ctx context.Context) (recovered, failed int, err error) {
+	if s == nil || s.db == nil {
+		return 0, 0, nil
+	}
+	rows, err := s.db.ListStreamingEnvironmentArtifacts()
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, a := range rows {
+		select {
+		case <-ctx.Done():
+			return recovered, failed, ctx.Err()
+		default:
+		}
+		if s.recoverArtifact(a) {
+			recovered++
+		} else {
+			failed++
+		}
+	}
+	return recovered, failed, nil
+}
+
+func (s *Store) recoverArtifact(a *database.EnvironmentArtifact) bool {
+	dirAbs, derr := s.abs(a.StoragePath)
+	isDir := false
+	if derr == nil {
+		if st, serr := os.Stat(dirAbs); serr == nil && st.IsDir() {
+			isDir = true
+		}
+	}
+	sealed, _ := s.db.ListEnvironmentArtifactChunks(a.ID)
+	var segs []segment
+	for _, c := range sealed {
+		abs, e := s.abs(c.StorageKey)
+		if e != nil {
+			break
+		}
+		st, e := os.Stat(abs)
+		if e != nil || !st.Mode().IsRegular() || st.Size() != c.SizeBytes {
+			break
+		}
+		sum, e := hashFile(abs)
+		if e != nil || sum != c.SHA256 {
+			break
+		}
+		segs = append(segs, segment{abs: abs, size: c.SizeBytes, sha256: c.SHA256, sealed: true})
+	}
+	unsealed := 0
+	if isDir {
+		for _, f := range listChunkFiles(filepath.Join(dirAbs, chunksDir)) {
+			if f.seq < len(sealed) || f.size <= 0 {
+				continue
+			}
+			segs = append(segs, segment{abs: f.abs, size: f.size})
+			unsealed++
+		}
+	}
+	if len(segs) > 0 {
+		sha, objectRel, size, mismatch, err := s.buildObject(a.EnvironmentID, segs)
+		if err != nil {
+			_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "consolidate recovered chunks: "+err.Error())
+			return false
+		}
+		head, _ := readHead(segs[0].abs, headSniffBytes)
+		kind, format, contentType := ClassifyArtifact(head, a.ToolName, a.Title)
+		sensitivity := sensitivityFor(kind, format, a.Title, head)
+		note := "recovered after restart; stream ended without a completion record"
+		if unsealed > 0 || mismatch {
+			note = "recovered after restart; kept the verified prefix and any bytes written after the last seal"
+		}
+		_ = s.db.StageEnvironmentArtifactObject(a.ID, sha, objectRel, size)
+		if ferr := s.db.FinishEnvironmentArtifact(a.ID, sha, objectRel, kind, format, sensitivity, contentType, database.EnvironmentArtifactPartial, note, size, false); ferr != nil {
+			return false
+		}
+		if isDir {
+			s.consolidateChunks(a.ID, dirAbs, a.StoragePath)
+		}
+		if proc := processorFor(format); proc != "" {
+			_ = s.db.EnqueueEnvironmentArtifactProcessing(a.ID, a.EnvironmentID, proc, ProcessorVersion)
+		}
+		return true
+	}
+	// Legacy single-file capture, or an object renamed before the final update.
+	if isDir {
+		if s.linkStagedObject(a) {
+			_ = os.RemoveAll(dirAbs)
+			return true
+		}
+		_ = os.RemoveAll(dirAbs)
+		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "no durable chunks were found after restart")
+		return false
+	}
+	if derr == nil {
+		if st, serr := os.Stat(dirAbs); serr == nil && st.Mode().IsRegular() {
+			return s.recoverLegacyFile(a, dirAbs, st.Size())
+		}
+	}
+	if s.linkStagedObject(a) {
+		return true
+	}
+	_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "stream file was not found after restart")
+	return false
+}
+
+// linkStagedObject completes a row whose object was renamed into place before
+// the final update was recorded. It never re-derives metadata the row did not
+// already contain.
+func (s *Store) linkStagedObject(a *database.EnvironmentArtifact) bool {
+	if a.SHA256 == "" || a.ObjectPath == "" {
+		return false
+	}
+	objAbs, err := s.abs(a.ObjectPath)
+	if err != nil {
+		return false
+	}
+	ost, err := os.Stat(objAbs)
+	if err != nil || !ost.Mode().IsRegular() {
+		return false
+	}
+	kind, format, contentType := a.Kind, a.Format, a.ContentType
+	if kind == "" || kind == database.EnvironmentArtifactKindUnknown {
+		head, _ := readHead(objAbs, headSniffBytes)
+		kind, format, contentType = ClassifyArtifact(head, a.ToolName, a.Title)
+	}
+	sensitivity := a.Sensitivity
+	if sensitivity == "" {
+		sensitivity = sensitivityFor(kind, format, a.Title, nil)
+	}
+	_ = s.db.FinishEnvironmentArtifact(a.ID, a.SHA256, a.ObjectPath, kind, format, sensitivity, contentType, database.EnvironmentArtifactPartial, "recovered after restart; object was stored but the completion record was lost", ost.Size(), false)
+	return true
+}
+
+func (s *Store) recoverLegacyFile(a *database.EnvironmentArtifact, abs string, size int64) bool {
+	sum, err := hashFile(abs)
+	if err != nil {
+		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "hash stream file: "+err.Error())
+		return false
+	}
+	head, _ := readHead(abs, headSniffBytes)
+	kind, format, contentType := ClassifyArtifact(head, a.ToolName, a.Title)
+	sensitivity := sensitivityFor(kind, format, a.Title, head)
+	objectRel := objectPath(a.EnvironmentID, sum)
+	objectAbs, perr := s.abs(objectRel)
+	if perr != nil {
+		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "resolve object path: "+perr.Error())
+		return false
+	}
+	if merr := os.MkdirAll(filepath.Dir(objectAbs), 0o700); merr != nil {
+		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "create object directory: "+merr.Error())
+		return false
+	}
+	if _, statErr := os.Stat(objectAbs); statErr == nil {
+		_ = os.Remove(abs)
+	} else if rerr := os.Rename(abs, objectAbs); rerr != nil {
+		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "promote recovered file: "+rerr.Error())
+		return false
+	} else {
+		syncDir(filepath.Dir(objectAbs))
+	}
+	if ferr := s.db.FinishEnvironmentArtifact(a.ID, sum, objectRel, kind, format, sensitivity, contentType, database.EnvironmentArtifactPartial, "recovered after restart; stream ended without a completion record", size, false); ferr != nil {
+		return false
+	}
+	if proc := processorFor(format); proc != "" {
+		_ = s.db.EnqueueEnvironmentArtifactProcessing(a.ID, a.EnvironmentID, proc, ProcessorVersion)
+	}
+	return true
+}
+
+type chunkFile struct {
+	seq  int
+	abs  string
+	size int64
+}
+
+func listChunkFiles(dir string) []chunkFile {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []chunkFile
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".part") {
+			continue
+		}
+		seq, err := strconv.Atoi(strings.TrimSuffix(name, ".part"))
+		if err != nil {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		out = append(out, chunkFile{seq: seq, abs: filepath.Join(dir, name), size: info.Size()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
+	return out
+}
+
+// Content serves an artifact as one readable stream whether it is a finalized
+// object or a set of live chunks.
+type Content struct {
+	files   []*os.File
+	offsets []int64
+	sizes   []int64
+	size    int64
+	pos     int64
+	mod     time.Time
+	name    string
+}
+
+func newFileContent(f *os.File, st os.FileInfo) *Content {
+	return &Content{files: []*os.File{f}, offsets: []int64{0}, sizes: []int64{st.Size()}, size: st.Size(), mod: st.ModTime(), name: f.Name()}
+}
+
+func (c *Content) Name() string       { return c.name }
+func (c *Content) Size() int64        { return c.size }
+func (c *Content) ModTime() time.Time { return c.mod }
+func (c *Content) Close() error {
+	var first error
+	for _, f := range c.files {
+		if err := f.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func (c *Content) indexAt(off int64) int {
+	idx := sort.Search(len(c.offsets), func(i int) bool {
+		return c.offsets[i]+c.sizes[i] > off
+	})
+	if idx >= len(c.offsets) {
+		return len(c.offsets) - 1
+	}
+	return idx
+}
+
+func (c *Content) Read(p []byte) (int, error) {
+	if c.pos >= c.size {
+		return 0, io.EOF
+	}
+	idx := c.indexAt(c.pos)
+	n, err := c.files[idx].ReadAt(p, c.pos-c.offsets[idx])
+	c.pos += int64(n)
+	if c.pos < c.size {
+		// Crossing a segment boundary is not end of stream.
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+		if n == 0 && err == nil {
+			err = io.EOF
+		}
+		return n, err
+	}
+	if n == 0 {
+		return 0, io.EOF
+	}
+	return n, err
+}
+
+func (c *Content) ReadAt(p []byte, off int64) (int, error) {
+	if off >= c.size {
+		return 0, io.EOF
+	}
+	total := 0
+	for total < len(p) && off < c.size {
+		idx := c.indexAt(off)
+		n, err := c.files[idx].ReadAt(p[total:], off-c.offsets[idx])
+		total += n
+		off += int64(n)
+		if err != nil {
+			if total > 0 && errors.Is(err, io.EOF) {
+				return total, nil
+			}
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+func (c *Content) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekStart:
+		c.pos = offset
+	case io.SeekCurrent:
+		c.pos += offset
+	case io.SeekEnd:
+		c.pos = c.size + offset
+	default:
+		return 0, errors.New("artifactstream: invalid seek origin")
+	}
+	if c.pos < 0 {
+		c.pos = 0
+	}
+	if c.pos > c.size {
+		c.pos = c.size
+	}
+	return c.pos, nil
+}
+
+// Open returns the stored content for serving. For a streaming artifact it
+// serves the chunk files in order; for a finalized artifact it serves the object.
+func (s *Store) Open(a *database.EnvironmentArtifact) (*Content, error) {
+	if s == nil || a == nil || strings.TrimSpace(a.StoragePath) == "" {
+		return nil, errors.New("artifact has no stored content")
+	}
+	abs, err := s.abs(a.StoragePath)
+	if err != nil {
+		return nil, err
+	}
+	st, err := os.Stat(abs)
+	if err == nil && st.Mode().IsRegular() {
+		f, oerr := os.Open(abs)
+		if oerr != nil {
+			return nil, oerr
+		}
+		return newFileContent(f, st), nil
+	}
+	if err == nil && st.IsDir() {
+		chunks := listChunkFiles(filepath.Join(abs, chunksDir))
+		if len(chunks) > 0 {
+			return openChunkContent(chunks)
+		}
+	}
+	if a.ObjectPath != "" {
+		if objAbs, oerr := s.abs(a.ObjectPath); oerr == nil {
+			if ost, serr := os.Stat(objAbs); serr == nil && ost.Mode().IsRegular() {
+				f, ferr := os.Open(objAbs)
+				if ferr != nil {
+					return nil, ferr
+				}
+				return newFileContent(f, ost), nil
+			}
+		}
+	}
+	return nil, os.ErrNotExist
+}
+
+func openChunkContent(chunks []chunkFile) (*Content, error) {
+	c := &Content{name: chunks[0].abs}
+	var off int64
+	for _, ch := range chunks {
+		if ch.size <= 0 {
+			continue
+		}
+		f, err := os.Open(ch.abs)
+		if err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		st, serr := f.Stat()
+		if serr != nil {
+			_ = f.Close()
+			_ = c.Close()
+			return nil, serr
+		}
+		c.files = append(c.files, f)
+		c.offsets = append(c.offsets, off)
+		c.sizes = append(c.sizes, st.Size())
+		off += st.Size()
+	}
+	if len(c.files) == 0 {
+		return nil, os.ErrNotExist
+	}
+	c.size = off
+	if st, err := os.Stat(c.name); err == nil {
+		c.mod = st.ModTime()
+	}
+	return c, nil
+}
+
+// Verify recomputes the artifact's content hash and compares it with the row.
+func (s *Store) Verify(a *database.EnvironmentArtifact) (content *Content, sha string, size int64, err error) {
+	content, err = s.Open(a)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	h := sha256.New()
+	size, err = io.Copy(h, content)
+	if err != nil {
+		_ = content.Close()
+		return nil, "", size, err
+	}
+	_, _ = content.Seek(0, io.SeekStart)
+	return content, hex.EncodeToString(h.Sum(nil)), size, nil
+}
+
+func (s *Store) abs(rel string) (string, error) {
+	root, err := filepath.Abs(s.cfg.Root)
+	if err != nil {
+		return "", err
+	}
+	clean := filepath.Clean(filepath.FromSlash(strings.TrimSpace(rel)))
+	if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+		return "", fmt.Errorf("artifact path escapes the artifact root: %q", rel)
+	}
+	full := filepath.Join(root, clean)
+	if r, rerr := filepath.Rel(root, full); rerr != nil || strings.HasPrefix(r, "..") {
+		return "", fmt.Errorf("artifact path escapes the artifact root: %q", rel)
+	}
+	return full, nil
+}
+
+func safeSegment(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		default:
+			return '-'
+		}
+	}, v)
+	if v == "" {
+		return "environment"
+	}
+	return v
+}
+
+func objectPath(envID, sum string) string {
+	prefix := "00"
+	if len(sum) >= 2 {
+		prefix = sum[:2]
+	}
+	return filepath.ToSlash(filepath.Join(safeSegment(envID), objectsDir, prefix, sum))
+}
+
+func hashFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func readHead(path string, n int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	read, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return buf[:read], nil
+}
+
+func syncDir(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
+}
+
+// Classify inspects the first bytes and returns (kind, format, content_type).
+// Kind answers what the data is; format answers how it is encoded; content type
+// is the MIME hint used for serving. They are deliberately separate properties.
+func Classify(head []byte) (kind, format, contentType string) {
+	if len(head) == 0 {
+		return database.EnvironmentArtifactKindUnknown, "unknown", "application/octet-stream"
+	}
+	lower := strings.ToLower(strings.TrimSpace(string(head)))
+	switch {
+	case strings.HasPrefix(string(head), "\x89PNG\r\n\x1a\n"):
+		return database.EnvironmentArtifactKindFileCollect, "png", "image/png"
+	case len(head) > 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF:
+		return database.EnvironmentArtifactKindFileCollect, "jpeg", "image/jpeg"
+	case strings.HasPrefix(string(head), "GIF87a"), strings.HasPrefix(string(head), "GIF89a"):
+		return database.EnvironmentArtifactKindFileCollect, "gif", "image/gif"
+	case strings.HasPrefix(string(head), "%PDF-"):
+		return database.EnvironmentArtifactKindReport, "pdf", "application/pdf"
+	case len(head) > 4 && head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4:
+		return database.EnvironmentArtifactKindArchive, "zip", "application/zip"
+	case len(head) > 2 && head[0] == 0x1F && head[1] == 0x8B:
+		return database.EnvironmentArtifactKindArchive, "gzip", "application/gzip"
+	case strings.HasPrefix(string(head), "SQLite format 3\x00"):
+		return database.EnvironmentArtifactKindDBDump, "sqlite", "application/vnd.sqlite3"
+	case len(head) > 4 && head[0] == 0xD4 && head[1] == 0xC3 && head[2] == 0xB2 && head[3] == 0xA1:
+		return database.EnvironmentArtifactKindNetCapture, "pcap", "application/vnd.tcpdump.pcap"
+	case len(head) > 4 && head[0] == 0x0A && head[1] == 0x0D && head[2] == 0x0D && head[3] == 0x0A:
+		return database.EnvironmentArtifactKindNetCapture, "pcapng", "application/octet-stream"
+	}
+	if !looksLikeText(head) {
+		return database.EnvironmentArtifactKindUnknown, "binary", "application/octet-stream"
+	}
+	switch {
+	case strings.HasPrefix(lower, "<!doctype html"), strings.HasPrefix(lower, "<html"):
+		return database.EnvironmentArtifactKindToolOutput, "html", "text/html; charset=utf-8"
+	case strings.HasPrefix(lower, "<?xml"):
+		return database.EnvironmentArtifactKindToolOutput, "xml", "application/xml"
+	case (strings.HasPrefix(lower, "{") || strings.HasPrefix(lower, "[")) && jsonLike(lower):
+		return database.EnvironmentArtifactKindToolOutput, "json", "application/json"
+	case sqlLike(lower):
+		return database.EnvironmentArtifactKindDBDump, "sql", "application/sql; charset=utf-8"
+	case csvLike(head):
+		return database.EnvironmentArtifactKindToolOutput, "csv", "text/csv; charset=utf-8"
+	}
+	ct := http.DetectContentType(head)
+	if !strings.HasPrefix(ct, "text/") {
+		ct = "text/plain; charset=utf-8"
+	}
+	return database.EnvironmentArtifactKindToolOutput, "text", ct
+}
+
+// ClassifyArtifact refines the content-based classification with the tool name
+// and title, which are hints (never authority) about what the bytes represent.
+func ClassifyArtifact(head []byte, toolName, title string) (kind, format, contentType string) {
+	kind, format, contentType = Classify(head)
+	hint := strings.ToLower(strings.TrimSpace(toolName) + " " + strings.TrimSpace(title))
+	fromFile := strings.HasPrefix(strings.ToLower(strings.TrimSpace(title)), "file:")
+	if fromFile && kind == database.EnvironmentArtifactKindToolOutput {
+		kind = database.EnvironmentArtifactKindFileCollect
+	}
+	switch {
+	case strings.Contains(strings.ToLower(string(head)), "begin openssh private key"),
+		strings.Contains(strings.ToLower(string(head)), "begin rsa private key"),
+		strings.Contains(strings.ToLower(string(head)), "begin dsa private key"),
+		strings.Contains(strings.ToLower(string(head)), "begin ec private key"),
+		strings.Contains(strings.ToLower(string(head)), "begin private key"):
+		kind = database.EnvironmentArtifactKindCredential
+	case strings.Contains(hint, ".pcap"):
+		kind, format, contentType = database.EnvironmentArtifactKindNetCapture, "pcap", "application/vnd.tcpdump.pcap"
+	case strings.Contains(hint, ".har"):
+		kind, format, contentType = database.EnvironmentArtifactKindHTTPCapture, "har", "application/json"
+	case strings.Contains(hint, ".sql"):
+		kind, format, contentType = database.EnvironmentArtifactKindDBDump, "sql", "application/sql; charset=utf-8"
+	case strings.Contains(hint, "shadow"), strings.Contains(hint, "hashdump"), strings.Contains(hint, "secretsdump"), strings.Contains(hint, "ntds"):
+		if kind == database.EnvironmentArtifactKindToolOutput || kind == database.EnvironmentArtifactKindFileCollect {
+			kind = database.EnvironmentArtifactKindCredential
+		}
+	case strings.Contains(hint, "id_rsa"), strings.Contains(hint, ".pem"), strings.Contains(hint, ".ppk"), strings.Contains(hint, "private key"):
+		kind = database.EnvironmentArtifactKindCredential
+	case kind == database.EnvironmentArtifactKindDBDump && strings.Contains(strings.ToLower(string(head)), "begin openssh private key"):
+		kind = database.EnvironmentArtifactKindCredential
+	}
+	return kind, format, contentType
+}
+
+// sensitivityFor assigns a content-exposure class from the kind and format. It
+// is a policy hint; a caller may tighten it before leaving the environment.
+func sensitivityFor(kind, format, title string, head []byte) string {
+	switch kind {
+	case database.EnvironmentArtifactKindCredential:
+		return database.EnvironmentArtifactSensitivitySecret
+	case database.EnvironmentArtifactKindDBDump:
+		return database.EnvironmentArtifactSensitivityRestricted
+	case database.EnvironmentArtifactKindArchive:
+		if format == "zip" || format == "gzip" {
+			return database.EnvironmentArtifactSensitivitySensitive
+		}
+		return database.EnvironmentArtifactSensitivitySensitive
+	case database.EnvironmentArtifactKindFileCollect, database.EnvironmentArtifactKindNetCapture:
+		return database.EnvironmentArtifactSensitivitySensitive
+	case database.EnvironmentArtifactKindSourceCode:
+		return database.EnvironmentArtifactSensitivitySensitive
+	case database.EnvironmentArtifactKindHTTPCapture:
+		return database.EnvironmentArtifactSensitivityInternal
+	}
+	return database.EnvironmentArtifactSensitivityInternal
+}
+
+func looksLikeText(b []byte) bool {
+	if bytesCountNUL(b) > 0 {
+		return false
+	}
+	if utf8.Valid(b) {
+		return true
+	}
+	printable := 0
+	for _, c := range b {
+		if c >= 0x20 || c == '\n' || c == '\r' || c == '\t' {
+			printable++
+		}
+	}
+	return printable*100/len(b) >= 90
+}
+
+func bytesCountNUL(b []byte) int {
+	n := 0
+	for _, c := range b {
+		if c == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func jsonLike(s string) bool {
+	return strings.Contains(s, "\":") || strings.Contains(s, "\"") || strings.Contains(s, ":")
+}
+
+func sqlLike(s string) bool {
+	for _, p := range []string{"create table", "insert into", "select ", "alter table", "pragma ", "-- mysql", "-- postgres"} {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func csvLike(b []byte) bool {
+	lines := strings.Split(string(b), "\n")
+	if len(lines) < 2 {
+		return false
+	}
+	delims := []string{",", ";", "\t"}
+	for _, d := range delims {
+		first := strings.Count(lines[0], d)
+		if first < 1 {
+			continue
+		}
+		consistent := true
+		for _, line := range lines[1:] {
+			line = strings.TrimRight(line, "\r")
+			if line == "" {
+				continue
+			}
+			if strings.Count(line, d) != first {
+				consistent = false
+				break
+			}
+		}
+		if consistent {
+			return true
+		}
+	}
+	return false
+}

@@ -24,7 +24,7 @@ func TestSandboxPathStyleCommandUsesBaseName(t *testing.T) {
 	if !strings.Contains(joined, "\nnmap\n") || strings.Contains(joined, "/usr/bin/nmap") {
 		t.Fatalf("argv0 not reduced to base name: %q", joined)
 	}
-	if _, _, _, cerr := e.newToolCommand(context.Background(), "/", nil); cerr == nil {
+	if _, _, _, cerr := e.newToolCommand(context.Background(), "nmap", "/", nil); cerr == nil {
 		t.Fatal("expected refusal for unusable command")
 	}
 }
