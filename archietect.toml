@@ -89,3 +89,11 @@ because = "Injecting a growing summary into every prompt turns memory into anoth
 rejected = ["Whole-environment dump in the system prompt", "Retrieval without a token budget", "Retrieval results without provenance", "Unaudited memory reads"]
 links = ["internal/database/environment_retrieval.go", "internal/handler/project_context.go", "internal/app/environment_tools.go", "internal/handler/environment_work.go"]
 proposed_by = "human"
+
+[[decision]]
+id = "source-egress-is-environment-owned"
+decision = "Each environment may own one egress profile (proxy, DNS resolver, bind address, callback host, proxychains config). Tool processes receive the profile's proxy variables and VERITYSEC_EGRESS_* markers, and every execution with a profile records egress.applied in the environment audit."
+because = "If egress is a host-wide HTTP_PROXY or the operator's machine, the environment cannot answer which source IP produced a scan, and two environments cannot use different paths. Making the path an environment-owned object keeps source identity auditable and lets a campaign change egress without changing global settings. The profile is advisory for raw-socket tools and is not a substitute for a real network namespace."
+rejected = ["Global proxy environment variables", "Operator laptop as the campaign egress", "Silently ignoring a configured profile", "Returning proxy credentials in audit detail"]
+links = ["environment_egress_profiles", "internal/database/environment_egress.go", "internal/security/egress_env.go", "internal/handler/environment_egress.go", "internal/app/environment_tools.go", "internal/app/mcp_authorization.go"]
+proposed_by = "human"

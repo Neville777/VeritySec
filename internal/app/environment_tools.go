@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -216,6 +217,40 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 			b.WriteString("\n")
 		}
 		b.WriteString("Execution requires state approved or active. Installing, validating or promoting a capability does not authorize it.")
+		return textResult(strings.TrimSpace(b.String()), false), nil
+	})
+
+	mcpServer.RegisterTool(mcp.Tool{
+		Name:             builtin.ToolEnvironmentEgress,
+		Description:      "Show the environment's outbound network path: proxy, DNS resolver, bind address, callback host and optional proxychains config. HTTP-aware tools receive HTTP_PROXY/HTTPS_PROXY/ALL_PROXY from this profile automatically; raw-socket tools (nmap, masscan) do not honor proxy environment variables, so run them through proxychains4 -f <proxychains_conf> when a proxy is configured. Verify the actual source IP with an execution such as curl -s https://ifconfig.me and record the result. No profile means tools use the host's ambient network path.",
+		ShortDescription: "Show the environment's outbound network path",
+		InputSchema:      map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
+	}, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
+		env, err := currentEnvironment(db, ctx)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		profile, err := db.GetEnvironmentEgress(env.ID)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Egress profile for environment %s (%s):\n", env.Name, env.ID)
+		if profile == nil {
+			b.WriteString("(none — tools use the host's ambient network path)\n")
+			b.WriteString("A profile is set by an environment manager through PUT /api/environments/{id}/egress.")
+			return textResult(strings.TrimSpace(b.String()), false), nil
+		}
+		fmt.Fprintf(&b, "- name: %s (v%d)\n", profile.Name, profile.Version)
+		fmt.Fprintf(&b, "- proxy: %s\n", firstCapabilityText(redactProxyURL(profile.ProxyURL)))
+		fmt.Fprintf(&b, "- dns resolver: %s\n", firstCapabilityText(profile.DNSResolver))
+		fmt.Fprintf(&b, "- bind address: %s\n", firstCapabilityText(profile.BindAddress))
+		fmt.Fprintf(&b, "- callback host: %s\n", firstCapabilityText(profile.CallbackHost))
+		fmt.Fprintf(&b, "- proxychains config: %s\n", firstCapabilityText(profile.ProxychainsConf))
+		if profile.Notes != "" {
+			fmt.Fprintf(&b, "- notes: %s\n", truncateRunes(profile.Notes, 300))
+		}
+		b.WriteString("HTTP-aware tools inherit the proxy variables automatically. Raw-socket tools need proxychains4 -f <proxychains_conf>. Verify the source IP with curl -s https://ifconfig.me and keep the result as evidence.")
 		return textResult(strings.TrimSpace(b.String()), false), nil
 	})
 
@@ -889,4 +924,20 @@ func stringListArg(args map[string]interface{}, key string) []string {
 		return out
 	}
 	return nil
+}
+
+func redactProxyURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User == nil {
+		return raw
+	}
+	username := parsed.User.Username()
+	if _, hasPassword := parsed.User.Password(); hasPassword {
+		return parsed.Scheme + "://" + username + ":***@" + parsed.Host + parsed.RequestURI()
+	}
+	return parsed.Scheme + "://" + username + "@" + parsed.Host + parsed.RequestURI()
 }

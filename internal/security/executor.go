@@ -379,6 +379,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 	defer cleanupCmd()
 	sandboxed := e.toolExec.ContainerRuntimeEffective() == "docker"
 	applyDefaultTerminalEnv(cmd)
+	applyEgressEnv(cmd, mcp.ResolvedEnvironmentFromContext(ctx))
 	attachNonInteractiveStdin(cmd)
 	_ = prepareShellCmdSession(cmd)
 
@@ -401,6 +402,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 					zap.String("tool", toolName),
 				)
 				applyDefaultTerminalEnv(cmd2)
+				applyEgressEnv(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
 				attachNonInteractiveStdin(cmd2)
 				_ = prepareShellCmdSession(cmd2)
 				output, err = streamCommandOutput(ctx, cmd2, cb, ResolveShellNoOutputTimeoutSeconds(e.shellNoOutputTimeoutSec), e.toolOutputMaxBytes, spill)
@@ -411,6 +413,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 			)
 			cmd2 := exec.CommandContext(ctx, toolConfig.Command, cmdArgs...)
 			applyDefaultTerminalEnv(cmd2)
+			applyEgressEnv(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
 			_ = prepareShellCmdSession(cmd2)
 			output, err = runCommandWithPTY(ctx, cmd2, cb, e.toolOutputMaxBytes, spill)
 		}
@@ -423,6 +426,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 					zap.String("tool", toolName),
 				)
 				applyDefaultTerminalEnv(cmd2)
+				applyEgressEnv(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
 				attachNonInteractiveStdin(cmd2)
 				_ = prepareShellCmdSession(cmd2)
 				output, err = combinedOutputCancellableWithLimit(ctx, cmd2, e.toolOutputMaxBytes, spill)
@@ -433,6 +437,7 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 			)
 			cmd2 := exec.CommandContext(ctx, toolConfig.Command, cmdArgs...)
 			applyDefaultTerminalEnv(cmd2)
+			applyEgressEnv(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
 			_ = prepareShellCmdSession(cmd2)
 			output, err = runCommandWithPTY(ctx, cmd2, nil, e.toolOutputMaxBytes, spill)
 		}
@@ -1068,7 +1073,7 @@ func (e *Executor) executeSystemCommand(ctx context.Context, args map[string]int
 	} else {
 		cmd = exec.CommandContext(ctx, shell, "-c", command)
 	}
-	ConfigureShellCmdForAgentExecute(cmd)
+	ConfigureShellCmdForAgentExecuteWithEgress(cmd, mcp.ResolvedEnvironmentFromContext(ctx))
 
 	// Execute the command
 	e.logger.Info("executing system command",
@@ -1105,7 +1110,7 @@ func (e *Executor) executeSystemCommand(ctx context.Context, args map[string]int
 			if workDir != "" {
 				cmd2.Dir = workDir
 			}
-			ConfigureShellCmdForAgentExecute(cmd2)
+			ConfigureShellCmdForAgentExecuteWithEgress(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
 			output, err = runCommandWithPTY(ctx, cmd2, cb, e.toolOutputMaxBytes, spill)
 		}
 	} else {
@@ -1116,7 +1121,7 @@ func (e *Executor) executeSystemCommand(ctx context.Context, args map[string]int
 			if workDir != "" {
 				cmd2.Dir = workDir
 			}
-			ConfigureShellCmdForAgentExecute(cmd2)
+			ConfigureShellCmdForAgentExecuteWithEgress(cmd2, mcp.ResolvedEnvironmentFromContext(ctx))
 			output, err = runCommandWithPTY(ctx, cmd2, nil, e.toolOutputMaxBytes, spill)
 		}
 	}

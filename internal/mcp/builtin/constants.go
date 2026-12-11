@@ -50,6 +50,7 @@ const (
 	ToolEnvironmentContext        = "environment_context"
 	ToolEnvironmentObjective      = "environment_objective"
 	ToolCampaignCreate            = "campaign_create"
+	ToolEnvironmentEgress         = "environment_egress"
 
 	// WebShell assistant tools (used by the AI in WebShell management - AI assistant)
 	ToolWebshellExec      = "webshell_exec"
@@ -278,6 +279,7 @@ func GetAllBuiltinTools() []string {
 		ToolEnvironmentContext,
 		ToolEnvironmentObjective,
 		ToolCampaignCreate,
+		ToolEnvironmentEgress,
 	}
 }
 
@@ -302,5 +304,6 @@ func GetEssentialBuiltinTools() []string {
 		ToolEnvironmentContext,
 		ToolEnvironmentObjective,
 		ToolCampaignCreate,
+		ToolEnvironmentEgress,
 	}
 }

@@ -75,6 +75,9 @@ func (db *DB) initEnvironments() error {
 	if err := db.initEnvironmentWork(); err != nil {
 		return err
 	}
+	if err := db.initEnvironmentEgress(); err != nil {
+		return err
+	}
 	return db.backfillAllEnvironmentState()
 }
 

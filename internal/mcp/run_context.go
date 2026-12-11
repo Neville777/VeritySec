@@ -131,7 +131,13 @@ func MCPEnvironmentIDFromContext(ctx context.Context) string {
 // environment a call resolved to, so the execution record can be stamped
 // without re-resolving it.
 type ResolvedEnvironment struct {
-	ID string
+	ID                string
+	EgressProfile     string
+	EgressVersion     int
+	EgressProxy       string
+	EgressDNS         string
+	EgressBind        string
+	EgressProxychains string
 }
 
 // WithResolvedEnvironment attaches an empty holder for the authorizer.

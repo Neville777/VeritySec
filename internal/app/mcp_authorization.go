@@ -164,7 +164,7 @@ func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string
 		case builtin.ToolIngestBreachReport:
 			return require("knowledge:write")
 		case builtin.ToolEnvironmentActivity, builtin.ToolEnvironmentPolicy, builtin.ToolEnvironmentCapabilities,
-			builtin.ToolEnvironmentContext, builtin.ToolInvestigationStatus, ReadEvidenceToolName, QueryExecutionResultToolName:
+			builtin.ToolEnvironmentContext, builtin.ToolEnvironmentEgress, builtin.ToolInvestigationStatus, ReadEvidenceToolName, QueryExecutionResultToolName:
 			if err := require("project:read"); err != nil {
 				return err
 			}
@@ -324,6 +324,21 @@ func authorizeEnvironmentToolUse(ctx context.Context, db *database.DB, toolName 
 	}
 	if ref := mcp.ResolvedEnvironmentFromContext(ctx); ref != nil {
 		ref.ID = envID
+		if egress, eerr := db.GetEnvironmentEgress(envID); eerr == nil && egress != nil {
+			ref.EgressProfile = egress.Name
+			ref.EgressVersion = egress.Version
+			ref.EgressProxy = egress.ProxyURL
+			ref.EgressDNS = egress.DNSResolver
+			ref.EgressBind = egress.BindAddress
+			ref.EgressProxychains = egress.ProxychainsConf
+			if !database.EnvironmentMetadataTool(toolName) {
+				detail, _ := json.Marshal(map[string]interface{}{
+					"profile": egress.Name, "version": egress.Version, "proxy": egress.ProxyURL != "",
+					"dns": egress.DNSResolver != "", "bind": egress.BindAddress != "",
+				})
+				_ = db.AppendEnvironmentAudit(envID, principal.UserID, "egress.applied", toolName, string(detail))
+			}
+		}
 	}
 	allowed, reason := db.EnvironmentToolAllowed(envID, toolName)
 	if !allowed {
