@@ -1326,71 +1326,139 @@
                                 </svg>
                                 <span>Environment</span>
                             </button>
-                            <div id="environment-panel" class="environment-panel" style="display:none;">
+                            <div id="environment-panel" class="environment-panel" role="complementary" aria-label="Environment workspace" style="display:none;">
                                 <div class="environment-panel-header">
-                                    <div>
-                                        <span id="environment-panel-name" class="environment-panel-name">Environment</span>
-                                        <div id="environment-panel-id" class="environment-panel-id"></div>
+                                    <div class="environment-panel-heading">
+                                        <div class="environment-panel-eyebrow">Persistent environment</div>
+                                        <h2 id="environment-panel-name" class="environment-panel-name" tabindex="-1">Environment</h2>
+                                        <div class="environment-panel-meta">
+                                            <span id="environment-panel-status" class="environment-status-pill">active</span>
+                                            <span id="environment-panel-id" class="environment-panel-id"></span>
+                                            <span id="environment-panel-updated" class="environment-panel-updated" aria-live="polite"></span>
+                                        </div>
                                     </div>
                                     <div class="environment-panel-actions">
-                                        <button type="button" id="environment-panel-refresh" class="environment-panel-refresh" title="Refresh environment state">Refresh</button>
-                                        <button class="environment-panel-close" onclick="toggleEnvironmentPanel(false)" title="Close">&#x2715;</button>
+                                        <button type="button" id="environment-panel-refresh" class="environment-panel-refresh" title="Refresh environment state" aria-label="Refresh environment state">
+                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                                        </button>
+                                        <button type="button" class="environment-panel-close" onclick="toggleEnvironmentPanel(false)" title="Close environment workspace" aria-label="Close environment workspace">&#x2715;</button>
                                     </div>
                                 </div>
+                                <div id="environment-panel-description" class="environment-panel-description"></div>
+                                <div id="environment-refresh-bar" class="environment-refresh-bar" aria-hidden="true"></div>
                                 <div id="environment-panel-body" class="environment-panel-body">
                                     <div id="environment-panel-empty" class="environment-panel-empty" style="display:none;">Open or start a conversation to enter an environment.</div>
                                     <div id="environment-panel-content" style="display:none;">
-                                        <div class="environment-panel-note">The chat is temporary. Investigations, evidence, facts and activity below belong to the environment and survive this conversation.</div>
-                                        <div id="environment-panel-description" class="environment-panel-description"></div>
-                                        <div class="environment-panel-domains">
-                                            <div class="environment-domain"><span class="environment-domain-label">System Memory</span><span id="env-facts" class="environment-domain-value">—</span><span class="environment-domain-unit">facts</span></div>
-                                            <div class="environment-domain"><span class="environment-domain-label">Knowledge</span><span id="env-evidence" class="environment-domain-value">—</span><span class="environment-domain-unit">evidence</span><span id="env-vulns" class="environment-domain-value">—</span><span class="environment-domain-unit">vulns</span><span id="env-hypotheses" class="environment-domain-value">—</span><span class="environment-domain-unit">hypotheses</span></div>
-                                            <div class="environment-domain"><span class="environment-domain-label">Work</span><span id="env-investigations" class="environment-domain-value">—</span><span class="environment-domain-unit">active investigations</span><span id="env-objectives" class="environment-domain-value">—</span><span class="environment-domain-unit">open objectives</span><span id="env-ready-work" class="environment-domain-value">—</span><span class="environment-domain-unit">ready work</span></div>
-                                            <div class="environment-domain"><span class="environment-domain-label">Capabilities</span><span id="env-executions" class="environment-domain-value">—</span><span class="environment-domain-unit">tool executions</span></div>
-                                            <div class="environment-domain"><span class="environment-domain-label">Governance</span><span id="env-budget" class="environment-domain-value">—</span><span class="environment-domain-unit">active budget tokens</span></div>
+                                        <div class="environment-panel-note">
+                                            <strong>The chat is temporary.</strong> Everything below belongs to this environment and survives the conversation.
                                         </div>
-                                        <div class="environment-panel-section">
-                                            <div class="environment-panel-section-title">Work memory</div>
-                                            <div class="environment-panel-muted">Objectives and work items belong to this environment. A claim is held by one conversation with a lease; closing the chat does not close the work.</div>
-                                            <div id="environment-objectives-list" class="environment-panel-list"><span class="environment-panel-muted">No objectives.</span></div>
-                                            <div id="environment-work-list" class="environment-panel-list"><span class="environment-panel-muted">No open work items.</span></div>
-                                            <div class="environment-capability-form">
-                                                <input id="environment-work-title" placeholder="new work item title">
-                                                <button type="button" id="environment-work-create">Add work item</button>
-                                            </div>
-                                        </div>
-                                        <div class="environment-panel-section">
-                                            <div class="environment-panel-section-title">Work accumulated here</div>
-                                            <div id="environment-investigations-list" class="environment-panel-list"><span class="environment-panel-muted">None yet.</span></div>
-                                        </div>
-                                        <div class="environment-panel-section">
-                                            <div class="environment-panel-section-title">Evidence</div>
-                                            <div id="environment-evidence-list" class="environment-panel-list"><span class="environment-panel-muted">None yet.</span></div>
+                                        <div class="environment-domain-grid" aria-label="Environment domains">
+                                            <button type="button" class="environment-domain-card" data-jump="environment-section-work" aria-label="Jump to work memory">
+                                                <span class="environment-domain-index">01</span>
+                                                <span class="environment-domain-label">Work memory</span>
+                                                <span class="environment-domain-number" id="env-work-open">0</span>
+                                                <span class="environment-domain-sub">open items</span>
+                                                <span class="environment-domain-detail"><span id="env-investigations">0</span> investigations · <span id="env-ready-work">0</span> ready · <span id="env-steps">0</span> running steps</span>
+                                            </button>
+                                            <button type="button" class="environment-domain-card" data-jump="environment-section-knowledge" aria-label="Jump to knowledge memory">
+                                                <span class="environment-domain-index">02</span>
+                                                <span class="environment-domain-label">Knowledge memory</span>
+                                                <span class="environment-domain-number" id="env-evidence">0</span>
+                                                <span class="environment-domain-sub">evidence items</span>
+                                                <span class="environment-domain-detail"><span id="env-vulns">0</span> vulns · <span id="env-hypotheses">0</span> hypotheses · <span id="env-chain">0</span> chain nodes</span>
+                                            </button>
+                                            <button type="button" class="environment-domain-card" data-jump="environment-section-system" aria-label="Jump to system memory">
+                                                <span class="environment-domain-index">03</span>
+                                                <span class="environment-domain-label">System memory</span>
+                                                <span class="environment-domain-number" id="env-facts">0</span>
+                                                <span class="environment-domain-sub">validated facts</span>
+                                                <span class="environment-domain-detail"><span id="env-engagements">0</span> open engagements · <span id="env-objectives">0</span> objectives</span>
+                                            </button>
+                                            <button type="button" class="environment-domain-card" data-jump="environment-section-capabilities" aria-label="Jump to capabilities">
+                                                <span class="environment-domain-index">04</span>
+                                                <span class="environment-domain-label">Capabilities</span>
+                                                <span class="environment-domain-number" id="env-capabilities">0</span>
+                                                <span class="environment-domain-sub">discovered</span>
+                                                <span class="environment-domain-detail"><span id="env-active-capabilities">0</span> active · <span id="env-executions">0</span> executions</span>
+                                            </button>
+                                            <button type="button" class="environment-domain-card" data-jump="environment-section-governance" aria-label="Jump to governance">
+                                                <span class="environment-domain-index">05</span>
+                                                <span class="environment-domain-label">Governance</span>
+                                                <span class="environment-domain-number" id="env-pending">0</span>
+                                                <span class="environment-domain-sub">pending approvals</span>
+                                                <span class="environment-domain-detail"><span id="env-members">0</span> members · <span id="env-budget">0</span> budget tokens</span>
+                                            </button>
                                         </div>
 
-                                        <div class="environment-panel-section">
-                                            <div class="environment-panel-section-title">Activity</div>
-                                            <div id="environment-activity-list" class="environment-panel-list"><span class="environment-panel-muted">No recorded activity.</span></div>
-                                        </div>
-                                        <div class="environment-panel-section">
-                                            <div class="environment-panel-section-title">Facts</div>
-                                            <div id="environment-facts-list" class="environment-panel-list"><span class="environment-panel-muted">None yet.</span></div>
-                                        </div>
-                                        <div class="environment-panel-section">
-                                            <div class="environment-panel-section-title">Capabilities</div>
-                                            <div class="environment-panel-muted">Discovering or installing a capability does not authorize it. A capability executes only after it is validated, promoted, approved and activated. Quarantine or revoke it at any time.</div>
-                                            <div id="environment-capabilities-list" class="environment-panel-list"><span class="environment-panel-muted">No capabilities discovered.</span></div>
+                                        <details id="environment-section-work" class="environment-section" open>
+                                            <summary class="environment-section-summary">
+                                                <span class="environment-section-title">Work memory</span>
+                                                <span id="environment-work-count" class="environment-count-badge">0</span>
+                                            </summary>
+                                            <p class="environment-section-hint">Objectives, investigations and claimed work items. Closing the chat does not close this work.</p>
+                                            <div class="environment-subhead">Objectives</div>
+                                            <div id="environment-objectives-list" class="environment-panel-list" data-empty="No open objectives."></div>
+                                            <div class="environment-subhead">Work items</div>
+                                            <div id="environment-work-list" class="environment-panel-list" data-empty="No open work items."></div>
                                             <div class="environment-capability-form">
-                                                <input id="environment-capability-tool" placeholder="tool name (e.g. nmap)">
-                                                <input id="environment-capability-source" placeholder="source (builtin, mcp://server)">
-                                                <input id="environment-capability-version" placeholder="implementation version">
+                                                <input id="environment-work-title" placeholder="New work item title" aria-label="New work item title">
+                                                <button type="button" id="environment-work-create">Add work item</button>
+                                            </div>
+                                            <div class="environment-subhead">Investigations</div>
+                                            <div id="environment-investigations-list" class="environment-panel-list" data-empty="No investigations yet."></div>
+                                            <details class="environment-subsection">
+                                                <summary>Recent activity <span id="environment-activity-count" class="environment-count-badge">0</span></summary>
+                                                <div id="environment-activity-list" class="environment-panel-list" data-empty="No recorded activity."></div>
+                                            </details>
+                                        </details>
+
+                                        <details id="environment-section-knowledge" class="environment-section" open>
+                                            <summary class="environment-section-summary">
+                                                <span class="environment-section-title">Knowledge memory</span>
+                                                <span id="environment-knowledge-count" class="environment-count-badge">0</span>
+                                            </summary>
+                                            <p class="environment-section-hint">What the environment has learned, with provenance. An observation is not knowledge until it is recorded as evidence, a hypothesis or a fact.</p>
+                                            <div class="environment-subhead">Evidence</div>
+                                            <div id="environment-evidence-list" class="environment-panel-list" data-empty="No evidence yet."></div>
+                                            <div class="environment-subhead">Attack chain</div>
+                                            <div id="environment-chain-list" class="environment-panel-list" data-empty="No attack-chain nodes yet."></div>
+                                        </details>
+
+                                        <details id="environment-section-system" class="environment-section">
+                                            <summary class="environment-section-summary">
+                                                <span class="environment-section-title">System memory</span>
+                                                <span id="environment-system-count" class="environment-count-badge">0</span>
+                                            </summary>
+                                            <p class="environment-section-hint">What the environment knows about the system it is working on: validated facts, constraints and open engagements. Facts outlive the conversation that recorded them.</p>
+                                            <div class="environment-subhead">Facts</div>
+                                            <div id="environment-facts-list" class="environment-panel-list" data-empty="No facts yet."></div>
+                                        </details>
+
+                                        <details id="environment-section-capabilities" class="environment-section">
+                                            <summary class="environment-section-summary">
+                                                <span class="environment-section-title">Capabilities</span>
+                                                <span id="environment-capabilities-count" class="environment-count-badge">0</span>
+                                            </summary>
+                                            <p class="environment-section-hint">Discovering or installing a capability does not authorize it. It executes only after validation, promotion, approval and activation.</p>
+                                            <div id="environment-capabilities-list" class="environment-panel-list" data-empty="No capabilities discovered."></div>
+                                            <div class="environment-capability-form">
+                                                <input id="environment-capability-tool" placeholder="Tool name (e.g. nmap)" aria-label="Capability tool name">
+                                                <input id="environment-capability-source" placeholder="Source (builtin, mcp://server)" aria-label="Capability source">
+                                                <input id="environment-capability-version" placeholder="Implementation version" aria-label="Implementation version">
                                                 <button type="button" id="environment-capability-discover">Discover</button>
                                             </div>
-                                        </div>
-                                        <div class="environment-panel-section">
-                                            <div class="environment-panel-section-title">Governance &amp; execution policy</div>
-                                            <div class="environment-panel-muted">Approvals and the execution policy belong to this environment, not to the chat. A required approval holds an exact tool call until a member approves it.</div>
-                                            <div id="environment-approvals-list" class="environment-panel-list"><span class="environment-panel-muted">No pending approvals.</span></div>
+                                        </details>
+
+                                        <details id="environment-section-governance" class="environment-section">
+                                            <summary class="environment-section-summary">
+                                                <span class="environment-section-title">Governance and trust</span>
+                                                <span id="environment-governance-count" class="environment-count-badge">0</span>
+                                            </summary>
+                                            <p class="environment-section-hint">Approvals and execution policy belong to the environment. A required approval holds one exact tool call until a member decides.</p>
+                                            <div class="environment-subhead">Members</div>
+                                            <div id="environment-members-list" class="environment-panel-list" data-empty="Only you can access this environment."></div>
+                                            <div class="environment-subhead">Pending approvals</div>
+                                            <div id="environment-approvals-list" class="environment-panel-list" data-empty="No pending approvals."></div>
                                             <div class="environment-policy-row">
                                                 <label>Run budget <input id="environment-policy-budget" type="number" min="0" step="1000" placeholder="app default"></label>
                                                 <label>Shared pool <input id="environment-policy-total" type="number" min="0" step="1000" placeholder="no pool"></label>
@@ -1401,15 +1469,18 @@
                                                 </select></label>
                                                 <button type="button" id="environment-policy-save">Save policy</button>
                                             </div>
-                                        </div>
-                                        <div class="environment-panel-section">
-                                            <div class="environment-panel-section-title">Continue in this environment</div>
-                                            <div class="environment-panel-muted">Attach this conversation to another environment you can access. The work already there becomes visible to this chat; nothing is moved or deleted.</div>
+                                        </details>
+
+                                        <details id="environment-section-attach" class="environment-section">
+                                            <summary class="environment-section-summary">
+                                                <span class="environment-section-title">Continue in another environment</span>
+                                            </summary>
+                                            <p class="environment-section-hint">Attach this conversation to another environment you can access. Existing work becomes visible; nothing is moved or deleted.</p>
                                             <div class="environment-attach-row">
-                                                <select id="environment-attach-select"><option value="">Select an environment…</option></select>
+                                                <select id="environment-attach-select" aria-label="Environment to attach"><option value="">Select an environment…</option></select>
                                                 <button type="button" id="environment-attach-btn" disabled>Attach</button>
                                             </div>
-                                        </div>
+                                        </details>
                                     </div>
                                 </div>
                             </div>
