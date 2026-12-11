@@ -45,6 +45,7 @@ const (
 	ToolEnvironmentActivity       = "environment_activity"
 	ToolEnvironmentInvestigations = "environment_investigations"
 	ToolEnvironmentPolicy         = "environment_policy"
+	ToolEnvironmentCapabilities   = "environment_capabilities"
 
 	// WebShell assistant tools (used by the AI in WebShell management - AI assistant)
 	ToolWebshellExec      = "webshell_exec"
@@ -268,6 +269,7 @@ func GetAllBuiltinTools() []string {
 		ToolEnvironmentActivity,
 		ToolEnvironmentInvestigations,
 		ToolEnvironmentPolicy,
+		ToolEnvironmentCapabilities,
 	}
 }
 
@@ -287,5 +289,6 @@ func GetEssentialBuiltinTools() []string {
 		ToolEnvironmentActivity,
 		ToolEnvironmentInvestigations,
 		ToolEnvironmentPolicy,
+		ToolEnvironmentCapabilities,
 	}
 }

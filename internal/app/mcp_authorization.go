@@ -163,7 +163,7 @@ func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string
 			return require("knowledge:read")
 		case builtin.ToolIngestBreachReport:
 			return require("knowledge:write")
-		case builtin.ToolEnvironmentActivity, builtin.ToolEnvironmentPolicy,
+		case builtin.ToolEnvironmentActivity, builtin.ToolEnvironmentPolicy, builtin.ToolEnvironmentCapabilities,
 			builtin.ToolInvestigationStatus, ReadEvidenceToolName, QueryExecutionResultToolName:
 			if err := require("project:read"); err != nil {
 				return err

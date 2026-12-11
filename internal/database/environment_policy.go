@@ -35,6 +35,20 @@ const (
 	EnvironmentCapabilityUntrusted  = "untrusted"
 )
 
+// Capability lifecycle states. Discovery, installation and validation never
+// grant execution by themselves; only approved or active capabilities run.
+const (
+	CapabilityStateDiscovered  = "discovered"
+	CapabilityStateInstalled   = "installed"
+	CapabilityStateValidating  = "validating"
+	CapabilityStateUnverified  = "unverified"
+	CapabilityStateVerified    = "verified"
+	CapabilityStateApproved    = "approved"
+	CapabilityStateActive      = "active"
+	CapabilityStateQuarantined = "quarantined"
+	CapabilityStateRevoked     = "revoked"
+)
+
 // EnvironmentPolicy is the execution policy owned by an environment. A zero
 // budget means "do not override the application budget".
 type EnvironmentPolicy struct {
@@ -51,14 +65,57 @@ type EnvironmentPolicy struct {
 }
 
 // EnvironmentCapability is the environment's state for one tool/capability.
+// State is the canonical lifecycle position; Status and Trust are the derived
+// execution gates kept for compatibility with v1 enforcement.
 type EnvironmentCapability struct {
-	EnvironmentID string    `json:"environment_id"`
-	ToolName      string    `json:"tool_name"`
-	Status        string    `json:"status"`
-	Trust         string    `json:"trust"`
-	Note          string    `json:"note,omitempty"`
-	UpdatedBy     string    `json:"updated_by,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	EnvironmentID         string    `json:"environment_id"`
+	ToolName              string    `json:"tool_name"`
+	State                 string    `json:"state"`
+	Status                string    `json:"status"`
+	Trust                 string    `json:"trust"`
+	Note                  string    `json:"note,omitempty"`
+	Source                string    `json:"source,omitempty"`
+	Implementation        string    `json:"implementation,omitempty"`
+	ImplementationVersion string    `json:"implementation_version,omitempty"`
+	ManifestHash          string    `json:"manifest_hash,omitempty"`
+	Dependencies          []string  `json:"dependencies,omitempty"`
+	ValidationResult      string    `json:"validation_result,omitempty"`
+	ValidationDetail      string    `json:"validation_detail,omitempty"`
+	ValidatedBy           string    `json:"validated_by,omitempty"`
+	ValidatedAt           time.Time `json:"validated_at,omitempty"`
+	InstalledBy           string    `json:"installed_by,omitempty"`
+	InstalledAt           time.Time `json:"installed_at,omitempty"`
+	ApprovedBy            string    `json:"approved_by,omitempty"`
+	ApprovedAt            time.Time `json:"approved_at,omitempty"`
+	ActivatedBy           string    `json:"activated_by,omitempty"`
+	ActivatedAt           time.Time `json:"activated_at,omitempty"`
+	QuarantinedFrom       string    `json:"quarantined_from,omitempty"`
+	ReplacedBy            string    `json:"replaced_by,omitempty"`
+	Reason                string    `json:"reason,omitempty"`
+	Version               int       `json:"version"`
+	UpdatedBy             string    `json:"updated_by,omitempty"`
+	UpdatedAt             time.Time `json:"updated_at"`
+}
+
+// EnvironmentCapabilityVersion is one immutable snapshot in a capability's
+// lifecycle history.
+type EnvironmentCapabilityVersion struct {
+	ID                    string    `json:"id"`
+	EnvironmentID         string    `json:"environment_id"`
+	ToolName              string    `json:"tool_name"`
+	Revision              int       `json:"revision"`
+	State                 string    `json:"state"`
+	Source                string    `json:"source,omitempty"`
+	Implementation        string    `json:"implementation,omitempty"`
+	ImplementationVersion string    `json:"implementation_version,omitempty"`
+	ManifestHash          string    `json:"manifest_hash,omitempty"`
+	Dependencies          []string  `json:"dependencies,omitempty"`
+	ValidationResult      string    `json:"validation_result,omitempty"`
+	ValidationDetail      string    `json:"validation_detail,omitempty"`
+	Note                  string    `json:"note,omitempty"`
+	Actor                 string    `json:"actor,omitempty"`
+	Reason                string    `json:"reason,omitempty"`
+	CreatedAt             time.Time `json:"created_at"`
 }
 
 // EnvironmentAuditEvent records governance changes made inside an environment.
@@ -95,6 +152,28 @@ func (db *DB) initEnvironmentGovernance() error {
 		updated_by TEXT NOT NULL DEFAULT '',
 		updated_at DATETIME NOT NULL,
 		PRIMARY KEY (environment_id, tool_name))`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS environment_capability_versions (
+		id TEXT PRIMARY KEY,
+		environment_id TEXT NOT NULL,
+		tool_name TEXT NOT NULL,
+		revision INTEGER NOT NULL,
+		state TEXT NOT NULL,
+		source TEXT NOT NULL DEFAULT '',
+		implementation TEXT NOT NULL DEFAULT '',
+		implementation_version TEXT NOT NULL DEFAULT '',
+		manifest_hash TEXT NOT NULL DEFAULT '',
+		dependencies TEXT NOT NULL DEFAULT '[]',
+		validation_result TEXT NOT NULL DEFAULT '',
+		validation_detail TEXT NOT NULL DEFAULT '',
+		note TEXT NOT NULL DEFAULT '',
+		actor TEXT NOT NULL DEFAULT '',
+		reason TEXT NOT NULL DEFAULT '',
+		created_at DATETIME NOT NULL)`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_environment_capability_versions_tool ON environment_capability_versions(environment_id, tool_name, revision)`); err != nil {
 		return err
 	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS environment_audit_events (
@@ -154,6 +233,25 @@ func (db *DB) initEnvironmentGovernance() error {
 		{"environment_policies", "budget_tokens_total", "INTEGER NOT NULL DEFAULT 0"},
 		{"environment_policies", "budget_used", "INTEGER NOT NULL DEFAULT 0"},
 		{"environment_capabilities", "version", "INTEGER NOT NULL DEFAULT 1"},
+		{"environment_capabilities", "state", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "source", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "implementation", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "implementation_version", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "manifest_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "dependencies", "TEXT NOT NULL DEFAULT '[]'"},
+		{"environment_capabilities", "validation_result", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "validation_detail", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "validated_by", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "validated_at", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "installed_by", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "installed_at", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "approved_by", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "approved_at", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "activated_by", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "activated_at", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "quarantined_from", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "replaced_by", "TEXT NOT NULL DEFAULT ''"},
+		{"environment_capabilities", "reason", "TEXT NOT NULL DEFAULT ''"},
 		{"environment_approvals", "requested_by", "TEXT NOT NULL DEFAULT ''"},
 		{"environment_approvals", "policy_version", "INTEGER NOT NULL DEFAULT 0"},
 		{"environment_approvals", "capability_version", "INTEGER NOT NULL DEFAULT 0"},
@@ -168,8 +266,26 @@ func (db *DB) initEnvironmentGovernance() error {
 			}
 		}
 	}
+	if err := db.backfillCapabilityLifecycleStates(); err != nil {
+		return err
+	}
 	if err := db.backfillEnvironmentAuditChain(); err != nil {
 		return err
+	}
+	return nil
+}
+
+// backfillCapabilityLifecycleStates maps v1 status/trust rows onto lifecycle
+// states exactly once, preserving their previous execution outcome.
+func (db *DB) backfillCapabilityLifecycleStates() error {
+	for _, stmt := range []string{
+		`UPDATE environment_capabilities SET state='active' WHERE state='' AND status='available'`,
+		`UPDATE environment_capabilities SET state='quarantined' WHERE state='' AND status='quarantined'`,
+		`UPDATE environment_capabilities SET state='installed' WHERE state=''`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -333,23 +449,33 @@ func (db *DB) SetEnvironmentCapability(environmentID, toolName, status, trust, n
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO environment_capabilities (environment_id, tool_name, status, trust, note, version, updated_by, updated_at)
-		VALUES (?,?,?,?,?,1,?,?)
+	// The legacy override writes the effective execution gate directly. An
+	// available capability is executable, which corresponds to the active
+	// lifecycle state; disabled and quarantined stay non-executable.
+	state := CapabilityStateInstalled
+	switch status {
+	case EnvironmentCapabilityAvailable:
+		state = CapabilityStateActive
+	case EnvironmentCapabilityQuarantined:
+		state = CapabilityStateQuarantined
+	}
+	if _, err := tx.Exec(`INSERT INTO environment_capabilities (environment_id, tool_name, state, status, trust, note, version, updated_by, updated_at)
+		VALUES (?,?,?,?,?,?,1,?,?)
 		ON CONFLICT(environment_id, tool_name) DO UPDATE SET
-			status = excluded.status, trust = excluded.trust, note = excluded.note,
+			state = excluded.state, status = excluded.status, trust = excluded.trust, note = excluded.note,
 			version = environment_capabilities.version + 1,
 			updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-		environmentID, toolName, status, trust, strings.TrimSpace(note), strings.TrimSpace(actor), now); err != nil {
+		environmentID, toolName, state, status, trust, strings.TrimSpace(note), strings.TrimSpace(actor), now); err != nil {
 		return nil, err
 	}
-	detail := mustMarshalString(map[string]string{"status": status, "trust": trust})
+	detail := mustMarshalString(map[string]string{"status": status, "trust": trust, "state": state})
 	if err := db.insertEnvironmentAudit(tx, environmentID, actor, "capability.updated", toolName, detail, now); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &EnvironmentCapability{EnvironmentID: environmentID, ToolName: toolName, Status: status, Trust: trust, Note: note, UpdatedBy: actor, UpdatedAt: now}, nil
+	return &EnvironmentCapability{EnvironmentID: environmentID, ToolName: toolName, State: state, Status: status, Trust: trust, Note: note, UpdatedBy: actor, UpdatedAt: now}, nil
 }
 
 // ListEnvironmentCapabilities returns capability rows, optionally filtered by status.
@@ -361,11 +487,13 @@ func (db *DB) ListEnvironmentCapabilities(environmentID, status string, limit in
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	query := `SELECT environment_id, tool_name, status, trust, note, updated_by, updated_at FROM environment_capabilities WHERE environment_id = ?`
+	query := `SELECT ` + environmentCapabilityCols + ` FROM environment_capabilities WHERE environment_id = ?`
 	args := []interface{}{environmentID}
 	if s := strings.ToLower(strings.TrimSpace(status)); s != "" {
-		query += ` AND status = ?`
-		args = append(args, s)
+		// v1 callers filter by status; lifecycle callers filter by state. Match
+		// either so both stay meaningful.
+		query += ` AND (status = ? OR state = ?)`
+		args = append(args, s, s)
 	}
 	query += ` ORDER BY tool_name LIMIT ?`
 	args = append(args, limit)
@@ -376,13 +504,77 @@ func (db *DB) ListEnvironmentCapabilities(environmentID, status string, limit in
 	defer rows.Close()
 	out := []*EnvironmentCapability{}
 	for rows.Next() {
-		c := &EnvironmentCapability{}
-		var updated string
-		if err := rows.Scan(&c.EnvironmentID, &c.ToolName, &c.Status, &c.Trust, &c.Note, &c.UpdatedBy, &updated); err != nil {
+		c, err := scanEnvironmentCapability(rows)
+		if err != nil {
 			return nil, err
 		}
-		c.UpdatedAt, _ = parseActivityTime(updated)
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+const environmentCapabilityCols = `environment_id, tool_name, COALESCE(state,''), status, trust, note,
+	COALESCE(source,''), COALESCE(implementation,''), COALESCE(implementation_version,''),
+	COALESCE(manifest_hash,''), COALESCE(dependencies,'[]'), COALESCE(validation_result,''),
+	COALESCE(validation_detail,''), COALESCE(validated_by,''), COALESCE(validated_at,''),
+	COALESCE(installed_by,''), COALESCE(installed_at,''), COALESCE(approved_by,''), COALESCE(approved_at,''),
+	COALESCE(activated_by,''), COALESCE(activated_at,''), COALESCE(quarantined_from,''),
+	COALESCE(replaced_by,''), COALESCE(reason,''), COALESCE(version,1), COALESCE(updated_by,''), updated_at`
+
+func scanEnvironmentCapability(r rowScanner) (*EnvironmentCapability, error) {
+	c := &EnvironmentCapability{}
+	var deps string
+	var validatedAt, installedAt, approvedAt, activatedAt, updated string
+	if err := r.Scan(&c.EnvironmentID, &c.ToolName, &c.State, &c.Status, &c.Trust, &c.Note,
+		&c.Source, &c.Implementation, &c.ImplementationVersion, &c.ManifestHash, &deps,
+		&c.ValidationResult, &c.ValidationDetail, &c.ValidatedBy, &validatedAt,
+		&c.InstalledBy, &installedAt, &c.ApprovedBy, &approvedAt,
+		&c.ActivatedBy, &activatedAt, &c.QuarantinedFrom, &c.ReplacedBy, &c.Reason,
+		&c.Version, &c.UpdatedBy, &updated); err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(deps), &c.Dependencies)
+	c.ValidatedAt, _ = parseActivityTime(validatedAt)
+	c.InstalledAt, _ = parseActivityTime(installedAt)
+	c.ApprovedAt, _ = parseActivityTime(approvedAt)
+	c.ActivatedAt, _ = parseActivityTime(activatedAt)
+	c.UpdatedAt, _ = parseActivityTime(updated)
+	return c, nil
+}
+
+// GetEnvironmentCapability returns one capability state, or sql.ErrNoRows.
+func (db *DB) GetEnvironmentCapability(environmentID, toolName string) (*EnvironmentCapability, error) {
+	row := db.QueryRow(`SELECT `+environmentCapabilityCols+` FROM environment_capabilities WHERE environment_id=? AND tool_name=?`,
+		strings.TrimSpace(environmentID), strings.TrimSpace(toolName))
+	return scanEnvironmentCapability(row)
+}
+
+// CapabilityHistory returns immutable lifecycle snapshots, newest first.
+func (db *DB) CapabilityHistory(environmentID, toolName string, limit int) ([]*EnvironmentCapabilityVersion, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	rows, err := db.Query(`SELECT id, environment_id, tool_name, revision, state, source, implementation,
+		implementation_version, manifest_hash, dependencies, validation_result, validation_detail, note,
+		actor, reason, created_at
+		FROM environment_capability_versions WHERE environment_id=? AND tool_name=? ORDER BY revision DESC LIMIT ?`,
+		strings.TrimSpace(environmentID), strings.TrimSpace(toolName), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*EnvironmentCapabilityVersion{}
+	for rows.Next() {
+		v := &EnvironmentCapabilityVersion{}
+		var deps, created string
+		if err := rows.Scan(&v.ID, &v.EnvironmentID, &v.ToolName, &v.Revision, &v.State, &v.Source, &v.Implementation,
+			&v.ImplementationVersion, &v.ManifestHash, &deps, &v.ValidationResult, &v.ValidationDetail, &v.Note,
+			&v.Actor, &v.Reason, &created); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(deps), &v.Dependencies)
+		v.CreatedAt, _ = parseActivityTime(created)
+		out = append(out, v)
 	}
 	return out, rows.Err()
 }
@@ -398,7 +590,7 @@ func EnvironmentMetadataTool(toolName string) bool {
 
 func environmentMetadataTool(toolName string) bool {
 	switch toolName {
-	case "tool_search", "environment_activity", "environment_investigations", "environment_policy",
+	case "tool_search", "environment_activity", "environment_investigations", "environment_policy", "environment_capabilities",
 		"investigation_status", "investigation_check", "get_tool_execution", "wait_tool_execution",
 		"read_evidence", "query_execution_result":
 		return true
@@ -414,9 +606,12 @@ func (db *DB) EnvironmentToolAllowed(environmentID, toolName string) (bool, stri
 	if environmentID == "" || toolName == "" {
 		return true, ""
 	}
-	var status, trust string
-	err := db.QueryRow(`SELECT status, trust FROM environment_capabilities WHERE environment_id = ? AND tool_name = ?`, environmentID, toolName).Scan(&status, &trust)
+	var status, trust, state string
+	err := db.QueryRow(`SELECT status, trust, COALESCE(state,'') FROM environment_capabilities WHERE environment_id = ? AND tool_name = ?`, environmentID, toolName).Scan(&status, &trust, &state)
 	if err == nil {
+		if state != "" && !CapabilityStateExecutable(state) {
+			return false, fmt.Sprintf("capability %s is %s in environment %s; it must be approved and active before execution", toolName, state, environmentID)
+		}
 		switch strings.ToLower(status) {
 		case EnvironmentCapabilityDisabled:
 			return false, fmt.Sprintf("capability %s is disabled in environment %s", toolName, environmentID)

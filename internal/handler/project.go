@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -1198,6 +1200,268 @@ func (h *ProjectHandler) UpdateEnvironmentCapability(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+type environmentCapabilityDiscoverRequest struct {
+	ToolName              string   `json:"tool_name"`
+	Source                string   `json:"source"`
+	Implementation        string   `json:"implementation"`
+	ImplementationVersion string   `json:"implementation_version"`
+	ManifestHash          string   `json:"manifest_hash"`
+	Dependencies          []string `json:"dependencies"`
+}
+
+// DiscoverEnvironmentCapability POST /api/environments/:id/capabilities
+func (h *ProjectHandler) DiscoverEnvironmentCapability(c *gin.Context) {
+	env, session, ok := h.capabilityManageContext(c)
+	if !ok {
+		return
+	}
+	var req environmentCapabilityDiscoverRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	capability, err := h.db.DiscoverEnvironmentCapability(env.ID, req.ToolName, req.Source, req.Implementation,
+		req.ImplementationVersion, req.ManifestHash, req.Dependencies, session.UserID)
+	if err != nil {
+		writeCapabilityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+type environmentCapabilityInstallRequest struct {
+	ManifestHash string `json:"manifest_hash"`
+}
+
+// InstallEnvironmentCapability POST /api/environments/:id/capabilities/:tool/install
+func (h *ProjectHandler) InstallEnvironmentCapability(c *gin.Context) {
+	env, session, ok := h.capabilityManageContext(c)
+	if !ok {
+		return
+	}
+	var req environmentCapabilityInstallRequest
+	_ = c.ShouldBindJSON(&req)
+	capability, err := h.db.InstallEnvironmentCapability(env.ID, c.Param("tool"), req.ManifestHash, session.UserID)
+	if err != nil {
+		writeCapabilityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+type environmentCapabilityValidationRequest struct {
+	Passed bool   `json:"passed"`
+	Detail string `json:"detail"`
+}
+
+// ValidateEnvironmentCapability POST /api/environments/:id/capabilities/:tool/validate
+// An empty body (or "begin": true) starts validation; a body with the passed
+// field records the outcome.
+func (h *ProjectHandler) ValidateEnvironmentCapability(c *gin.Context) {
+	env, session, ok := h.capabilityManageContext(c)
+	if !ok {
+		return
+	}
+	var raw map[string]json.RawMessage
+	_ = c.ShouldBindJSON(&raw)
+	if _, hasOutcome := raw["passed"]; !hasOutcome {
+		capability, err := h.db.BeginEnvironmentCapabilityValidation(env.ID, c.Param("tool"), session.UserID)
+		if err != nil {
+			writeCapabilityError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"capability": capability})
+		return
+	}
+	var req environmentCapabilityValidationRequest
+	if err := json.Unmarshal(raw["passed"], &req.Passed); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "passed must be a boolean"})
+		return
+	}
+	if detail, ok := raw["detail"]; ok {
+		_ = json.Unmarshal(detail, &req.Detail)
+	}
+	capability, err := h.db.RecordEnvironmentCapabilityValidation(env.ID, c.Param("tool"), req.Passed, req.Detail, session.UserID)
+	if err != nil {
+		writeCapabilityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+// PromoteEnvironmentCapability POST /api/environments/:id/capabilities/:tool/promote
+func (h *ProjectHandler) PromoteEnvironmentCapability(c *gin.Context) {
+	env, session, ok := h.capabilityManageContext(c)
+	if !ok {
+		return
+	}
+	capability, err := h.db.PromoteEnvironmentCapability(env.ID, c.Param("tool"), session.UserID)
+	if err != nil {
+		writeCapabilityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+type environmentCapabilityNoteRequest struct {
+	Note   string `json:"note"`
+	Reason string `json:"reason"`
+}
+
+// ApproveEnvironmentCapability POST /api/environments/:id/capabilities/:tool/approve
+func (h *ProjectHandler) ApproveEnvironmentCapability(c *gin.Context) {
+	env, session, ok := h.capabilityManageContext(c)
+	if !ok {
+		return
+	}
+	var req environmentCapabilityNoteRequest
+	_ = c.ShouldBindJSON(&req)
+	capability, err := h.db.ApproveEnvironmentCapability(env.ID, c.Param("tool"), req.Note, session.UserID)
+	if err != nil {
+		writeCapabilityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+// ActivateEnvironmentCapability POST /api/environments/:id/capabilities/:tool/activate
+func (h *ProjectHandler) ActivateEnvironmentCapability(c *gin.Context) {
+	env, session, ok := h.capabilityManageContext(c)
+	if !ok {
+		return
+	}
+	capability, err := h.db.ActivateEnvironmentCapability(env.ID, c.Param("tool"), session.UserID)
+	if err != nil {
+		writeCapabilityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+// QuarantineEnvironmentCapability POST /api/environments/:id/capabilities/:tool/quarantine
+func (h *ProjectHandler) QuarantineEnvironmentCapability(c *gin.Context) {
+	env, session, ok := h.capabilityManageContext(c)
+	if !ok {
+		return
+	}
+	var req environmentCapabilityNoteRequest
+	_ = c.ShouldBindJSON(&req)
+	capability, err := h.db.QuarantineEnvironmentCapability(env.ID, c.Param("tool"), req.Reason, session.UserID)
+	if err != nil {
+		writeCapabilityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+// RestoreEnvironmentCapability POST /api/environments/:id/capabilities/:tool/restore
+func (h *ProjectHandler) RestoreEnvironmentCapability(c *gin.Context) {
+	env, session, ok := h.capabilityManageContext(c)
+	if !ok {
+		return
+	}
+	capability, err := h.db.RestoreEnvironmentCapability(env.ID, c.Param("tool"), session.UserID)
+	if err != nil {
+		writeCapabilityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+// RevokeEnvironmentCapability POST /api/environments/:id/capabilities/:tool/revoke
+func (h *ProjectHandler) RevokeEnvironmentCapability(c *gin.Context) {
+	env, session, ok := h.capabilityManageContext(c)
+	if !ok {
+		return
+	}
+	var req environmentCapabilityNoteRequest
+	_ = c.ShouldBindJSON(&req)
+	capability, err := h.db.RevokeEnvironmentCapability(env.ID, c.Param("tool"), req.Reason, session.UserID)
+	if err != nil {
+		writeCapabilityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+type environmentCapabilityReplaceRequest struct {
+	Source                string   `json:"source"`
+	Implementation        string   `json:"implementation"`
+	ImplementationVersion string   `json:"implementation_version"`
+	ManifestHash          string   `json:"manifest_hash"`
+	Dependencies          []string `json:"dependencies"`
+	Reason                string   `json:"reason"`
+}
+
+// ReplaceEnvironmentCapability POST /api/environments/:id/capabilities/:tool/replace
+func (h *ProjectHandler) ReplaceEnvironmentCapability(c *gin.Context) {
+	env, session, ok := h.capabilityManageContext(c)
+	if !ok {
+		return
+	}
+	var req environmentCapabilityReplaceRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	capability, err := h.db.ReplaceEnvironmentCapability(env.ID, c.Param("tool"), req.Source, req.Implementation,
+		req.ImplementationVersion, req.ManifestHash, req.Dependencies, req.Reason, session.UserID)
+	if err != nil {
+		writeCapabilityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"capability": capability})
+}
+
+// EnvironmentCapabilityHistory GET /api/environments/:id/capabilities/:tool/history
+func (h *ProjectHandler) EnvironmentCapabilityHistory(c *gin.Context) {
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentAccessCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	history, err := h.db.CapabilityHistory(env.ID, c.Param("tool"), limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"history": history})
+}
+
+func (h *ProjectHandler) capabilityManageContext(c *gin.Context) (*database.Environment, security.Session, bool) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return nil, session, false
+	}
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return nil, session, false
+	}
+	if allowed, reason := h.environmentManageCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return nil, session, false
+	}
+	return env, session, true
+}
+
+func writeCapabilityError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, database.ErrCapabilityNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	case errors.Is(err, database.ErrCapabilityTransition):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	}
 }
 
 // ListEnvironmentAudit GET /api/environments/:id/audit

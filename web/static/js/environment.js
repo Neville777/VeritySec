@@ -223,6 +223,142 @@
         }
     }
 
+    var CAPABILITY_ACTIONS = {
+        discovered: [['install', 'Install']],
+        installed: [['validate', 'Validate']],
+        validating: [['pass', 'Pass'], ['fail', 'Fail']],
+        unverified: [['promote', 'Promote']],
+        verified: [['approve', 'Approve']],
+        approved: [['activate', 'Activate']],
+        active: [['quarantine', 'Quarantine'], ['replace', 'Replace']],
+        quarantined: [['restore', 'Restore']],
+        revoked: []
+    };
+
+    function renderCapabilities(data) {
+        var el = byId('environment-capabilities-list');
+        if (!el) return;
+        el.textContent = '';
+        var rows = (data && data.capabilities) || [];
+        if (!rows.length) {
+            var none = document.createElement('span');
+            none.className = 'environment-panel-muted';
+            none.textContent = 'No capabilities discovered.';
+            el.appendChild(none);
+            return;
+        }
+        rows.forEach(function (cap) {
+            var row = document.createElement('div');
+            row.className = 'environment-panel-item';
+            var main = document.createElement('div');
+            main.textContent = cap.tool_name + ' · ' + (cap.state || 'legacy') + ' · r' + (cap.version || 0);
+            row.appendChild(main);
+            var meta = document.createElement('small');
+            meta.textContent = [
+                cap.implementation && cap.implementation_version ? cap.implementation + ' ' + cap.implementation_version : cap.implementation,
+                cap.source,
+                cap.validation_result ? 'validation ' + cap.validation_result : '',
+                cap.trust
+            ].filter(Boolean).join(' · ');
+            row.appendChild(meta);
+            var actions = document.createElement('div');
+            actions.className = 'environment-approval-actions';
+            (CAPABILITY_ACTIONS[cap.state] || []).forEach(function (pair) {
+                var button = document.createElement('button');
+                button.type = 'button';
+                button.textContent = pair[1];
+                if (pair[0] === 'quarantine') button.className = 'secondary';
+                button.addEventListener('click', function () { capabilityAction(cap.tool_name, pair[0], button); });
+                actions.appendChild(button);
+            });
+            if (cap.state !== 'revoked') {
+                var revoke = document.createElement('button');
+                revoke.type = 'button';
+                revoke.className = 'secondary';
+                revoke.textContent = 'Revoke';
+                revoke.addEventListener('click', function () { capabilityAction(cap.tool_name, 'revoke', revoke); });
+                actions.appendChild(revoke);
+            }
+            if (actions.childNodes.length) row.appendChild(actions);
+            el.appendChild(row);
+        });
+    }
+
+    function capabilityAction(tool, action, button) {
+        if (!lastEnvironment) return;
+        var path = action;
+        var body = {};
+        if (action === 'pass' || action === 'fail') {
+            path = 'validate';
+            body.passed = action === 'pass';
+        }
+        if (action === 'quarantine' || action === 'revoke') {
+            body.reason = window.prompt(action === 'quarantine' ? 'Why quarantine this capability?' : 'Why revoke this capability?', '') || '';
+        }
+        if (action === 'replace') {
+            var version = window.prompt('New implementation version (or leave blank for a new manifest hash):', '');
+            if (version === null) return;
+            var hash = window.prompt('New manifest hash (optional):', '') || '';
+            if (!version && !hash) { toast('A replacement needs a version or manifest hash.', 'error'); return; }
+            path = 'replace';
+            body.implementation_version = version;
+            body.manifest_hash = hash;
+            body.reason = 'replaced by ' + (version || hash);
+        }
+        if (button) button.disabled = true;
+        window.apiFetch('/api/environments/' + encodeURIComponent(lastEnvironment.id) + '/capabilities/' + encodeURIComponent(tool) + '/' + path, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        }).then(async function (res) {
+            if (!res.ok) {
+                var detail = '';
+                try { detail = (await res.json()).error || ''; } catch (e) { /* ignore */ }
+                throw new Error(detail || ('HTTP ' + res.status));
+            }
+            toast('Capability ' + tool + ': ' + action + ' recorded.', 'success');
+            await refreshEnvironmentPanel();
+        }).catch(function (err) {
+            toast('Capability ' + action + ' failed: ' + err.message, 'error');
+            if (button) button.disabled = false;
+        });
+    }
+
+    async function discoverCapability() {
+        if (!lastEnvironment) return;
+        var tool = byId('environment-capability-tool');
+        var source = byId('environment-capability-source');
+        var version = byId('environment-capability-version');
+        var button = byId('environment-capability-discover');
+        if (!tool || !String(tool.value || '').trim()) { toast('Enter a capability name to discover.', 'error'); return; }
+        if (!source || !String(source.value || '').trim()) { toast('Enter the capability source (provenance).', 'error'); return; }
+        if (button) button.disabled = true;
+        try {
+            var res = await window.apiFetch('/api/environments/' + encodeURIComponent(lastEnvironment.id) + '/capabilities', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    tool_name: String(tool.value).trim(),
+                    source: String(source.value).trim(),
+                    implementation_version: version ? String(version.value).trim() : ''
+                })
+            });
+            if (!res.ok) {
+                var detail = '';
+                try { detail = (await res.json()).error || ''; } catch (e) { /* ignore */ }
+                throw new Error(detail || ('HTTP ' + res.status));
+            }
+            toast('Capability discovered. Install it next; it cannot execute yet.', 'success');
+            if (tool) tool.value = '';
+            if (version) version.value = '';
+            await refreshEnvironmentPanel();
+        } catch (err) {
+            toast('Could not discover capability: ' + err.message, 'error');
+        } finally {
+            if (button) button.disabled = false;
+        }
+    }
+
     function renderPolicyForm(policy) {
         currentPolicy = policy || null;
         var budget = byId('environment-policy-budget');
@@ -315,13 +451,15 @@
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/facts?limit=10'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/activity?limit=20'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/policy'),
-                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/approvals?status=pending')
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/approvals?status=pending'),
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/capabilities')
             ]);
             if (seq !== requestSeq) return;
             showContent();
             renderSummary(env, results[0] || {}, (results[5] && results[5].policy) || null);
             renderPolicyForm((results[5] && results[5].policy) || null);
             renderApprovals(results[6]);
+            renderCapabilities(results[7]);
             renderInvestigations(results[1]);
             renderEvidence(results[2]);
             renderFacts(results[3]);
@@ -382,6 +520,8 @@
         if (refresh) refresh.addEventListener('click', refreshEnvironmentPanel);
         var save = byId('environment-policy-save');
         if (save) save.addEventListener('click', savePolicy);
+        var discover = byId('environment-capability-discover');
+        if (discover) discover.addEventListener('click', discoverCapability);
         var attach = byId('environment-attach-btn');
         if (attach) attach.addEventListener('click', attachConversation);
         var select = byId('environment-attach-select');

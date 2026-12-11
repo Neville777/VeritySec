@@ -429,3 +429,144 @@ func TestHeldApprovalDoesNotConsumeConcurrencySlot(t *testing.T) {
 		t.Fatalf("held approvals leaked %d concurrency slots", active)
 	}
 }
+
+func TestCapabilityLifecycleGatesAgentDispatch(t *testing.T) {
+	db, err := database.NewDB(filepath.Join(t.TempDir(), "env-cap-lifecycle.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	user, err := db.CreateRBACUser("cap-lifecycle-user", "Cap Lifecycle User", "hash", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := db.CreateConversation("cap lifecycle chat", database.ConversationCreateMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := db.ResolveEnvironmentForConversation(conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := authctx.NewPrincipal(user.ID, user.Username, database.RBACScopeAll, map[string]bool{"agent:local-execute": true})
+	ctx := authctx.WithPrincipal(mcp.WithMCPConversationID(context.Background(), conv.ID), principal)
+	authorizer := mcpToolAuthorizer(db)
+
+	if _, err := db.DiscoverEnvironmentCapability(env.ID, "nmap", "builtin", "builtin:nmap", "7.94", "sha256:nmap", nil, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorizer(ctx, "nmap", nil); err == nil || !strings.Contains(err.Error(), database.CapabilityStateDiscovered) {
+		t.Fatalf("discovered capability should not dispatch: %v", err)
+	}
+	if _, err := db.InstallEnvironmentCapability(env.ID, "nmap", "", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BeginEnvironmentCapabilityValidation(env.ID, "nmap", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RecordEnvironmentCapabilityValidation(env.ID, "nmap", true, "checked", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorizer(ctx, "nmap", nil); err == nil || !strings.Contains(err.Error(), database.CapabilityStateUnverified) {
+		t.Fatalf("validated capability should not dispatch before approval: %v", err)
+	}
+	if _, err := db.PromoteEnvironmentCapability(env.ID, "nmap", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorizer(ctx, "nmap", nil); err == nil || !strings.Contains(err.Error(), database.CapabilityStateVerified) {
+		t.Fatalf("promoted capability should not dispatch before approval: %v", err)
+	}
+	if _, err := db.ApproveEnvironmentCapability(env.ID, "nmap", "approved", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorizer(ctx, "nmap", nil); err != nil {
+		t.Fatalf("approved capability should dispatch: %v", err)
+	}
+	if _, err := db.RevokeEnvironmentCapability(env.ID, "nmap", "retired", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorizer(ctx, "nmap", nil); err == nil || !strings.Contains(err.Error(), database.CapabilityStateRevoked) {
+		t.Fatalf("revoked capability should not dispatch: %v", err)
+	}
+}
+
+func TestCapabilityRevisionChangesInvalidateHeldApprovals(t *testing.T) {
+	db, err := database.NewDB(filepath.Join(t.TempDir(), "env-cap-approval.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	user, err := db.CreateRBACUser("cap-approval-user", "Cap Approval User", "hash", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := db.CreateConversation("cap approval chat", database.ConversationCreateMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := db.ResolveEnvironmentForConversation(conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpdateEnvironmentPolicy(&database.EnvironmentPolicy{
+		EnvironmentID: env.ID, ApprovalMode: database.EnvironmentApprovalRequired,
+	}, user.ID, -1); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []func() error{
+		func() error {
+			_, err := db.DiscoverEnvironmentCapability(env.ID, "nmap", "builtin", "builtin:nmap", "7.94", "sha256:nmap", nil, user.ID)
+			return err
+		},
+		func() error { _, err := db.InstallEnvironmentCapability(env.ID, "nmap", "", user.ID); return err },
+		func() error { _, err := db.BeginEnvironmentCapabilityValidation(env.ID, "nmap", user.ID); return err },
+		func() error {
+			_, err := db.RecordEnvironmentCapabilityValidation(env.ID, "nmap", true, "ok", user.ID)
+			return err
+		},
+		func() error { _, err := db.PromoteEnvironmentCapability(env.ID, "nmap", user.ID); return err },
+		func() error { _, err := db.ApproveEnvironmentCapability(env.ID, "nmap", "ok", user.ID); return err },
+		func() error { _, err := db.ActivateEnvironmentCapability(env.ID, "nmap", user.ID); return err },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	principal := authctx.NewPrincipal(user.ID, user.Username, database.RBACScopeAll, map[string]bool{"agent:local-execute": true})
+	authorizer := mcpToolAuthorizer(db)
+	args := map[string]interface{}{"target": "192.0.2.44"}
+	newCtx := func(execID string) context.Context {
+		return authctx.WithPrincipal(mcp.WithMCPExecutionID(mcp.WithMCPConversationID(context.Background(), conv.ID), execID), principal)
+	}
+	if err := authorizer(newCtx("exec-before-quarantine"), "nmap", args); err == nil {
+		t.Fatal("call should be held for approval")
+	}
+	pending, err := db.ListEnvironmentApprovals(env.ID, database.EnvironmentApprovalPending, 10)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v err=%v", pending, err)
+	}
+	if err := db.ApproveForTest(pending[0].ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A capability revision change after the decision must invalidate the
+	// approval bound to the previous revision.
+	if _, err := db.QuarantineEnvironmentCapability(env.ID, "nmap", "revision check", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RestoreEnvironmentCapability(env.ID, "nmap", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorizer(newCtx("exec-after-revision"), "nmap", args); err == nil {
+		t.Fatal("approval bound to the previous capability revision should not execute")
+	}
+	fresh, err := db.ListEnvironmentApprovals(env.ID, database.EnvironmentApprovalPending, 10)
+	if err != nil || len(fresh) != 1 {
+		t.Fatalf("fresh pending = %+v err=%v", fresh, err)
+	}
+	if err := db.ApproveForTest(fresh[0].ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := authorizer(newCtx("exec-after-fresh-approval"), "nmap", args); err != nil {
+		t.Fatalf("fresh approval should execute: %v", err)
+	}
+}

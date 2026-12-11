@@ -1367,6 +1367,17 @@
                                             <div id="environment-facts-list" class="environment-panel-list"><span class="environment-panel-muted">None yet.</span></div>
                                         </div>
                                         <div class="environment-panel-section">
+                                            <div class="environment-panel-section-title">Capabilities</div>
+                                            <div class="environment-panel-muted">Discovering or installing a capability does not authorize it. A capability executes only after it is validated, promoted, approved and activated. Quarantine or revoke it at any time.</div>
+                                            <div id="environment-capabilities-list" class="environment-panel-list"><span class="environment-panel-muted">No capabilities discovered.</span></div>
+                                            <div class="environment-capability-form">
+                                                <input id="environment-capability-tool" placeholder="tool name (e.g. nmap)">
+                                                <input id="environment-capability-source" placeholder="source (builtin, mcp://server)">
+                                                <input id="environment-capability-version" placeholder="implementation version">
+                                                <button type="button" id="environment-capability-discover">Discover</button>
+                                            </div>
+                                        </div>
+                                        <div class="environment-panel-section">
                                             <div class="environment-panel-section-title">Governance &amp; execution policy</div>
                                             <div class="environment-panel-muted">Approvals and the execution policy belong to this environment, not to the chat. A required approval holds an exact tool call until a member approves it.</div>
                                             <div id="environment-approvals-list" class="environment-panel-list"><span class="environment-panel-muted">No pending approvals.</span></div>

@@ -120,7 +120,7 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 		} else {
 			b.WriteString("- capability overrides:\n")
 			for _, c := range caps {
-				fmt.Fprintf(&b, "  %s: %s (trust %s)\n", c.ToolName, c.Status, c.Trust)
+				fmt.Fprintf(&b, "  %s: %s (state %s, trust %s)\n", c.ToolName, c.Status, c.State, c.Trust)
 			}
 		}
 		if approvals, aerr := db.ListEnvironmentApprovals(env.ID, database.EnvironmentApprovalPending, 20); aerr == nil && len(approvals) > 0 {
@@ -129,8 +129,92 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 				fmt.Fprintf(&b, "  %s: %s (chat %s)\n", a.ID, a.ToolName, a.ConversationID)
 			}
 		}
-		b.WriteString("Rules enforced at dispatch: disabled/quarantined/untrusted capabilities are rejected; a non-empty allowlist limits tools; the budget can only lower the application run budget; max_concurrent_executions limits running work; approval_mode=required holds each tool call until a member approves that exact call; the shared pool is reserved atomically and reconciled with actual usage.")
+		b.WriteString("Rules enforced at dispatch: capabilities that are not approved/active are rejected, as are disabled/quarantined/untrusted ones; a non-empty allowlist limits tools; the budget can only lower the application run budget; max_concurrent_executions limits running work; approval_mode=required holds each tool call until a member approves that exact call; the shared pool is reserved atomically and reconciled with actual usage.")
 		return textResult(b.String(), false), nil
+	})
+
+	mcpServer.RegisterTool(mcp.Tool{
+		Name:             builtin.ToolEnvironmentCapabilities,
+		Description:      "List the capability lifecycle of the current environment: what is discovered, installed, validating, unverified, verified, approved, active, quarantined or revoked, with its provenance (source, implementation, version, manifest hash) and revision. Only approved or active capabilities can execute. With tool set, shows that capability's full revision history. Read-only: transitions are made by a person through the environment governance API.",
+		ShortDescription: "List the environment's capability lifecycle",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"tool":    map[string]interface{}{"type": "string", "description": "Optional capability/tool name for detail and history."},
+				"state":   map[string]interface{}{"type": "string", "description": "Optional lifecycle state filter."},
+				"history": map[string]interface{}{"type": "boolean", "description": "Include revision history (requires tool)."},
+			},
+		},
+	}, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
+		env, err := currentEnvironment(db, ctx)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		tool := strings.TrimSpace(strArg(args, "tool"))
+		if tool != "" {
+			cap, err := db.GetEnvironmentCapability(env.ID, tool)
+			if err != nil {
+				return textResult("Error: capability "+tool+" is not known in this environment", true), nil
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "Capability %s in environment %s:\n", cap.ToolName, env.ID)
+			fmt.Fprintf(&b, "- state: %s (revision %d, effective status %s, trust %s)\n", cap.State, cap.Version, cap.Status, cap.Trust)
+			fmt.Fprintf(&b, "- source: %s\n- implementation: %s %s\n- manifest hash: %s\n", firstCapabilityText(cap.Source), firstCapabilityText(cap.Implementation), firstCapabilityText(cap.ImplementationVersion), firstCapabilityText(cap.ManifestHash))
+			if len(cap.Dependencies) > 0 {
+				fmt.Fprintf(&b, "- dependencies: %s\n", strings.Join(cap.Dependencies, ", "))
+			}
+			if cap.ValidationResult != "" {
+				fmt.Fprintf(&b, "- validation: %s by %s at %s (%s)\n", cap.ValidationResult, firstCapabilityText(cap.ValidatedBy), formatCapabilityTime(cap.ValidatedAt), firstCapabilityText(cap.ValidationDetail))
+			}
+			if cap.ApprovedBy != "" {
+				fmt.Fprintf(&b, "- approved by: %s at %s\n", cap.ApprovedBy, formatCapabilityTime(cap.ApprovedAt))
+			}
+			if cap.Reason != "" {
+				fmt.Fprintf(&b, "- reason: %s\n", cap.Reason)
+			}
+			fmt.Fprintf(&b, "- executable now: %v\n", database.CapabilityStateExecutable(cap.State))
+			if history, _ := args["history"].(bool); history {
+				rows, herr := db.CapabilityHistory(env.ID, tool, 50)
+				if herr != nil {
+					return textResult("Error: "+herr.Error(), true), nil
+				}
+				b.WriteString("History:\n")
+				for _, h := range rows {
+					fmt.Fprintf(&b, "- r%d %s by %s at %s", h.Revision, h.State, firstCapabilityText(h.Actor), formatCapabilityTime(h.CreatedAt))
+					if h.ImplementationVersion != "" {
+						fmt.Fprintf(&b, " (impl %s)", h.ImplementationVersion)
+					}
+					if h.Reason != "" {
+						fmt.Fprintf(&b, " — %s", h.Reason)
+					}
+					b.WriteString("\n")
+				}
+			}
+			return textResult(strings.TrimSpace(b.String()), false), nil
+		}
+		state := strings.ToLower(strings.TrimSpace(strArg(args, "state")))
+		caps, err := db.ListEnvironmentCapabilities(env.ID, state, 200)
+		if err != nil {
+			return textResult("Error: "+err.Error(), true), nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Capability lifecycle in environment %s (%s):\n", env.Name, env.ID)
+		if len(caps) == 0 {
+			b.WriteString("(no capabilities discovered or overridden)\n")
+		}
+		for _, c := range caps {
+			exec := "not executable"
+			if database.CapabilityStateExecutable(c.State) {
+				exec = "executable"
+			}
+			fmt.Fprintf(&b, "- %s: %s (r%d, %s)", c.ToolName, c.State, c.Version, exec)
+			if c.ImplementationVersion != "" || c.Source != "" {
+				fmt.Fprintf(&b, " — %s", strings.TrimSpace(c.Source+" "+c.ImplementationVersion))
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString("Execution requires state approved or active. Installing, validating or promoting a capability does not authorize it.")
+		return textResult(strings.TrimSpace(b.String()), false), nil
 	})
 
 	mcpServer.RegisterTool(mcp.Tool{
@@ -213,4 +297,18 @@ func currentEnvironment(db *database.DB, ctx context.Context) (*database.Environ
 		return nil, fmt.Errorf("current conversation is not attached to an environment")
 	}
 	return env, nil
+}
+
+func firstCapabilityText(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return "—"
+	}
+	return strings.TrimSpace(value)
+}
+
+func formatCapabilityTime(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	return t.UTC().Format("2006-01-02 15:04")
 }
