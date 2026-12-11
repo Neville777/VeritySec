@@ -1,6 +1,7 @@
 name: "nikto"
 command: "nikto"
 enabled: true
+network: "tcp_proxy"
 # Allowed exit codes: nikto returns exit code 1 when it finds vulnerabilities, which is a normal success state
 allowed_exit_codes: [1]
 # Short description (used in the tool list to reduce token consumption)

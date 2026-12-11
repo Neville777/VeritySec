@@ -1,6 +1,8 @@
 # Milestone: Environment Egress Profile v1
 
-Status: implemented on `feature/investigations`.
+Status: implemented on `feature/investigations`; superseded by
+`environment-egress-enforcement-v1` (container propagation, pinned revisions,
+boundary verification). The limitations below describe this milestone only.
 Previous milestone: `environment-campaign-bootstrap-v1`.
 
 ## What an egress profile is
@@ -29,8 +31,8 @@ It is a CRUD object attached to the environment, not a global setting.
 Validation: proxy scheme must be socks5/socks5h/http/https with a host; DNS and
 bind must be IPs; callback host must not contain a scheme or path; at least one
 network field is required. Updates are versioned (`409` on stale `if_version`).
-Both PUT and DELETE append `egress.updated` / `egress.removed` to the
-environment audit chain.
+Both PUT and DELETE append `egress.configured` / `egress.removed` to the
+environment audit chain (`egress.updated` was renamed in the next milestone).
 
 ## Execution integration
 
@@ -43,8 +45,8 @@ execution context and the executor applies it to the tool process:
 - `VERITYSEC_EGRESS_DNS`, `VERITYSEC_EGRESS_BIND`,
   `VERITYSEC_EGRESS_PROFILE`, `VERITYSEC_EGRESS_ENVIRONMENT` are exported.
 - `PROXYCHAINS_CONF_FILE` is set when `proxychains_conf` is configured.
-- Each non-metadata execution with a profile appends `egress.applied` (tool,
-  profile name, version, which fields are set) to the environment audit.
+- The authorizer appends `egress.resolved` (tool, execution ID, profile name,
+  version, which fields are set) when it binds a call to a profile.
 
 The agent can read the profile with the `environment_egress` tool; proxy
 passwords are redacted there.

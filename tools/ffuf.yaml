@@ -1,6 +1,7 @@
 name: "ffuf"
 command: "ffuf"
 enabled: true
+network: "tcp_proxy"
 short_description: "Fast web fuzzing tool for directory, parameter, and content discovery"
 description: |
   FFuf is a fast web fuzzing tool used for directory discovery, parameter fuzzing, and content discovery.

@@ -1,6 +1,7 @@
 name: "amass"
 command: "amass"
 enabled: true
+network: "tcp_proxy"
 short_description: "Subdomain enumeration and network mapping tool"
 description: |
   Amass is a deep subdomain enumeration and network mapping tool that discovers subdomains of a target domain using multiple techniques.

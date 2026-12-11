@@ -1,6 +1,7 @@
 name: "subfinder"
 command: "subfinder"
 enabled: true
+network: "tcp_proxy"
 short_description: "Passive subdomain discovery tool using multiple data sources"
 description: |
   Subfinder is a passive subdomain discovery tool that finds subdomains by querying multiple data sources.

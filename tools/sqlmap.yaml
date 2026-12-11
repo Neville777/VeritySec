@@ -1,6 +1,7 @@
 name: "sqlmap"
 command: "sqlmap"
 enabled: true
+network: "tcp_proxy"
 # Short description (used in the tool list to reduce token consumption)
 short_description: "Automated SQL injection detection and exploitation tool for finding and exploiting SQL injection vulnerabilities"
 # Detailed tool description

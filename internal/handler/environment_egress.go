@@ -58,7 +58,7 @@ func (h *ProjectHandler) PutEnvironmentEgress(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	_ = h.db.AppendEnvironmentAudit(env.ID, session.UserID, "egress.updated", "",
+	_ = h.db.AppendEnvironmentAudit(env.ID, session.UserID, "egress.configured", "",
 		`{"proxy":`+boolJSON(profile.ProxyURL != "")+`,"dns":`+boolJSON(profile.DNSResolver != "")+`,"bind":`+boolJSON(profile.BindAddress != "")+`,"version":`+strconv.Itoa(profile.Version)+`}`)
 	c.JSON(http.StatusOK, gin.H{"egress": profile})
 }
@@ -82,4 +82,52 @@ func boolJSON(v bool) string {
 		return "true"
 	}
 	return "false"
+}
+
+// ListEnvironmentEgressVerifications GET /api/environments/:id/egress/verifications
+// Returns observations recorded from execution boundaries, optionally filtered
+// by execution_id. A verification proves the observed path; the profile alone
+// does not.
+func (h *ProjectHandler) ListEnvironmentEgressVerifications(c *gin.Context) {
+	env, ok := h.environmentReadContext(c)
+	if !ok {
+		return
+	}
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	verifications, err := h.db.ListEgressVerifications(env.ID, c.Query("execution_id"), limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"verifications": verifications})
+}
+
+// GetExecutionEgress GET /api/environments/:id/executions/:executionId/egress
+// Returns the profile revision pinned to one execution plus its verification
+// observations.
+func (h *ProjectHandler) GetExecutionEgress(c *gin.Context) {
+	env, ok := h.environmentReadContext(c)
+	if !ok {
+		return
+	}
+	executionID := strings.TrimSpace(c.Param("executionId"))
+	if executionID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "execution id is required"})
+		return
+	}
+	pin, err := h.db.GetExecutionEgressPin(executionID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if pin != nil && pin.EnvironmentID != env.ID {
+		c.JSON(http.StatusNotFound, gin.H{"error": "execution belongs to another environment"})
+		return
+	}
+	verifications, err := h.db.ListEgressVerifications(env.ID, executionID, 20)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"pin": pin, "verifications": verifications})
 }

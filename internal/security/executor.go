@@ -47,6 +47,7 @@ type Executor struct {
 	spillRootDir            string
 	toolExec                config.ToolExecutionConfig // zero value => runtime "none"
 	sandboxBaseDir          string                     // data directory under which per-run work dirs are created
+	egressObserver          EgressObserver
 }
 
 // commandBuilder is the seam used to construct the tool host process.
@@ -151,6 +152,7 @@ func (e *Executor) newToolCommand(ctx context.Context, name string, args []strin
 		PidsLimit:     e.toolExec.PidsLimit,
 		WorkDir:       workDir,
 		Argv:          append([]string{sandboxArgv0(name)}, args...),
+		Env:           egressContainerEnv(mcp.ResolvedEnvironmentFromContext(ctx)),
 	})
 	if err != nil {
 		cleanup()
@@ -300,6 +302,9 @@ func (e *Executor) buildToolIndex() {
 
 // ExecuteTool executes a security tool
 func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[string]interface{}) (*mcp.ToolResult, error) {
+	if err := e.prepareEgress(ctx, toolName); err != nil {
+		return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: err.Error()}}, IsError: true}, nil
+	}
 	e.logger.Debug("ExecuteTool called",
 		zap.String("toolName", toolName),
 		zap.Any("args", args),

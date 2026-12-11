@@ -278,6 +278,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	executor.SetToolOutputMaxBytes(cfg.MultiAgent.EinoMiddleware.ReductionMaxLengthForTruncEffective())
 	executor.SetToolOutputSpillRoot(cfg.MultiAgent.EinoMiddleware.ReductionRootDir)
 	executor.SetToolExecution(cfg.ToolExecution, filepath.Dir(cfg.Database.Path))
+	executor.SetEgressObserver(environmentEgressObserver(db, log.Logger))
 
 	// register tools
 	executor.RegisterTools(mcpServer)
@@ -1824,6 +1825,8 @@ func setupRoutes(
 		protected.GET("/environments/:id/egress", security.RequirePermission("project:read"), projectHandler.GetEnvironmentEgress)
 		protected.PUT("/environments/:id/egress", security.RequirePermission("project:write"), projectHandler.PutEnvironmentEgress)
 		protected.DELETE("/environments/:id/egress", security.RequirePermission("project:write"), projectHandler.DeleteEnvironmentEgress)
+		protected.GET("/environments/:id/egress/verifications", security.RequirePermission("project:read"), projectHandler.ListEnvironmentEgressVerifications)
+		protected.GET("/environments/:id/executions/:executionId/egress", security.RequirePermission("project:read"), projectHandler.GetExecutionEgress)
 		protected.PUT("/projects/:id", projectHandler.UpdateProject)
 		protected.DELETE("/projects/:id", projectHandler.DeleteProject)
 		protected.GET("/projects/:id/fact-graph", projectHandler.GetFactGraph)

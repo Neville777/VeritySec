@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 )
@@ -32,12 +33,15 @@ type Options struct {
 	// read-write at toolsMount. It is prepended to PATH so tools the agent
 	// installs there shadow the baked-in ones.
 	ToolsDir string
+	// Env is forwarded into the container as docker -e KEY=VALUE entries.
+	Env map[string]string
 }
 
 // toolsMount is where ToolsDir appears inside the container.
 const toolsMount = "/opt/tools/local"
 
 var (
+	envKeyRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	capRe     = regexp.MustCompile(`^[A-Z_]+$`)
 	memRe     = regexp.MustCompile(`^[0-9]+[kmg]$`)
 	netNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
@@ -277,6 +281,21 @@ func BuildRunArgs(o Options) ([]string, error) {
 			// Host UID/GID so installed files belong to the user running the app.
 			"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		)
+	}
+	envKeys := make([]string, 0, len(o.Env))
+	for k := range o.Env {
+		envKeys = append(envKeys, k)
+	}
+	sort.Strings(envKeys)
+	for _, k := range envKeys {
+		if !envKeyRe.MatchString(k) {
+			return nil, fmt.Errorf("sandbox: invalid env key %q", k)
+		}
+		v := o.Env[k]
+		if strings.ContainsRune(v, 0) || strings.ContainsAny(v, "\r\n") {
+			return nil, fmt.Errorf("sandbox: env %s contains a newline or NUL", k)
+		}
+		args = append(args, "--env", k+"="+v)
 	}
 	args = append(args,
 		"--workdir", workdirArg,

@@ -250,7 +250,27 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 		if profile.Notes != "" {
 			fmt.Fprintf(&b, "- notes: %s\n", truncateRunes(profile.Notes, 300))
 		}
-		b.WriteString("HTTP-aware tools inherit the proxy variables automatically. Raw-socket tools need proxychains4 -f <proxychains_conf>. Verify the source IP with curl -s https://ifconfig.me and keep the result as evidence.")
+		b.WriteString("HTTP-aware tools inherit the proxy variables automatically, including inside tool containers. Raw-socket tools need proxychains4 -f <proxychains_conf> and are refused when a proxy is set without one. Every profiled execution pins this exact revision and probes the observed public IP from its own execution boundary; the result is recorded as a verification, not assumed from the configuration.")
+		verifications, _ := db.ListEgressVerifications(env.ID, "", 5)
+		if len(verifications) == 0 {
+			b.WriteString("\n\nNo execution has been verified against this profile yet. The next profiled execution records the observed source IP.")
+		} else {
+			b.WriteString("\n\nRecent observations (routing evidence, not configuration):")
+			for index, verification := range verifications {
+				if index >= 3 {
+					break
+				}
+				state := "verification_failed"
+				if verification.Status == database.EgressVerificationVerified {
+					state = "verified"
+				}
+				fmt.Fprintf(&b, "\n- %s %s via %s", verification.CreatedAt.UTC().Format(time.RFC3339), state, firstCapabilityText(verification.Method))
+				if verification.ObservedIP != "" {
+					fmt.Fprintf(&b, " observed_ip=%s", verification.ObservedIP)
+				}
+				fmt.Fprintf(&b, " (execution %s, profile v%d)", firstCapabilityText(verification.ExecutionID), verification.ProfileVersion)
+			}
+		}
 		return textResult(strings.TrimSpace(b.String()), false), nil
 	})
 

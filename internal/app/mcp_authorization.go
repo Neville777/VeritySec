@@ -12,6 +12,7 @@ import (
 	"veritysec/internal/database"
 	"veritysec/internal/mcp"
 	"veritysec/internal/mcp/builtin"
+	"veritysec/internal/security"
 )
 
 func mcpToolAuthorizer(db *database.DB) func(context.Context, string, map[string]interface{}) error {
@@ -324,6 +325,26 @@ func authorizeEnvironmentToolUse(ctx context.Context, db *database.DB, toolName 
 	}
 	if ref := mcp.ResolvedEnvironmentFromContext(ctx); ref != nil {
 		ref.ID = envID
+		if pin, perr := db.GetExecutionEgressPin(executionID); perr == nil && pin != nil && pin.EnvironmentID == envID && executionID != "" {
+			// A resumed execution keeps the exact revision it started with,
+			// even if the environment profile changed in the meantime.
+			var snapshot security.EgressProbeSnapshot
+			if json.Unmarshal([]byte(pin.SnapshotJSON), &snapshot) == nil && snapshot.ProfileName != "" {
+				ref.EgressProfile = snapshot.ProfileName
+				ref.EgressVersion = snapshot.ProfileVersion
+				ref.EgressProxy = snapshot.ProxyURL
+				ref.EgressDNS = snapshot.DNSResolver
+				ref.EgressBind = snapshot.BindAddress
+				ref.EgressProxychains = snapshot.ProxychainsConf
+				if !database.EnvironmentMetadataTool(toolName) {
+					detail, _ := json.Marshal(map[string]interface{}{
+						"execution_id": executionID, "profile": pin.ProfileName, "version": pin.ProfileVersion,
+					})
+					_ = db.AppendEnvironmentAudit(envID, principal.UserID, "egress.recovered", toolName, string(detail))
+				}
+				goto environmentPolicy
+			}
+		}
 		if egress, eerr := db.GetEnvironmentEgress(envID); eerr == nil && egress != nil {
 			ref.EgressProfile = egress.Name
 			ref.EgressVersion = egress.Version
@@ -333,13 +354,14 @@ func authorizeEnvironmentToolUse(ctx context.Context, db *database.DB, toolName 
 			ref.EgressProxychains = egress.ProxychainsConf
 			if !database.EnvironmentMetadataTool(toolName) {
 				detail, _ := json.Marshal(map[string]interface{}{
-					"profile": egress.Name, "version": egress.Version, "proxy": egress.ProxyURL != "",
-					"dns": egress.DNSResolver != "", "bind": egress.BindAddress != "",
+					"execution_id": executionID, "profile": egress.Name, "version": egress.Version,
+					"proxy": egress.ProxyURL != "", "dns": egress.DNSResolver != "", "bind": egress.BindAddress != "",
 				})
-				_ = db.AppendEnvironmentAudit(envID, principal.UserID, "egress.applied", toolName, string(detail))
+				_ = db.AppendEnvironmentAudit(envID, principal.UserID, "egress.resolved", toolName, string(detail))
 			}
 		}
 	}
+environmentPolicy:
 	allowed, reason := db.EnvironmentToolAllowed(envID, toolName)
 	if !allowed {
 		recordExecutionDecision(db, envID, principal.UserID, "execution.denied", executionID, toolName, reason)

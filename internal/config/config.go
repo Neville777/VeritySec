@@ -1904,6 +1904,9 @@ type ToolConfig struct {
 	Parameters       []ParameterConfig `yaml:"parameters,omitempty"`         // parameter definitions (optional)
 	ArgMapping       string            `yaml:"arg_mapping,omitempty"`        // argument mapping mode: "auto", "manual", "template" (optional)
 	AllowedExitCodes []int             `yaml:"allowed_exit_codes,omitempty"` // allowed exit codes (some tools return non-zero exit codes on success)
+	// Network declares how the tool uses the network so the executor can check
+	// it against an environment egress profile. Empty means unknown.
+	Network string `yaml:"network,omitempty"` // "tcp_proxy", "raw_socket" or "any"
 }
 
 // ParameterConfig parameter configuration

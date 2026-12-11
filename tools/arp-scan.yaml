@@ -1,6 +1,7 @@
 name: "arp-scan"
 command: "arp-scan"
 enabled: true
+network: "raw_socket"
 short_description: "ARP network discovery tool"
 description: |
   Arp-scan is an ARP network discovery tool used to find active hosts on the local network.

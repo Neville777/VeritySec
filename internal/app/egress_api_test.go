@@ -132,7 +132,7 @@ func TestEnvironmentEgressThroughRealRouter(t *testing.T) {
 	sawEgress := false
 	for _, raw := range events {
 		event, _ := raw.(map[string]interface{})
-		if event["event_type"] == "egress.updated" {
+		if event["event_type"] == "egress.configured" {
 			sawEgress = true
 		}
 	}
@@ -176,7 +176,7 @@ func TestEgressProfileReachesDispatchContextAndToolView(t *testing.T) {
 	}
 	sawApplied := false
 	for _, event := range events {
-		if event.EventType == "egress.applied" && event.Subject == "nmap" {
+		if event.EventType == "egress.resolved" && event.Subject == "nmap" {
 			sawApplied = true
 		}
 	}

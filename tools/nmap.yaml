@@ -3,6 +3,7 @@ command: "nmap"
 # Default: TCP connect scan + version detection + default NSE scripts (works without root)
 args: ["-sT", "-sV", "-sC"]
 enabled: true
+network: "raw_socket"
 short_description: "Network scanning: ports/services/scripts; optional timing, custom NSE, OS detection (requires root)"
 description: |
   Network mapping and port scanning.

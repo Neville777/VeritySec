@@ -1,6 +1,7 @@
 name: "masscan"
 command: "masscan"
 enabled: true
+network: "raw_socket"
 short_description: "High-speed Internet-scale port scanning tool"
 description: |
   Masscan is a high-speed port scanning tool that can scan the entire Internet in minutes.
