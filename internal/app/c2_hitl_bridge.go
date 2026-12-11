@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"veritysec/internal/artifactstream"
 	"veritysec/internal/c2"
 	"veritysec/internal/database"
+	"veritysec/internal/mcp"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -142,6 +144,7 @@ func (b *C2HITLBridge) RequestApproval(ctx context.Context, req c2.HITLApprovalR
 type C2HooksConfig struct {
 	DB                *database.DB
 	Logger            *zap.Logger
+	Artifacts         *artifactstream.Store
 	AttackChainRecord func(session *database.C2Session, phase string, description string)
 	VulnRecord        func(session *database.C2Session, title string, severity string)
 }
@@ -175,6 +178,23 @@ func SetupC2Hooks(cfg *C2HooksConfig) c2.Hooks {
 				zap.String("task_type", task.TaskType),
 				zap.String("status", task.Status),
 			)
+
+			// Durable, environment-owned capture. The task's conversation (when it
+			// came from the agent) resolves the environment; manual/API tasks
+			// without a conversation write nothing rather than guessing one.
+			if cfg.Artifacts != nil && task != nil && strings.TrimSpace(task.ConversationID) != "" {
+				ctx := mcp.WithMCPConversationID(context.Background(), task.ConversationID)
+				if strings.TrimSpace(task.ResultText) != "" {
+					if err := cfg.Artifacts.CaptureBytes(ctx, "c2_task", "c2: "+task.TaskType+" "+task.ID, []byte(task.ResultText)); err != nil {
+						cfg.Logger.Warn("C2 task result artifact capture failed", zap.String("task_id", task.ID), zap.Error(err))
+					}
+				}
+				if strings.TrimSpace(task.ResultBlobPath) != "" {
+					if err := cfg.Artifacts.IngestFile(ctx, "c2_blob", "file: c2 "+task.ID, task.ResultBlobPath); err != nil {
+						cfg.Logger.Warn("C2 task blob artifact capture failed", zap.String("task_id", task.ID), zap.Error(err))
+					}
+				}
+			}
 
 			// Record the attack chain according to the task type
 			if cfg.AttackChainRecord != nil {

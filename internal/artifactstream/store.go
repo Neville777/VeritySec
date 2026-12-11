@@ -270,7 +270,33 @@ func (s *Store) scopeFromContext(ctx context.Context) (envID, projectID, convers
 			}
 		}
 	}
+	if envID == "" && projectID != "" {
+		envID = strings.TrimSpace(s.db.EnvironmentIDForProject(projectID))
+	}
 	return envID, projectID, conversationID
+}
+
+// CaptureBytes stores one completed result that was produced without an
+// execution stream (external MCP tool, webshell response, C2 task result).
+// It resolves the environment from ctx exactly like NewSink, so a caller with
+// no authorized environment writes nothing rather than guessing one.
+func (s *Store) CaptureBytes(ctx context.Context, toolName, title string, data []byte) error {
+	if s == nil || s.db == nil || len(data) == 0 {
+		return nil
+	}
+	sink := s.NewSinkWithTitle(ctx, toolName, title)
+	if sink == nil {
+		return nil
+	}
+	w, ok := sink.(*Writer)
+	if !ok || w == nil {
+		return nil
+	}
+	if _, err := w.Write(data); err != nil {
+		return err
+	}
+	w.Finalize(true, "")
+	return nil
 }
 
 type segment struct {

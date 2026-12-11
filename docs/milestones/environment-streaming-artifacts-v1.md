@@ -179,6 +179,14 @@ agent:
   and parsers for JSON/JSONL/CSV/TSV/SQL/XML/HTML/text (schema and counts only).
 - Chunks, processing, verify and per-chunk APIs; membership checks on every read;
   project filter verified against the environment.
+- Direct capture (`Store.CaptureBytes`) for results produced without an execution
+  stream:
+  - external MCP tool results, hooked from `agent.ExecuteMCPToolForConversation`
+    (only external tools; internal tools already stream through the executor);
+  - WebShell exec and file read/list output, both through the MCP tools and the
+    direct HTTP handlers, resolving the environment from the connection's project;
+  - C2 task results and result blobs on task completion, resolving the
+    environment from the task's conversation.
 - Workspace panel: kind/format/sensitivity, live durable counters, 3s polling
   while streaming, Verify action.
 - Tests: `internal/artifactstream` (21: chunking, counters, retention, trailing
@@ -189,9 +197,11 @@ agent:
 
 ## Partial
 
-- The sink is attached to the internal shell/exec/PTY executor. External MCP
-  servers, webshell file retrieval, C2 output and tools returning bodies without
-  running a host process are **not** streamed yet.
+- Raw `/api/mcp` calls or direct external-MCP calls made without a conversation
+  or project context still produce no artifact: environment resolution refuses to
+  guess, so those callers must pass scope.
+- WebShell write confirmations and C2 tasks without a conversation (manual/API
+  tasks) are not captured.
 - File ingestion covers the container work directory. Host-runtime tools write
   into the shared workspace, which the agent must `cat`/`read_file` to stream.
 - Homogeneity of stdout and stderr: both are merged into one capture (no separate
@@ -230,3 +240,9 @@ agent:
 - `TestArtifactChunksProcessingAndVerifyRequireMembership`: non-members get 403
   on chunks/processing/verify; a member gets 200; an artifact in another
   environment is 404.
+- `TestCaptureBytesResolvesEnvironmentFromProject`: a webshell-style result with
+  only a project context lands in that project's environment, complete.
+- `TestWebshellCaptureOutputStampsConnectionProject`: WebShell output resolves
+  the connection's project and is readable from the environment.
+- `TestC2TaskCompletionCapturesEnvironmentArtifact`: a C2 task result is stored
+  in the conversation's environment as `c2_task`.

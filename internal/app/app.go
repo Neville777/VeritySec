@@ -80,6 +80,7 @@ type App struct {
 	workSweepCancel    context.CancelFunc        // expired work-lease sweeper
 	workSweepDone      chan struct{}             // closed when the sweeper exits
 	c2Manager          *c2.Manager               // C2 manager (nil when C2 is not enabled)
+	artifacts          *artifactstream.Store     // durable environment artifact store
 	c2Watchdog         *c2.SessionWatchdog       // C2 session watchdog
 	c2WatchdogCancel   context.CancelFunc        // watchdog cancel function
 	c2Handler          *handler.C2Handler        // C2 REST (synchronized with the Manager lifecycle)
@@ -388,6 +389,14 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		maxIterations = 30 // default value
 	}
 	agent := agent.NewAgent(&cfg.OpenAI, &cfg.Agent, mcpServer, externalMCPMgr, log.Logger, maxIterations)
+	agent.SetExternalToolResultSink(func(ctx context.Context, toolName, executionID, content string) {
+		if strings.TrimSpace(content) == "" {
+			return
+		}
+		if err := artifactStore.CaptureBytes(ctx, "mcp:"+toolName, "external mcp: "+toolName, []byte(content)); err != nil {
+			log.Logger.Warn("external MCP result capture failed", zap.String("tool", toolName), zap.String("executionId", executionID), zap.Error(err))
+		}
+	})
 	agent.UpdateToolDescriptionMode(cfg.Security.ToolDescriptionMode)
 
 	// initialize the knowledge base module (if enabled)
@@ -686,6 +695,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	workflowHandler.SetRuntime(agent, cfg)
 	vulnerabilityHandler.SetAudit(auditSvc)
 	webshellHandler := handler.NewWebShellHandler(log.Logger, db)
+	webshellHandler.SetArtifactStore(artifactStore)
 	webshellHandler.SetAudit(auditSvc)
 	chatUploadsHandler := handler.NewChatUploadsHandler(log.Logger, db)
 	chatUploadsHandler.SetAudit(auditSvc)
@@ -720,7 +730,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	// ============================================================================
 	// initialize the C2 module (can be disabled via config to save local deployment resources)
 	// ============================================================================
-	c2Manager, c2Watchdog, watchdogCancel := setupC2Runtime(cfg, db, agentHandler, log.Logger)
+	c2Manager, c2Watchdog, watchdogCancel := setupC2Runtime(cfg, db, agentHandler, artifactStore, log.Logger)
 	if c2Manager != nil {
 		registerC2Tools(mcpServer, c2Manager, log.Logger, cfg.Server.Port)
 	}
@@ -757,6 +767,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		agentHandler:       agentHandler,
 		robotHandler:       robotHandler,
 		c2Manager:          c2Manager,
+		artifacts:          artifactStore,
 		c2Watchdog:         c2Watchdog,
 		c2WatchdogCancel:   watchdogCancel,
 		c2Handler:          c2Handler,
@@ -2134,6 +2145,7 @@ func registerWebshellTools(mcpServer *mcp.Server, db *database.DB, webshellHandl
 			return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: "WebShell connection not found, or the query failed"}}, IsError: true}, nil
 		}
 		output, ok, errMsg := webshellHandler.ExecWithConnection(conn, cmd)
+		webshellHandler.CaptureOutput(ctx, cid, "webshell_exec", "webshell: exec "+cid, output)
 		if errMsg != "" {
 			return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: errMsg}}, IsError: true}, nil
 		}
@@ -2169,6 +2181,7 @@ func registerWebshellTools(mcpServer *mcp.Server, db *database.DB, webshellHandl
 			return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: "WebShell connection not found"}}, IsError: true}, nil
 		}
 		output, ok, errMsg := webshellHandler.FileOpWithConnection(conn, "list", path, "", "")
+		webshellHandler.CaptureOutput(ctx, cid, "webshell_file_list", "file: "+strings.TrimSpace(path), output)
 		if errMsg != "" {
 			return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: errMsg}}, IsError: true}, nil
 		}
@@ -2201,6 +2214,7 @@ func registerWebshellTools(mcpServer *mcp.Server, db *database.DB, webshellHandl
 			return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: "WebShell connection not found"}}, IsError: true}, nil
 		}
 		output, ok, errMsg := webshellHandler.FileOpWithConnection(conn, "read", path, "", "")
+		webshellHandler.CaptureOutput(ctx, cid, "webshell_file_read", "file: "+strings.TrimSpace(path), output)
 		if errMsg != "" {
 			return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: errMsg}}, IsError: true}, nil
 		}

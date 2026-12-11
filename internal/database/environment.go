@@ -696,6 +696,13 @@ func (db *DB) environmentIDForProject(projectID string) string {
 	return env.ID
 }
 
+// EnvironmentIDForProject resolves (creating if necessary) the environment a
+// project belongs to. Producers that only know a project (webshell connections,
+// C2 sessions) use it to stamp durable output.
+func (db *DB) EnvironmentIDForProject(projectID string) string {
+	return db.environmentIDForProject(projectID)
+}
+
 // environmentIDForConversation resolves the environment an execution or produced
 // record belongs to. A conversation is attached to an environment, never the owner.
 func (db *DB) environmentIDForConversation(conversationID string) string {

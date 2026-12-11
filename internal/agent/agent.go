@@ -36,6 +36,20 @@ type Agent struct {
 	toolNameMapping     map[string]string // tool name mapping: OpenAI format -> original format (for external MCP tools)
 	promptBaseDir       string            // base directory for resolving relative paths in system_prompt_path (usually the directory containing config.yaml)
 	toolDescriptionMode string            // tool description mode: "short" | "full", default short
+	// externalResultSink receives successful external-MCP tool output so it can be
+	// persisted as an environment artifact, independent of the conversation. Nil
+	// disables capture; internal tools are captured by the executor stream instead.
+	externalResultSink func(ctx context.Context, toolName, executionID, content string)
+}
+
+// SetExternalToolResultSink installs the capture hook for external MCP results.
+func (a *Agent) SetExternalToolResultSink(fn func(ctx context.Context, toolName, executionID, content string)) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.externalResultSink = fn
 }
 
 type agentConversationIDKey struct{}
@@ -634,6 +648,15 @@ func (a *Agent) executeToolViaMCP(ctx context.Context, toolName string, args map
 	}
 
 	resultStr := resultText.String()
+
+	if isExternalTool && strings.TrimSpace(resultStr) != "" && !(result != nil && result.IsError) {
+		a.mu.RLock()
+		sink := a.externalResultSink
+		a.mu.RUnlock()
+		if sink != nil {
+			sink(ctx, originalToolName, executionID, resultStr)
+		}
+	}
 
 	return &ToolExecutionResult{
 		Result:      resultStr,

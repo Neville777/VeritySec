@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
@@ -14,8 +15,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"veritysec/internal/artifactstream"
 	"veritysec/internal/audit"
 	"veritysec/internal/database"
+	"veritysec/internal/mcp"
 	"veritysec/internal/security"
 
 	"github.com/gin-gonic/gin"
@@ -324,10 +327,36 @@ func (e simpleError) Error() string { return string(e) }
 
 // WebShellHandler proxies WebShell command execution (similar to Behinder/AntSword), avoiding frontend cross-origin issues and building requests uniformly
 type WebShellHandler struct {
-	logger *zap.Logger
-	client *http.Client
-	db     *database.DB
-	audit  *audit.Service
+	logger    *zap.Logger
+	client    *http.Client
+	db        *database.DB
+	audit     *audit.Service
+	artifacts *artifactstream.Store
+}
+
+// SetArtifactStore wires durable, environment-owned capture of WebShell output.
+func (h *WebShellHandler) SetArtifactStore(s *artifactstream.Store) {
+	h.artifacts = s
+}
+
+// CaptureOutput persists one WebShell response. The connection's project is
+// added to the context so the artifact store can resolve the environment; a
+// context that already carries an authorized environment is unchanged.
+func (h *WebShellHandler) CaptureOutput(ctx context.Context, connectionID, tool, title, output string) {
+	if h == nil || h.artifacts == nil || strings.TrimSpace(output) == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(connectionID) != "" && h.db != nil {
+		if conn, err := h.db.GetWebshellConnection(connectionID); err == nil && conn != nil && strings.TrimSpace(conn.ProjectID) != "" {
+			ctx = mcp.WithMCPProjectID(ctx, conn.ProjectID)
+		}
+	}
+	if err := h.artifacts.CaptureBytes(ctx, tool, title, []byte(output)); err != nil {
+		h.logger.Warn("webshell artifact capture failed", zap.String("tool", tool), zap.Error(err))
+	}
 }
 
 // SetAudit wires platform audit logging.
@@ -814,6 +843,7 @@ func (h *WebShellHandler) Exec(c *gin.Context) {
 	httpCode := resp.StatusCode
 
 	ok := resp.StatusCode == http.StatusOK
+	h.CaptureOutput(c.Request.Context(), req.ConnectionID, "webshell_exec", "webshell: exec "+strings.TrimSpace(req.ConnectionID), output)
 	c.JSON(http.StatusOK, ExecResponse{
 		OK:       ok,
 		Output:   output,
@@ -943,6 +973,10 @@ func (h *WebShellHandler) FileOp(c *gin.Context) {
 		h.logger.Warn("webshell fileop read body", zap.Error(readErr))
 	}
 	output := decodeWebshellOutput(out, req.Encoding)
+
+	if req.Action == "read" || req.Action == "list" {
+		h.CaptureOutput(c.Request.Context(), req.ConnectionID, "webshell_file_"+req.Action, "file: "+strings.TrimSpace(req.Path), output)
+	}
 
 	c.JSON(http.StatusOK, FileOpResponse{
 		OK:         resp.StatusCode == http.StatusOK,

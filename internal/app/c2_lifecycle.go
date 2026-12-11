@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 
+	"veritysec/internal/artifactstream"
 	"veritysec/internal/c2"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
@@ -16,6 +17,7 @@ func setupC2Runtime(
 	cfg *config.Config,
 	db *database.DB,
 	agentHandler *handler.AgentHandler,
+	artifacts *artifactstream.Store,
 	logger *zap.Logger,
 ) (*c2.Manager, *c2.SessionWatchdog, context.CancelFunc) {
 	if !cfg.C2.EnabledEffective() {
@@ -32,8 +34,9 @@ func setupC2Runtime(
 		return agentHandler.HITLNeedsToolApproval(conversationID, toolName)
 	})
 	c2Hooks := SetupC2Hooks(&C2HooksConfig{
-		DB:     db,
-		Logger: logger,
+		DB:        db,
+		Logger:    logger,
+		Artifacts: artifacts,
 		AttackChainRecord: func(session *database.C2Session, phase string, description string) {
 			logger.Info("C2 Attack Chain",
 				zap.String("session_id", session.ID),
@@ -69,7 +72,7 @@ func (a *App) ReconcileC2AfterConfigApply() error {
 	if a.db == nil || a.agentHandler == nil {
 		return nil
 	}
-	m, wd, cancel := setupC2Runtime(a.config, a.db, a.agentHandler, a.logger.Logger)
+	m, wd, cancel := setupC2Runtime(a.config, a.db, a.agentHandler, a.artifacts, a.logger.Logger)
 	if m == nil {
 		return nil
 	}

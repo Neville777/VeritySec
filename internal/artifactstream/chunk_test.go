@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"veritysec/internal/database"
+	"veritysec/internal/mcp"
 
 	"go.uber.org/zap"
 )
@@ -348,5 +349,46 @@ func TestProcessingFailureLeavesArtifactReadable(t *testing.T) {
 	rows, _ := db.ListEnvironmentArtifacts("env-badjson", "", 10)
 	if got := readContent(t, store, rows[0]); !bytes.Equal(got, body) {
 		t.Fatalf("artifact bytes changed by parsing")
+	}
+}
+
+func TestCaptureBytesResolvesEnvironmentFromProject(t *testing.T) {
+	store, db := newTestStore(t)
+	proj, err := db.CreateProject(&database.Project{Name: "Capture project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := mcp.WithMCPProjectID(context.Background(), proj.ID)
+	if err := store.CaptureBytes(ctx, "webshell_exec", "webshell: exec", []byte("uid=0(root) gid=0(root)\n")); err != nil {
+		t.Fatal(err)
+	}
+	envID := db.EnvironmentIDForProject(proj.ID)
+	if envID == "" {
+		t.Fatal("project environment was not resolved")
+	}
+	rows, err := db.ListEnvironmentArtifacts(envID, "", 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%d err=%v", len(rows), err)
+	}
+	a := rows[0]
+	if a.State != database.EnvironmentArtifactComplete || a.EnvironmentID != envID || a.ProjectID != proj.ID || a.ToolName != "webshell_exec" {
+		t.Fatalf("artifact = %+v", a)
+	}
+	if got := readContent(t, store, a); !bytes.Equal(got, []byte("uid=0(root) gid=0(root)\n")) {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestCaptureBytesWithoutScopeWritesNothing(t *testing.T) {
+	store, db := newTestStore(t)
+	if err := store.CaptureBytes(context.Background(), "mcp:tool", "external mcp: tool", []byte("result")); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.ListEnvironmentArtifacts("", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("unscoped capture wrote %d rows", len(rows))
 	}
 }
