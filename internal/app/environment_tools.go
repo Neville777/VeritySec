@@ -444,7 +444,7 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 
 	mcpServer.RegisterTool(mcp.Tool{
 		Name:             builtin.ToolEnvironmentContext,
-		Description:      "Controlled retrieval from the current environment's persistent memory. Returns token-bounded, provenance-tagged items instead of a transcript dump. Choose kinds (work, objective, investigation, evidence, fact, hypothesis, work_event, activity, capability, observation), an optional substring query, and a token budget. 'observation' returns artifact-derived schema/security facts with artifact provenance; inferred relationships are opt-in. Defaults: all kinds, 20 items, 2000 tokens. The read is audited as context.retrieved.",
+		Description:      "Controlled retrieval from the current environment's persistent memory. Returns token-bounded, provenance-tagged items instead of a transcript dump. Choose kinds (work, objective, investigation, evidence, fact, hypothesis, work_event, activity, capability, observation, link), an optional substring query, and a token budget. 'observation' returns artifact-derived schema/security facts with artifact provenance; 'link' returns provenance-preserving cross-artifact relationships. Inferred items are opt-in and the environment's observation policy may further restrict them. Defaults: all kinds, 20 items, 2000 tokens. The read is audited as context.retrieved.",
 		ShortDescription: "Retrieve bounded environment context with provenance",
 		InputSchema: map[string]interface{}{
 			"type": "object",
@@ -455,7 +455,7 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 				"token_budget":      map[string]interface{}{"type": "integer", "description": "Max estimated tokens (default 2000, max 16000)."},
 				"purpose":           map[string]interface{}{"type": "string", "description": "Why the context is needed; recorded in the audit."},
 				"include_inferred":  map[string]interface{}{"type": "boolean", "description": "Include INFERRED observations (default false: OBSERVED and VALIDATED only)."},
-				"include_sensitive": map[string]interface{}{"type": "boolean", "description": "Include observations derived from secret-classified artifacts."},
+				"include_sensitive": map[string]interface{}{"type": "boolean", "description": "Request observations derived from secret-classified artifacts. The environment observation policy decides whether this caller may receive them."},
 			},
 		},
 	}, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {

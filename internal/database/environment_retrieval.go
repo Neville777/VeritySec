@@ -46,10 +46,11 @@ type RetrievalOptions struct {
 	IncludeClosed    bool
 	IncludeInferred  bool
 	IncludeSensitive bool
+	ActorScope       string
 	Since            time.Time
 }
 
-var retrievalKinds = []string{"work", "objective", "investigation", "evidence", "fact", "hypothesis", "work_event", "activity", "capability", "observation"}
+var retrievalKinds = []string{"work", "objective", "investigation", "evidence", "fact", "hypothesis", "work_event", "activity", "capability", "observation", "link"}
 
 func validRetrievalKinds(kinds []string) (map[string]bool, error) {
 	allowed := map[string]bool{}
@@ -306,16 +307,20 @@ func (db *DB) RetrieveEnvironmentContext(environmentID string, opts RetrievalOpt
 	}
 
 	if kinds["observation"] {
+		access, accessErr := db.ObservationAccess(environmentID, actor, opts.ActorScope)
+		if accessErr != nil {
+			return nil, accessErr
+		}
 		states := "'OBSERVED','VALIDATED'"
-		if opts.IncludeInferred {
+		if opts.IncludeInferred && access.CanInferred {
 			states += ",'INFERRED'"
 		}
 		q := `SELECT id, artifact_id, subject, predicate, COALESCE(object,''), confidence, epistemic_state, sensitivity, created_at
 			FROM environment_artifact_observations
 			WHERE environment_id=? AND status='active' AND epistemic_state IN (` + states + `)
 			AND (? = '' OR lower(subject) LIKE ? OR lower(predicate) LIKE ? OR lower(object) LIKE ?)`
-		if !opts.IncludeSensitive {
-			q += ` AND sensitivity<>'secret'`
+		if !opts.IncludeSensitive || !access.CanSensitive {
+			q += ` AND sensitivity NOT IN ('secret','restricted')`
 		}
 		q += ` ORDER BY confidence DESC, created_at DESC LIMIT ?`
 		rows, err := db.Query(q, environmentID, query, like, like, like, limit)
@@ -341,6 +346,45 @@ func (db *DB) RetrieveEnvironmentContext(environmentID string, opts RetrievalOpt
 		}
 		rows.Close()
 		add("observation", out)
+	}
+
+	if kinds["link"] {
+		access, accessErr := db.ObservationAccess(environmentID, actor, opts.ActorScope)
+		if accessErr != nil {
+			return nil, accessErr
+		}
+		states := "'OBSERVED','HYPOTHESIS'"
+		if opts.IncludeInferred && access.CanInferred {
+			states += ",'INFERRED'"
+		}
+		q := `SELECT id, from_kind, from_id, to_kind, to_id, relation, epistemic_state, confidence, created_at
+			FROM environment_knowledge_links
+			WHERE environment_id=? AND epistemic_state IN (` + states + `)
+			AND (? = '' OR lower(relation) LIKE ? OR lower(from_id) LIKE ? OR lower(to_id) LIKE ?)`
+		q += ` ORDER BY confidence DESC, created_at DESC LIMIT ?`
+		rows, err := db.Query(q, environmentID, query, like, like, like, limit)
+		if err != nil {
+			return nil, err
+		}
+		var out []RetrievedItem
+		for rows.Next() {
+			var it RetrievedItem
+			var fromKind, fromID, toKind, toID, relation, state, created string
+			var confidence float64
+			if err := rows.Scan(&it.ID, &fromKind, &fromID, &toKind, &toID, &relation, &state, &confidence, &created); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			it.Kind = "link"
+			it.Title = relation + ": " + fromKind + ":" + fromID + " -> " + toKind + ":" + toID
+			it.Status = state
+			it.Provenance = "knowledge_link"
+			it.Confidence = fmt.Sprintf("%.2f", confidence)
+			it.CreatedAt, _ = parseActivityTime(created)
+			out = append(out, it)
+		}
+		rows.Close()
+		add("link", out)
 	}
 
 	total := len(candidates)

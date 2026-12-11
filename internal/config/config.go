@@ -1415,6 +1415,12 @@ type AgentConfig struct {
 	EnvironmentArtifactRetainChunks bool `yaml:"environment_artifact_retain_chunks,omitempty" json:"environment_artifact_retain_chunks,omitempty"`
 	// EnvironmentArtifactProcessMaxBytes bounds how much of an artifact a parser reads (default 32 MiB).
 	EnvironmentArtifactProcessMaxBytes int64 `yaml:"environment_artifact_process_max_bytes,omitempty" json:"environment_artifact_process_max_bytes,omitempty"`
+	// EnvironmentArtifactEncryptionKeys maps a key id to a base64-encoded 32-byte
+	// AES key. All keys stay available for decryption; new artifacts use the
+	// active key. Empty leaves artifacts plaintext.
+	EnvironmentArtifactEncryptionKeys map[string]string `yaml:"environment_artifact_encryption_keys,omitempty" json:"environment_artifact_encryption_keys,omitempty"`
+	// EnvironmentArtifactEncryptionKeyID selects the key used for new artifacts.
+	EnvironmentArtifactEncryptionKeyID string `yaml:"environment_artifact_encryption_key_id,omitempty" json:"environment_artifact_encryption_key_id,omitempty"`
 }
 
 // HitlConfig holds global human-in-the-loop options; merged as a union with the allowlist in the session sidebar/API for decisions.

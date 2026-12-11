@@ -340,6 +340,9 @@ func (h *ProjectHandler) RetrieveEnvironmentContext(c *gin.Context) {
 		IncludeInferred:  c.Query("include_inferred") == "1" || c.Query("include_inferred") == "true",
 		IncludeSensitive: c.Query("include_sensitive") == "1" || c.Query("include_sensitive") == "true",
 	}
+	if session, ok := security.CurrentSession(c); ok {
+		opts.ActorScope = session.Scope
+	}
 	for _, k := range strings.Split(c.Query("kinds"), ",") {
 		if k = strings.TrimSpace(k); k != "" {
 			opts.Kinds = append(opts.Kinds, k)

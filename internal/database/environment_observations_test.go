@@ -174,7 +174,7 @@ func TestRetrievalSurfacesObservationsWithProvenance(t *testing.T) {
 		}(),
 	})
 
-	pack, err := db.RetrieveEnvironmentContext(env.ID, RetrievalOptions{Kinds: []string{"observation"}, Query: "users"}, "alice", "")
+	pack, err := db.RetrieveEnvironmentContext(env.ID, RetrievalOptions{Kinds: []string{"observation"}, Query: "users", IncludeSensitive: true}, "owner-r", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,17 +185,43 @@ func TestRetrievalSurfacesObservationsWithProvenance(t *testing.T) {
 		t.Fatalf("item = %+v", pack.Items[0])
 	}
 
-	pack, _ = db.RetrieveEnvironmentContext(env.ID, RetrievalOptions{Kinds: []string{"observation"}, Query: "password_hash", IncludeInferred: true}, "alice", "")
+	pack, _ = db.RetrieveEnvironmentContext(env.ID, RetrievalOptions{Kinds: []string{"observation"}, Query: "password_hash", IncludeInferred: true, IncludeSensitive: true}, "owner-r", "")
 	if len(pack.Items) != 1 || pack.Items[0].Status != EpistemicInferred {
 		t.Fatalf("inferred items = %+v", pack.Items)
 	}
 
-	pack, _ = db.RetrieveEnvironmentContext(env.ID, RetrievalOptions{Kinds: []string{"observation"}, Query: "api_token", IncludeSensitive: true}, "alice", "")
+	pack, _ = db.RetrieveEnvironmentContext(env.ID, RetrievalOptions{Kinds: []string{"observation"}, Query: "api_token", IncludeSensitive: true}, "owner-r", "")
 	if len(pack.Items) != 1 {
 		t.Fatalf("sensitive items = %+v", pack.Items)
 	}
-	pack, _ = db.RetrieveEnvironmentContext(env.ID, RetrievalOptions{Kinds: []string{"observation"}, Query: "api_token"}, "alice", "")
+	pack, _ = db.RetrieveEnvironmentContext(env.ID, RetrievalOptions{Kinds: []string{"observation"}, Query: "api_token"}, "owner-r", "")
 	if len(pack.Items) != 0 {
 		t.Fatalf("secret observations should be opt-in: %+v", pack.Items)
+	}
+}
+
+func TestObservationsInheritArtifactSensitivityAndGateRetrieval(t *testing.T) {
+	db := newObservationDB(t)
+	env, _ := db.CreateEnvironment("owner-sensitivity", "Sensitivity", "")
+	art := createObservedArtifact(t, db, env.ID, "art-restricted")
+	if _, err := db.InsertArtifactObservations(env.ID, art.ID, "", "format.sql", "2", []NewEnvironmentObservation{
+		testObservation("database", "contains_table", "users"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := db.ListEnvironmentObservations(env.ID, ObservationFilter{})
+	if len(rows) != 1 || rows[0].Sensitivity != EnvironmentArtifactSensitivityRestricted {
+		t.Fatalf("inherited sensitivity = %+v", rows)
+	}
+	if hidden, _ := db.ListEnvironmentObservations(env.ID, ObservationFilter{ExcludeSensitive: true}); len(hidden) != 0 {
+		t.Fatalf("restricted observation leaked: %+v", hidden)
+	}
+	pack, _ := db.RetrieveEnvironmentContext(env.ID, RetrievalOptions{Kinds: []string{"observation"}, Query: "users"}, "owner-sensitivity", "")
+	if len(pack.Items) != 0 {
+		t.Fatalf("restricted retrieval leaked: %+v", pack.Items)
+	}
+	pack, _ = db.RetrieveEnvironmentContext(env.ID, RetrievalOptions{Kinds: []string{"observation"}, Query: "users", IncludeSensitive: true}, "owner-sensitivity", "")
+	if len(pack.Items) != 1 {
+		t.Fatalf("included retrieval = %+v", pack.Items)
 	}
 }

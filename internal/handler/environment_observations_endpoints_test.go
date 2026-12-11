@@ -50,7 +50,7 @@ func TestObservationEndpointsRequireMembershipAndStayEnvironmentScoped(t *testin
 	if _, err := f.db.SetEnvironmentMemberRole(env.ID, f.operator.ID, "viewer"); err != nil {
 		t.Fatal(err)
 	}
-	w := serveJSON(t, router, http.MethodGet, base+"/observations", nil)
+	w := serveJSON(t, router, http.MethodGet, base+"/observations?include_sensitive=true", nil)
 	wantStatus(t, w, http.StatusOK, "member environment observations")
 	if !strings.Contains(w.Body.String(), "password_hash") || !strings.Contains(w.Body.String(), `"SECURITY_OBSERVATION"`) {
 		t.Fatalf("body = %s", w.Body.String())

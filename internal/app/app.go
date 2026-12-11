@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"github.com/cloudwego/eino/schema"
@@ -290,6 +291,10 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	if artifactSync <= 0 {
 		artifactSync = time.Second
 	}
+	artifactEncryption, encryptionErr := artifactEncryptionFromConfig(cfg.Agent)
+	if encryptionErr != nil {
+		log.Logger.Warn("artifact encryption configuration is incomplete", zap.Error(encryptionErr))
+	}
 	artifactStore := artifactstream.New(db, artifactstream.Config{
 		Root:            artifactRoot,
 		MaxBytes:        cfg.Agent.EnvironmentArtifactMaxBytes,
@@ -297,6 +302,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		ChunkBytes:      cfg.Agent.EnvironmentArtifactChunkBytes,
 		RetainChunks:    cfg.Agent.EnvironmentArtifactRetainChunks,
 		ProcessMaxBytes: cfg.Agent.EnvironmentArtifactProcessMaxBytes,
+		Encryption:      artifactEncryption,
 	}, log.Logger)
 	if recovered, failed, err := artifactStore.Recover(context.Background()); err != nil {
 		log.Logger.Warn("failed to recover streamed environment artifacts", zap.Error(err))
@@ -1828,6 +1834,12 @@ func setupRoutes(
 		protected.GET("/environments/:id/artifacts/:artifactId/observations", security.RequirePermission("project:read"), projectHandler.ListArtifactObservations)
 		protected.POST("/environments/:id/artifacts/:artifactId/reprocess", security.RequirePermission("project:write"), projectHandler.ReprocessEnvironmentArtifact)
 		protected.GET("/environments/:id/observations", security.RequirePermission("project:read"), projectHandler.ListEnvironmentObservations)
+		protected.POST("/environments/:id/observations/:observationId/review", security.RequirePermission("project:write"), projectHandler.ReviewEnvironmentObservation)
+		protected.GET("/environments/:id/observations/:observationId/reviews", security.RequirePermission("project:read"), projectHandler.ListObservationReviews)
+		protected.GET("/environments/:id/observation-policy", security.RequirePermission("project:read"), projectHandler.GetObservationPolicy)
+		protected.PUT("/environments/:id/observation-policy", security.RequirePermission("project:write"), projectHandler.PutObservationPolicy)
+		protected.GET("/environments/:id/knowledge-links", security.RequirePermission("project:read"), projectHandler.ListKnowledgeLinks)
+		protected.POST("/environments/:id/knowledge-links", security.RequirePermission("project:write"), projectHandler.CreateKnowledgeLink)
 		protected.GET("/environments/:id/attack-chain", security.RequirePermission("project:read"), projectHandler.ListEnvironmentAttackChain)
 		protected.GET("/environments/:id/facts", security.RequirePermission("project:read"), projectHandler.ListEnvironmentFacts)
 		protected.GET("/environments/:id/activity", security.RequirePermission("project:read"), projectHandler.ListEnvironmentActivity)
@@ -2945,4 +2957,56 @@ func normalizeCORSOrigin(raw string) (string, bool) {
 		return "", false
 	}
 	return strings.ToLower(parsed.Scheme) + "://" + strings.ToLower(parsed.Host), true
+}
+
+// artifactEncryptionFromConfig builds the artifact keyring from YAML and
+// environment overrides. VERITYSEC_ARTIFACT_ENCRYPTION_KEYS accepts
+// id=base64 pairs separated by commas or semicolons; a single
+// VERITYSEC_ARTIFACT_ENCRYPTION_KEY is also accepted. Invalid keys are reported
+// by artifactstream.New, which then falls back to plaintext.
+func artifactEncryptionFromConfig(agentCfg config.AgentConfig) (artifactstream.Encryption, error) {
+	out := artifactstream.Encryption{
+		Keys:        map[string][]byte{},
+		ActiveKeyID: strings.TrimSpace(agentCfg.EnvironmentArtifactEncryptionKeyID),
+	}
+	var firstErr error
+	decode := func(id, encoded string) {
+		key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("artifact encryption key %q: %w", id, err)
+			}
+			return
+		}
+		out.Keys[id] = key
+	}
+	for id, encoded := range agentCfg.EnvironmentArtifactEncryptionKeys {
+		decode(id, encoded)
+	}
+	if id := strings.TrimSpace(os.Getenv("VERITYSEC_ARTIFACT_ENCRYPTION_KEY_ID")); id != "" {
+		out.ActiveKeyID = id
+	}
+	if encoded := strings.TrimSpace(os.Getenv("VERITYSEC_ARTIFACT_ENCRYPTION_KEY")); encoded != "" {
+		id := out.ActiveKeyID
+		if id == "" {
+			id = "v1"
+		}
+		decode(id, encoded)
+	}
+	for _, pair := range strings.FieldsFunc(os.Getenv("VERITYSEC_ARTIFACT_ENCRYPTION_KEYS"), func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n'
+	}) {
+		id, encoded, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("artifact encryption pair %q is not id=base64", pair)
+			}
+			continue
+		}
+		decode(strings.TrimSpace(id), encoded)
+	}
+	if len(out.Keys) == 0 {
+		return artifactstream.Encryption{}, firstErr
+	}
+	return out, firstErr
 }

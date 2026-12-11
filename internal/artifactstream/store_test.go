@@ -282,7 +282,7 @@ func TestRecoverLinksObjectRenamedBeforeCompletionRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chunks := listChunkFiles(filepath.Join(dirAbs, chunksDir))
+	chunks := listChunkFiles(filepath.Join(dirAbs, chunksDir), Encryption{})
 	if len(chunks) != 1 {
 		t.Fatalf("chunks = %d", len(chunks))
 	}

@@ -88,13 +88,15 @@ type NewEnvironmentObservation struct {
 
 // ObservationFilter narrows an observation listing.
 type ObservationFilter struct {
-	ArtifactID     string
-	Type           string
-	Status         string
-	EpistemicState string
-	Query          string
-	Limit          int
-	IncludeClosed  bool
+	ArtifactID       string
+	Type             string
+	Status           string
+	EpistemicState   string
+	Query            string
+	Limit            int
+	IncludeClosed    bool
+	ExcludeSensitive bool
+	ExcludeInferred  bool
 }
 
 func (db *DB) initEnvironmentObservations() error {
@@ -180,7 +182,6 @@ func normalizeObservation(o NewEnvironmentObservation) (NewEnvironmentObservatio
 		EnvironmentArtifactSensitivitySensitive, EnvironmentArtifactSensitivitySecret,
 		EnvironmentArtifactSensitivityRestricted:
 	case "":
-		o.Sensitivity = EnvironmentArtifactSensitivityInternal
 	default:
 		o.Sensitivity = EnvironmentArtifactSensitivityInternal
 	}
@@ -232,6 +233,9 @@ func (db *DB) InsertArtifactObservations(environmentID, artifactID, executionID,
 		sensitivity := o.Sensitivity
 		if sensitivity == "" {
 			sensitivity = artifact.Sensitivity
+		}
+		if sensitivity == "" {
+			sensitivity = EnvironmentArtifactSensitivityInternal
 		}
 		res, ierr := tx.Exec(`INSERT OR IGNORE INTO environment_artifact_observations
 			(id, artifact_id, environment_id, execution_id, observation_type, subject, predicate, object, confidence,
@@ -316,6 +320,14 @@ func (db *DB) ListEnvironmentObservations(environmentID string, f ObservationFil
 		query += ` AND status=?`
 		args = append(args, ObservationStatusActive)
 	}
+	if f.ExcludeSensitive {
+		query += ` AND sensitivity NOT IN (?, ?)`
+		args = append(args, EnvironmentArtifactSensitivitySecret, EnvironmentArtifactSensitivityRestricted)
+	}
+	if f.ExcludeInferred {
+		query += ` AND epistemic_state<>?`
+		args = append(args, EpistemicInferred)
+	}
 	if v := strings.TrimSpace(f.Query); v != "" {
 		like := "%" + strings.ToLower(v) + "%"
 		query += ` AND (lower(subject) LIKE ? OR lower(predicate) LIKE ? OR lower(object) LIKE ?)`
@@ -351,7 +363,7 @@ func (db *DB) GetEnvironmentObservation(environmentID, id string) (*EnvironmentO
 
 // CountEnvironmentObservations returns counts by type for an environment,
 // counting only active observations unless includeClosed is set.
-func (db *DB) CountEnvironmentObservations(environmentID string, includeClosed bool) (map[string]int, error) {
+func (db *DB) CountEnvironmentObservations(environmentID string, includeClosed, includeSensitive bool) (map[string]int, error) {
 	query := `SELECT observation_type, COUNT(*) FROM environment_artifact_observations WHERE environment_id=?`
 	if !includeClosed {
 		query += ` AND status='` + ObservationStatusActive + `'`

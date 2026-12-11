@@ -864,7 +864,7 @@
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/attack-chain'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/members'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/artifacts?limit=10'),
-                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/observations?limit=10')
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/observations?limit=10&include_sensitive=true')
             ]);
             if (seq !== requestSeq) return;
             showContent();

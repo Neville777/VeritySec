@@ -7,6 +7,7 @@ import (
 
 	"veritysec/internal/artifactstream"
 	"veritysec/internal/database"
+	"veritysec/internal/security"
 
 	"github.com/gin-gonic/gin"
 )
@@ -24,13 +25,23 @@ func (h *ProjectHandler) ListEnvironmentObservations(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": reason})
 		return
 	}
+	session, _ := security.CurrentSession(c)
+	access, err := h.db.ObservationAccess(env.ID, session.UserID, session.Scope)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	includeSensitive := requestBool(c, "include_sensitive") && access.CanSensitive
+	includeInferred := !requestBool(c, "exclude_inferred") && access.CanInferred
 	filter := database.ObservationFilter{
-		ArtifactID:     strings.TrimSpace(c.Query("artifact_id")),
-		Type:           strings.TrimSpace(c.Query("type")),
-		Status:         strings.TrimSpace(c.Query("status")),
-		EpistemicState: strings.TrimSpace(c.Query("state")),
-		Query:          strings.TrimSpace(c.Query("query")),
-		IncludeClosed:  c.Query("include_closed") == "true",
+		ArtifactID:       strings.TrimSpace(c.Query("artifact_id")),
+		Type:             strings.TrimSpace(c.Query("type")),
+		Status:           strings.TrimSpace(c.Query("status")),
+		EpistemicState:   strings.TrimSpace(c.Query("state")),
+		Query:            strings.TrimSpace(c.Query("query")),
+		IncludeClosed:    c.Query("include_closed") == "true",
+		ExcludeSensitive: !includeSensitive,
+		ExcludeInferred:  !includeInferred,
 	}
 	filter.Limit, _ = strconv.Atoi(c.Query("limit"))
 	if filter.ArtifactID != "" {
@@ -48,8 +59,10 @@ func (h *ProjectHandler) ListEnvironmentObservations(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	counts, _ := h.db.CountEnvironmentObservations(env.ID, false)
-	c.JSON(http.StatusOK, gin.H{"observations": rows, "counts": counts})
+	counts, _ := h.db.CountEnvironmentObservations(env.ID, false, includeSensitive)
+	c.JSON(http.StatusOK, gin.H{"observations": rows, "counts": counts,
+		"access": gin.H{"sensitive": includeSensitive, "inferred": includeInferred,
+			"sensitive_mode": access.Policy.SensitiveMode, "inferred_mode": access.Policy.InferredMode}})
 }
 
 // ListArtifactObservations GET /api/environments/:id/artifacts/:artifactId/observations
@@ -58,7 +71,16 @@ func (h *ProjectHandler) ListArtifactObservations(c *gin.Context) {
 	if !ok {
 		return
 	}
-	rows, err := h.db.ListEnvironmentObservations(a.EnvironmentID, database.ObservationFilter{ArtifactID: a.ID, IncludeClosed: true, Limit: 500})
+	session, _ := security.CurrentSession(c)
+	access, err := h.db.ObservationAccess(a.EnvironmentID, session.UserID, session.Scope)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	rows, err := h.db.ListEnvironmentObservations(a.EnvironmentID, database.ObservationFilter{
+		ArtifactID: a.ID, IncludeClosed: true, Limit: 500,
+		ExcludeSensitive: !access.CanSensitive, ExcludeInferred: !access.CanInferred,
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -109,4 +131,9 @@ func (h *ProjectHandler) ReprocessEnvironmentArtifact(c *gin.Context) {
 	}
 	runs, _ := h.db.ListEnvironmentArtifactProcessing(a.ID)
 	c.JSON(http.StatusAccepted, gin.H{"artifact_id": a.ID, "processor": processor, "parser_version": version, "processing": runs})
+}
+
+func requestBool(c *gin.Context, key string) bool {
+	v := strings.ToLower(strings.TrimSpace(c.Query(key)))
+	return v == "1" || v == "true"
 }

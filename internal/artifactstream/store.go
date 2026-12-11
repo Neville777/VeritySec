@@ -60,6 +60,9 @@ type Config struct {
 	RetainChunks bool
 	// ProcessMaxBytes bounds how much content a parser reads (default 32 MiB).
 	ProcessMaxBytes int64
+	// Encryption enables transparent at-rest encryption for new chunks and
+	// objects. An empty keyring leaves files plaintext.
+	Encryption Encryption
 }
 
 // Store owns the artifact root and the database rows that describe it.
@@ -67,6 +70,7 @@ type Store struct {
 	cfg    Config
 	db     *database.DB
 	logger *zap.Logger
+	enc    Encryption
 }
 
 // New creates a stream store. A nil db makes NewSink return nil (durability is
@@ -95,7 +99,14 @@ func New(db *database.DB, cfg Config, logger *zap.Logger) *Store {
 	if cfg.ProcessMaxBytes <= 0 {
 		cfg.ProcessMaxBytes = 32 << 20
 	}
-	return &Store{cfg: cfg, db: db, logger: logger}
+	enc, err := cfg.Encryption.normalized()
+	if err != nil {
+		if logger != nil {
+			logger.Error("artifact encryption is misconfigured; artifacts will be stored as plaintext", zap.Error(err))
+		}
+		enc = Encryption{}
+	}
+	return &Store{cfg: cfg, db: db, logger: logger, enc: enc}
 }
 
 // Root returns the absolute artifact root (best effort).
@@ -300,10 +311,12 @@ func (s *Store) CaptureBytes(ctx context.Context, toolName, title string, data [
 }
 
 type segment struct {
-	abs    string
-	size   int64
-	sha256 string
-	sealed bool
+	abs        string
+	size       int64
+	storedSize int64
+	sha256     string
+	sealed     bool
+	untagged   bool
 }
 
 // Writer is one in-flight artifact stream. It never fails the tool pipe: write
@@ -319,6 +332,7 @@ type Writer struct {
 
 	mu          sync.Mutex
 	file        *os.File
+	data        *encryptingFile
 	seq         int
 	chunkOffset int64
 	chunkBytes  int64
@@ -354,7 +368,14 @@ func (w *Writer) openChunkLocked() error {
 	if err != nil {
 		return err
 	}
+	data, err := newEncryptingFile(f, w.store.enc)
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(abs)
+		return err
+	}
 	w.file = f
+	w.data = data
 	return nil
 }
 
@@ -405,7 +426,7 @@ func (w *Writer) Write(p []byte) (int, error) {
 		if writeLen > capacity {
 			writeLen = capacity
 		}
-		n, err := w.file.Write(p[:writeLen])
+		n, err := w.data.Write(p[:writeLen])
 		if n > 0 {
 			w.chunkBytes += int64(n)
 			w.received += int64(n)
@@ -439,6 +460,14 @@ func (w *Writer) sealChunkLocked() error {
 	if err != nil {
 		return err
 	}
+	if w.data != nil {
+		if err := w.data.Seal(); err != nil {
+			return err
+		}
+		if err := w.data.Finish(); err != nil {
+			return err
+		}
+	}
 	if err := w.file.Sync(); err != nil {
 		return err
 	}
@@ -446,9 +475,14 @@ func (w *Writer) sealChunkLocked() error {
 		return err
 	}
 	w.file = nil
+	w.data = nil
 	sum, err := hashFile(abs)
 	if err != nil {
 		return err
+	}
+	st, serr := os.Stat(abs)
+	if serr != nil {
+		return serr
 	}
 	size := w.chunkBytes
 	chunk := &database.EnvironmentArtifactChunk{
@@ -464,7 +498,7 @@ func (w *Writer) sealChunkLocked() error {
 	if err := w.store.db.AppendEnvironmentArtifactChunk(chunk); err != nil {
 		return err
 	}
-	w.sealed = append(w.sealed, segment{abs: abs, size: size, sha256: sum, sealed: true})
+	w.sealed = append(w.sealed, segment{abs: abs, size: size, storedSize: st.Size(), sha256: sum, sealed: true})
 	w.sealedBytes += size
 	w.chunkOffset += size
 	w.chunkBytes = 0
@@ -625,6 +659,7 @@ func (w *Writer) Abandon() {
 		_ = w.file.Sync()
 		_ = w.file.Close()
 		w.file = nil
+		w.data = nil
 	}
 }
 
@@ -652,32 +687,60 @@ func (s *Store) buildObject(envID string, segs []segment) (sha, objectRel string
 	if err != nil {
 		return "", "", 0, false, err
 	}
+	encOut, err := newEncryptingFile(out, s.enc)
+	if err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpAbs)
+		return "", "", 0, false, err
+	}
 	h := sha256.New()
 	for _, seg := range segs {
 		st, serr := os.Stat(seg.abs)
-		if serr != nil || st.Size() != seg.size {
+		stored := seg.storedSize
+		if stored == 0 {
+			stored = seg.size
+		}
+		if serr != nil || st.Size() != stored {
 			_ = out.Close()
 			_ = os.Remove(tmpAbs)
 			return "", "", 0, false, fmt.Errorf("segment %s is missing or changed size", seg.abs)
 		}
-		in, oerr := os.Open(seg.abs)
+		in, oerr := openEncryptionFileReaderMode(seg.abs, s.enc, seg.untagged)
 		if oerr != nil {
 			_ = out.Close()
 			_ = os.Remove(tmpAbs)
 			return "", "", 0, false, oerr
 		}
-		ch := sha256.New()
-		_, cerr := io.Copy(io.MultiWriter(out, h), io.TeeReader(in, ch))
+		if in.Size() != seg.size {
+			_ = in.Close()
+			_ = out.Close()
+			_ = os.Remove(tmpAbs)
+			return "", "", 0, false, fmt.Errorf("segment %s has an unexpected plaintext size", seg.abs)
+		}
+		_, cerr := io.Copy(io.MultiWriter(encOut, h), io.NewSectionReader(in, 0, in.Size()))
 		_ = in.Close()
 		if cerr != nil {
 			_ = out.Close()
 			_ = os.Remove(tmpAbs)
 			return "", "", 0, false, cerr
 		}
-		if seg.sealed && seg.sha256 != "" && hex.EncodeToString(ch.Sum(nil)) != seg.sha256 {
-			mismatch = true
+		if seg.sealed && seg.sha256 != "" {
+			sum, herr := hashFile(seg.abs)
+			if herr != nil || sum != seg.sha256 {
+				mismatch = true
+			}
 		}
 		size += seg.size
+	}
+	if err := encOut.Seal(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpAbs)
+		return "", "", 0, mismatch, err
+	}
+	if err := encOut.Finish(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpAbs)
+		return "", "", 0, mismatch, err
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
@@ -751,23 +814,23 @@ func (s *Store) recoverArtifact(a *database.EnvironmentArtifact) bool {
 		if e != nil {
 			break
 		}
-		st, e := os.Stat(abs)
-		if e != nil || !st.Mode().IsRegular() || st.Size() != c.SizeBytes {
+		info, e := inspectEncryptionFile(abs)
+		if e != nil || info.plainSize != c.SizeBytes {
 			break
 		}
 		sum, e := hashFile(abs)
 		if e != nil || sum != c.SHA256 {
 			break
 		}
-		segs = append(segs, segment{abs: abs, size: c.SizeBytes, sha256: c.SHA256, sealed: true})
+		segs = append(segs, segment{abs: abs, size: c.SizeBytes, storedSize: info.storedSize, sha256: c.SHA256, sealed: true})
 	}
 	unsealed := 0
 	if isDir {
-		for _, f := range listChunkFiles(filepath.Join(dirAbs, chunksDir)) {
+		for _, f := range listChunkFiles(filepath.Join(dirAbs, chunksDir), s.enc) {
 			if f.seq < len(sealed) || f.size <= 0 {
 				continue
 			}
-			segs = append(segs, segment{abs: f.abs, size: f.size})
+			segs = append(segs, segment{abs: f.abs, size: f.size, storedSize: f.storedSize, untagged: f.untagged})
 			unsealed++
 		}
 	}
@@ -777,7 +840,7 @@ func (s *Store) recoverArtifact(a *database.EnvironmentArtifact) bool {
 			_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "consolidate recovered chunks: "+err.Error())
 			return false
 		}
-		head, _ := readHead(segs[0].abs, headSniffBytes)
+		head, _ := s.readArtifactHead(segs[0].abs, headSniffBytes)
 		kind, format, contentType := ClassifyArtifact(head, a.ToolName, a.Title)
 		sensitivity := sensitivityFor(kind, format, a.Title, head)
 		note := "recovered after restart; stream ended without a completion record"
@@ -835,7 +898,7 @@ func (s *Store) linkStagedObject(a *database.EnvironmentArtifact) bool {
 	}
 	kind, format, contentType := a.Kind, a.Format, a.ContentType
 	if kind == "" || kind == database.EnvironmentArtifactKindUnknown {
-		head, _ := readHead(objAbs, headSniffBytes)
+		head, _ := s.readArtifactHead(objAbs, headSniffBytes)
 		kind, format, contentType = ClassifyArtifact(head, a.ToolName, a.Title)
 	}
 	sensitivity := a.Sensitivity
@@ -847,33 +910,16 @@ func (s *Store) linkStagedObject(a *database.EnvironmentArtifact) bool {
 }
 
 func (s *Store) recoverLegacyFile(a *database.EnvironmentArtifact, abs string, size int64) bool {
-	sum, err := hashFile(abs)
+	sha, objectRel, storedSize, _, err := s.buildObject(a.EnvironmentID, []segment{{abs: abs, size: size, storedSize: size}})
 	if err != nil {
-		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "hash stream file: "+err.Error())
+		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "promote recovered file: "+err.Error())
 		return false
 	}
-	head, _ := readHead(abs, headSniffBytes)
+	head, _ := s.readArtifactHead(abs, headSniffBytes)
 	kind, format, contentType := ClassifyArtifact(head, a.ToolName, a.Title)
 	sensitivity := sensitivityFor(kind, format, a.Title, head)
-	objectRel := objectPath(a.EnvironmentID, sum)
-	objectAbs, perr := s.abs(objectRel)
-	if perr != nil {
-		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "resolve object path: "+perr.Error())
-		return false
-	}
-	if merr := os.MkdirAll(filepath.Dir(objectAbs), 0o700); merr != nil {
-		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "create object directory: "+merr.Error())
-		return false
-	}
-	if _, statErr := os.Stat(objectAbs); statErr == nil {
-		_ = os.Remove(abs)
-	} else if rerr := os.Rename(abs, objectAbs); rerr != nil {
-		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "promote recovered file: "+rerr.Error())
-		return false
-	} else {
-		syncDir(filepath.Dir(objectAbs))
-	}
-	if ferr := s.db.FinishEnvironmentArtifact(a.ID, sum, objectRel, kind, format, sensitivity, contentType, database.EnvironmentArtifactPartial, "recovered after restart; stream ended without a completion record", size, false); ferr != nil {
+	_ = os.Remove(abs)
+	if ferr := s.db.FinishEnvironmentArtifact(a.ID, sha, objectRel, kind, format, sensitivity, contentType, database.EnvironmentArtifactPartial, "recovered after restart; stream ended without a completion record", storedSize, false); ferr != nil {
 		return false
 	}
 	if proc := processorFor(format); proc != "" {
@@ -883,12 +929,14 @@ func (s *Store) recoverLegacyFile(a *database.EnvironmentArtifact, abs string, s
 }
 
 type chunkFile struct {
-	seq  int
-	abs  string
-	size int64
+	seq        int
+	abs        string
+	size       int64
+	storedSize int64
+	untagged   bool
 }
 
-func listChunkFiles(dir string) []chunkFile {
+func listChunkFiles(dir string, enc Encryption) []chunkFile {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -903,20 +951,54 @@ func listChunkFiles(dir string) []chunkFile {
 		if err != nil {
 			continue
 		}
-		info, ierr := e.Info()
-		if ierr != nil {
+		full := filepath.Join(dir, name)
+		encInfo, eerr := inspectEncryptionFile(full)
+		if eerr != nil || encInfo.plainSize <= 0 {
 			continue
 		}
-		out = append(out, chunkFile{seq: seq, abs: filepath.Join(dir, name), size: info.Size()})
+		untagged := false
+		if encInfo.tagged {
+			r, rerr := openEncryptionFileReaderMode(full, enc, false)
+			if rerr == nil {
+				_, rerr = io.Copy(io.Discard, io.NewSectionReader(r, 0, r.Size()))
+				_ = r.Close()
+				if rerr != nil {
+					encInfo.plainSize = encInfo.storedSize - int64(len(encInfo.header))
+					untagged = true
+				}
+			}
+		}
+		out = append(out, chunkFile{seq: seq, abs: full, size: encInfo.plainSize, storedSize: encInfo.storedSize, untagged: untagged})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
 	return out
 }
 
+type contentFile interface {
+	io.ReaderAt
+	io.Closer
+	Size() int64
+	ModTime() time.Time
+	Name() string
+}
+
+type plainFile struct {
+	f    *os.File
+	size int64
+	mod  time.Time
+	name string
+}
+
+func (p *plainFile) ReadAt(b []byte, off int64) (int, error) { return p.f.ReadAt(b, off) }
+func (p *plainFile) Close() error                            { return p.f.Close() }
+func (p *plainFile) Size() int64                             { return p.size }
+func (p *plainFile) ModTime() time.Time                      { return p.mod }
+func (p *plainFile) Name() string                            { return p.name }
+
 // Content serves an artifact as one readable stream whether it is a finalized
-// object or a set of live chunks.
+// object or a set of live chunks, decrypting at rest content transparently.
 type Content struct {
-	files   []*os.File
+	files   []contentFile
 	offsets []int64
 	sizes   []int64
 	size    int64
@@ -925,8 +1007,8 @@ type Content struct {
 	name    string
 }
 
-func newFileContent(f *os.File, st os.FileInfo) *Content {
-	return &Content{files: []*os.File{f}, offsets: []int64{0}, sizes: []int64{st.Size()}, size: st.Size(), mod: st.ModTime(), name: f.Name()}
+func newFileContent(f contentFile) *Content {
+	return &Content{files: []contentFile{f}, offsets: []int64{0}, sizes: []int64{f.Size()}, size: f.Size(), mod: f.ModTime(), name: f.Name()}
 }
 
 func (c *Content) Name() string       { return c.name }
@@ -1027,54 +1109,49 @@ func (s *Store) Open(a *database.EnvironmentArtifact) (*Content, error) {
 	}
 	st, err := os.Stat(abs)
 	if err == nil && st.Mode().IsRegular() {
-		f, oerr := os.Open(abs)
+		f, oerr := openEncryptionFileReader(abs, s.enc)
 		if oerr != nil {
 			return nil, oerr
 		}
-		return newFileContent(f, st), nil
+		return newFileContent(f), nil
 	}
 	if err == nil && st.IsDir() {
-		chunks := listChunkFiles(filepath.Join(abs, chunksDir))
+		chunks := listChunkFiles(filepath.Join(abs, chunksDir), s.enc)
 		if len(chunks) > 0 {
-			return openChunkContent(chunks)
+			return openChunkContent(chunks, s.enc)
 		}
 	}
 	if a.ObjectPath != "" {
 		if objAbs, oerr := s.abs(a.ObjectPath); oerr == nil {
 			if ost, serr := os.Stat(objAbs); serr == nil && ost.Mode().IsRegular() {
-				f, ferr := os.Open(objAbs)
+				f, ferr := openEncryptionFileReader(objAbs, s.enc)
 				if ferr != nil {
 					return nil, ferr
 				}
-				return newFileContent(f, ost), nil
+				_ = ost
+				return newFileContent(f), nil
 			}
 		}
 	}
 	return nil, os.ErrNotExist
 }
 
-func openChunkContent(chunks []chunkFile) (*Content, error) {
+func openChunkContent(chunks []chunkFile, enc Encryption) (*Content, error) {
 	c := &Content{name: chunks[0].abs}
 	var off int64
 	for _, ch := range chunks {
 		if ch.size <= 0 {
 			continue
 		}
-		f, err := os.Open(ch.abs)
+		f, err := openEncryptionFileReader(ch.abs, enc)
 		if err != nil {
 			_ = c.Close()
 			return nil, err
 		}
-		st, serr := f.Stat()
-		if serr != nil {
-			_ = f.Close()
-			_ = c.Close()
-			return nil, serr
-		}
 		c.files = append(c.files, f)
 		c.offsets = append(c.offsets, off)
-		c.sizes = append(c.sizes, st.Size())
-		off += st.Size()
+		c.sizes = append(c.sizes, f.Size())
+		off += f.Size()
 	}
 	if len(c.files) == 0 {
 		return nil, os.ErrNotExist
@@ -1164,6 +1241,25 @@ func readHead(path string, n int) ([]byte, error) {
 	buf := make([]byte, n)
 	read, err := io.ReadFull(f, buf)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return buf[:read], nil
+}
+
+// readArtifactHead returns a plaintext prefix whether the file is encrypted or
+// legacy plaintext. Classification must never inspect ciphertext.
+func (s *Store) readArtifactHead(path string, n int) ([]byte, error) {
+	r, err := openEncryptionFileReader(path, s.enc)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	if int64(n) > r.Size() {
+		n = int(r.Size())
+	}
+	buf := make([]byte, n)
+	read, err := r.ReadAt(buf, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
 	return buf[:read], nil
