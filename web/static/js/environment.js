@@ -181,9 +181,66 @@
             if (item.status === 'blocked') {
                 addWorkAction(actions, 'Unblock', function () { return workAction(item.id, 'unblock', { reason: 'unblocked from the environment panel', conversation_id: cid }, true); });
             }
+            var timeline = addWorkTimeline(row);
+            addWorkAction(actions, 'Timeline', function () { return toggleWorkTimeline(timeline, item.id); });
             if (actions.childNodes.length) row.appendChild(actions);
             el.appendChild(row);
         });
+    }
+
+    function addWorkTimeline(row) {
+        var el = document.createElement('div');
+        el.className = 'environment-work-events';
+        el.style.display = 'none';
+        row.appendChild(el);
+        return el;
+    }
+
+    async function toggleWorkTimeline(el, itemID) {
+        if (!lastEnvironment || !el) return;
+        if (el.dataset.loaded === '1') {
+            el.style.display = el.style.display === 'none' ? '' : 'none';
+            return;
+        }
+        el.textContent = '';
+        var loading = document.createElement('span');
+        loading.className = 'environment-panel-muted';
+        loading.textContent = 'Loading timeline…';
+        el.appendChild(loading);
+        el.style.display = '';
+        try {
+            var data = await getJSON('/api/environments/' + encodeURIComponent(lastEnvironment.id) + '/work-items/' + encodeURIComponent(itemID));
+            el.textContent = '';
+            var events = (data && data.events) || [];
+            if (!events.length) {
+                var none = document.createElement('span');
+                none.className = 'environment-panel-muted';
+                none.textContent = 'No events recorded.';
+                el.appendChild(none);
+            }
+            events.forEach(function (event) {
+                var line = document.createElement('div');
+                line.className = 'environment-work-event';
+                var parts = [event.event_type || 'event'];
+                if (event.actor) parts.push(event.actor);
+                if (event.conversation_id) parts.push('chat ' + event.conversation_id.slice(0, 8));
+                if (event.created_at) parts.push(new Date(event.created_at).toLocaleString());
+                line.textContent = parts.join(' · ');
+                if (event.detail_json && event.detail_json !== '{}') {
+                    var detail = document.createElement('small');
+                    detail.textContent = ' ' + String(event.detail_json).slice(0, 180);
+                    line.appendChild(detail);
+                }
+                el.appendChild(line);
+            });
+            el.dataset.loaded = '1';
+        } catch (err) {
+            el.textContent = '';
+            var fail = document.createElement('span');
+            fail.className = 'environment-panel-muted';
+            fail.textContent = 'Timeline unavailable: ' + err.message;
+            el.appendChild(fail);
+        }
     }
 
     function addWorkAction(parent, label, handler) {

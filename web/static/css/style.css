@@ -48254,6 +48254,9 @@ html[data-theme="light"] {
 .environment-policy-row input, .environment-policy-row select { padding: 6px 8px; border: 1px solid #d7dee7; border-radius: 6px; background: #fff; font-size: 12px; width: 120px; }
 .environment-policy-row button, .environment-approval-actions button { padding: 6px 10px; border-radius: 6px; border: 1px solid #2f6fed; background: #2f6fed; color: #fff; font-size: 12px; cursor: pointer; }
 .environment-approval-actions { display: flex; gap: 6px; margin-top: 4px; }
+.environment-work-events { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; border-left: 2px solid #dbe4f5; padding-left: 8px; }
+.environment-work-event { font-size: 11px; color: var(--text-secondary, #6b7280); word-break: break-word; }
+.environment-work-event small { color: var(--text-secondary, #6b7280); opacity: 0.85; }
 .environment-approval-actions button.secondary { background: #fff; color: #2f6fed; }
 .environment-capability-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .environment-capability-form input { padding: 6px 8px; border: 1px solid #d7dee7; border-radius: 6px; background: #fff; font-size: 12px; min-width: 120px; }

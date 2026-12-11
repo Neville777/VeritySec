@@ -610,13 +610,22 @@ func placeholders(n int) string {
 
 // ReclaimExpiredWorkItems returns crashed workers' claims to the open queue.
 func (db *DB) ReclaimExpiredWorkItems(environmentID, actor, conversationID string) error {
+	_, err := db.reclaimExpiredWorkItems(environmentID, actor, conversationID)
+	return err
+}
+
+func (db *DB) reclaimExpiredWorkItems(environmentID, actor, conversationID string) (int, error) {
 	environmentID = strings.TrimSpace(environmentID)
+	if environmentID == "" {
+		return 0, nil
+	}
 	now := time.Now().UTC()
+	deadline := formatSQLiteUTC(now)
 	rows, err := db.Query(`SELECT id, objective_id, claimed_by, claimed_by_conversation FROM environment_work_items
 		WHERE environment_id=? AND status='claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`,
-		environmentID, formatSQLiteUTC(now))
+		environmentID, deadline)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	type expired struct{ id, objectiveID, claimedBy, chat string }
 	var list []expired
@@ -624,25 +633,64 @@ func (db *DB) ReclaimExpiredWorkItems(environmentID, actor, conversationID strin
 		var e expired
 		if err := rows.Scan(&e.id, &e.objectiveID, &e.claimedBy, &e.chat); err != nil {
 			rows.Close()
-			return err
+			return 0, err
 		}
 		list = append(list, e)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	reclaimed := 0
 	for _, e := range list {
 		res, err := db.Exec(`UPDATE environment_work_items SET status='open', claimed_by='', claimed_by_conversation='',
 			lease_expires_at=NULL, updated_at=?, version=version+1
 			WHERE environment_id=? AND id=? AND status='claimed' AND lease_expires_at < ?`,
-			now, environmentID, e.id, formatSQLiteUTC(now))
+			now, environmentID, e.id, deadline)
 		if err != nil {
-			return err
+			return reclaimed, err
 		}
 		if n, _ := res.RowsAffected(); n == 1 {
+			reclaimed++
 			_ = db.insertWorkEvent(db, environmentID, e.id, e.objectiveID, "work.lease_expired", actor, conversationID,
 				map[string]string{"previous_worker": e.claimedBy, "previous_conversation": e.chat}, now)
 		}
 	}
-	return nil
+	return reclaimed, nil
+}
+
+// SweepExpiredWorkItems reclaims expired leases in every environment and returns
+// how many items were returned to their queues. It is the background equivalent
+// of the reclaim performed on read; both use the same conditional update, so a
+// sweep racing a claim cannot reclaim a live lease.
+func (db *DB) SweepExpiredWorkItems() (int, error) {
+	rows, err := db.Query(`SELECT DISTINCT environment_id FROM environment_work_items
+		WHERE status='claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`, formatSQLiteUTC(time.Now().UTC()))
+	if err != nil {
+		return 0, err
+	}
+	var environments []string
+	for rows.Next() {
+		var environmentID string
+		if err := rows.Scan(&environmentID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		environments = append(environments, environmentID)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, environmentID := range environments {
+		n, err := db.reclaimExpiredWorkItems(environmentID, "system:lease-sweeper", "")
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }
 
 // ClaimEnvironmentWorkItem atomically claims a ready item for one worker and

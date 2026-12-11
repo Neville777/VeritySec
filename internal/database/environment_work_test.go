@@ -198,3 +198,74 @@ func TestEnvironmentWorkItemsAreEnvironmentScoped(t *testing.T) {
 		t.Fatalf("cross-environment claim = %v, want ErrWorkItemNotFound", err)
 	}
 }
+
+func TestSweepExpiredWorkItemsAcrossEnvironments(t *testing.T) {
+	db := newEnvTestDB(t)
+	first, err := db.CreateEnvironment("alice", "sweep-a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := db.CreateEnvironment("bob", "sweep-b", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := db.CreateConversation("sweeper", ConversationCreateMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var items []*EnvironmentWorkItem
+	for _, env := range []*Environment{first, second} {
+		item, err := db.CreateEnvironmentWorkItem(env.ID, CreateWorkItemInput{Title: "expired lease"}, "alice", conversation.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", conversation.ID, 10*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, item)
+	}
+	live, err := db.CreateEnvironmentWorkItem(first.ID, CreateWorkItemInput{Title: "live lease"}, "alice", conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ClaimEnvironmentWorkItem(first.ID, live.ID, "alice", conversation.ID, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	reclaimed, err := db.SweepExpiredWorkItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reclaimed != 2 {
+		t.Fatalf("swept %d items, want 2", reclaimed)
+	}
+	for _, item := range items {
+		loaded, err := db.GetEnvironmentWorkItem(item.EnvironmentID, item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Status != WorkStatusOpen || loaded.LeaseExpiresAt != nil {
+			t.Fatalf("expired item not reclaimed: %+v", loaded)
+		}
+		events, err := db.ListEnvironmentWorkEvents(item.EnvironmentID, item.ID, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, e := range events {
+			if e.EventType == "work.lease_expired" && e.Actor == "system:lease-sweeper" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("sweep did not record its provenance: %+v", events)
+		}
+	}
+	loaded, err := db.GetEnvironmentWorkItem(first.ID, live.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != WorkStatusClaimed {
+		t.Fatalf("live lease was reclaimed: %+v", loaded)
+	}
+}

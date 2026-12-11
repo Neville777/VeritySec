@@ -48,6 +48,11 @@ Key properties:
 - `ClaimEnvironmentWorkItem` is one conditional `UPDATE ... WHERE status='open'`
   so two conversations cannot both claim an item. Claims carry a lease
   (default 30 minutes, maximum 24 hours) and a claim count.
+- An application-level sweeper runs every minute and reclaims expired leases
+  in every environment, recording `work.lease_expired` with actor
+  `system:lease-sweeper`. Read-path reclamation remains as a fallback; both use
+  the same conditional update, so a sweep cannot reclaim a lease that is still
+  live.
 - `requireWorkClaim` ties heartbeat/release/complete/block to the claiming
   conversation and/or worker; a different conversation gets
   `ErrWorkItemWrongClaimer`.
@@ -95,9 +100,10 @@ resolve the environment from the conversation context and go through the same
 tool authorizer (`conversationScopedAccess`); mutations require `project:write`.
 
 UI: one Work memory section inside the existing environment side panel. It
-lists open objectives and work items, shows who holds a claim, and offers
+lists open objectives and work items, shows who holds a claim, offers
 claim/complete/release/block/unblock only when the current conversation is
-allowed to act. It is a view of the environment, not a second chat.
+allowed to act, and expands a per-item event timeline fetched from
+`GET /work-items/:id`. It is a view of the environment, not a second chat.
 
 ## Verification
 
@@ -120,6 +126,11 @@ Passed:
 - `go test ./internal/database ./internal/handler ./internal/app ./internal/mcp/... ./internal/security ./internal/multiagent`
   — all passing (the socket-binding `TestMainServerMuxHTTPRedirectAndHTTPS` was
   skipped in this sandbox).
+- `TestSweepExpiredWorkItemsAcrossEnvironments` — global sweep reclaims
+  expired leases in two environments, leaves a live lease claimed, and records
+  the sweeper's provenance.
+- `TestAppSweeperReclaimsExpiredWorkLeases` — the wired application sweeper
+  reclaims an expired lease and leaves a live one.
 - `go build ./internal/... ./cmd/...`, `go vet` on the touched packages.
 
 Not run in this environment: a live Docker/model run. The sandbox has no
@@ -139,17 +150,16 @@ Implemented:
 
 Partial:
 
-- Lease reclamation runs on list/stats/claim rather than from a background
-  sweeper; a crashed worker's item becomes visible when someone next reads the
-  queue.
 - Retrieval uses substring matching, not embeddings or semantic ranking.
-- The panel shows objectives and work; it does not yet render the per-item
-  event timeline or dependency graph.
+- The panel renders the per-item event timeline on demand; it does not yet
+  draw a dependency graph.
+- The sweeper interval is fixed at one minute (no configuration).
 
 Not implemented:
 
 - Automatic synchronisation between work items and investigations/plan steps.
-- Distributed heartbeats from a scheduler or delegated agents.
+- Distributed heartbeats from a scheduler or delegated agents (the sweeper
+  reclaims leases; it does not keep a live worker's lease alive).
 - Capability-scoped work claims (a claim is not yet bound to a capability
   revision or an execution budget).
 - Model-driven acceptance: two different models continuing one work item from
@@ -158,7 +168,7 @@ Not implemented:
 ## Next
 
 - Bind claims to capability revisions and execution reservations.
-- Add a background lease sweeper and stale-work notifications.
+- Add stale-work notifications (work blocked by a claim that keeps expiring) and a configurable sweep interval.
 - Semantic retrieval with freshness and relevance scoring.
 - Work-to-investigation/plan synchronisation so resuming an investigation
   resumes its work items.

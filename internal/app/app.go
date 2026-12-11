@@ -76,6 +76,8 @@ type App struct {
 	discordCancel      context.CancelFunc        // Discord Gateway cancel function
 	qqCancel           context.CancelFunc        // QQ WebSocket cancel function
 	alertCancel        context.CancelFunc        // vulnerability alert persistent delivery worker
+	workSweepCancel    context.CancelFunc        // expired work-lease sweeper
+	workSweepDone      chan struct{}             // closed when the sweeper exits
 	c2Manager          *c2.Manager               // C2 manager (nil when C2 is not enabled)
 	c2Watchdog         *c2.SessionWatchdog       // C2 session watchdog
 	c2WatchdogCancel   context.CancelFunc        // watchdog cancel function
@@ -739,6 +741,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	alertCtx, alertCancel := context.WithCancel(context.Background())
 	app.alertCancel = alertCancel
 	go robotHandler.RunVulnerabilityAlertWorker(alertCtx)
+	app.startWorkLeaseSweeper()
 
 	// set the vulnerability tool registrar (built-in tool, must be set)
 	vulnerabilityRegistrar := func() error {
@@ -1033,6 +1036,7 @@ func (a *App) RunWithContext(ctx context.Context) error {
 
 // Shutdown shuts down the application
 func (a *App) Shutdown() {
+	a.stopWorkLeaseSweeper()
 	if a.agentHandler != nil {
 		a.agentHandler.ShutdownTasks()
 	}
