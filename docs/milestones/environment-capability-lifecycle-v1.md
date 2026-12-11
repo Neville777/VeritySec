@@ -108,6 +108,7 @@ Activate, Quarantine, Restore, Replace, Revoke) plus a discovery form.
 | Test | Result |
 |---|---|
 | `internal/database/environment_capabilities_test.go` | pass |
+| `internal/app/capability_lifecycle_http_test.go` (real router: login, RBAC, transitions, history, audit) | pass |
 | `internal/app/environment_policy_enforcement_test.go` (lifecycle and approval-revision tests) | pass |
 | `internal/database/environment_policy_test.go` | pass |
 | `internal/app/` (full, excluding the sandbox socket test) | pass |
@@ -155,7 +156,12 @@ Not implemented:
 
 ## Known limitations
 
-- Docker/live-instance verification was not possible in the working sandbox
-  (socket access blocked); the running containers remain on the v1 image.
+- Docker and browser verification were not possible in the working sandbox
+  (the sandbox denies socket syscalls, including localhost). The HTTP surface
+  is instead verified in process through the real router with an in-memory
+  request recorder: login, RBAC, every lifecycle transition, the 409 for an
+  invalid transition, history and audit verification. Still unverified against
+  the rebuilt image: the browser panel and model-driven dispatch.
+- The running containers remain on the v1 image.
 - `TestMainServerMuxHTTPRedirectAndHTTPS` binds a TCP socket and fails with
   `operation not permitted` in the sandbox; unrelated to this milestone.

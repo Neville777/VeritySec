@@ -26,3 +26,8 @@ BASE_URL=http://127.0.0.1:8765 ADMIN_PASS='...' scripts/acceptance/capability_li
 ```
 
 See `docs/milestones/environment-capability-lifecycle-v1.md`.
+
+The same flow (minus the TCP listener) runs as
+`TestCapabilityLifecycleThroughRealRouter` in
+`internal/app/capability_lifecycle_http_test.go`, through the real Gin router
+with login and RBAC, so the routes can be verified without a running server.
