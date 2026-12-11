@@ -75,6 +75,9 @@ func (db *DB) initEnvironments() error {
 	if err := db.initEnvironmentArtifacts(); err != nil {
 		return err
 	}
+	if err := db.initEnvironmentObservations(); err != nil {
+		return err
+	}
 	if err := db.initEnvironmentWork(); err != nil {
 		return err
 	}

@@ -332,11 +332,13 @@ func (h *ProjectHandler) RetrieveEnvironmentContext(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
 	budget, _ := strconv.Atoi(c.DefaultQuery("token_budget", "2000"))
 	opts := database.RetrievalOptions{
-		Purpose:       c.Query("purpose"),
-		Query:         c.Query("q"),
-		Limit:         limit,
-		TokenBudget:   budget,
-		IncludeClosed: c.Query("include_closed") == "1" || c.Query("include_closed") == "true",
+		Purpose:          c.Query("purpose"),
+		Query:            c.Query("q"),
+		Limit:            limit,
+		TokenBudget:      budget,
+		IncludeClosed:    c.Query("include_closed") == "1" || c.Query("include_closed") == "true",
+		IncludeInferred:  c.Query("include_inferred") == "1" || c.Query("include_inferred") == "true",
+		IncludeSensitive: c.Query("include_sensitive") == "1" || c.Query("include_sensitive") == "true",
 	}
 	for _, k := range strings.Split(c.Query("kinds"), ",") {
 		if k = strings.TrimSpace(k); k != "" {

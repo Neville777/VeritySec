@@ -444,16 +444,18 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 
 	mcpServer.RegisterTool(mcp.Tool{
 		Name:             builtin.ToolEnvironmentContext,
-		Description:      "Controlled retrieval from the current environment's persistent memory. Returns token-bounded, provenance-tagged items instead of a transcript dump. Choose kinds (work, objective, investigation, evidence, fact, hypothesis, work_event, activity, capability), an optional substring query, and a token budget. Defaults: all kinds, 20 items, 2000 tokens. The read is audited as context.retrieved.",
+		Description:      "Controlled retrieval from the current environment's persistent memory. Returns token-bounded, provenance-tagged items instead of a transcript dump. Choose kinds (work, objective, investigation, evidence, fact, hypothesis, work_event, activity, capability, observation), an optional substring query, and a token budget. 'observation' returns artifact-derived schema/security facts with artifact provenance; inferred relationships are opt-in. Defaults: all kinds, 20 items, 2000 tokens. The read is audited as context.retrieved.",
 		ShortDescription: "Retrieve bounded environment context with provenance",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"kinds":        map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Kinds to search; defaults to all."},
-				"query":        map[string]interface{}{"type": "string", "description": "Optional substring filter."},
-				"limit":        map[string]interface{}{"type": "integer", "description": "Max candidates (default 20, max 100)."},
-				"token_budget": map[string]interface{}{"type": "integer", "description": "Max estimated tokens (default 2000, max 16000)."},
-				"purpose":      map[string]interface{}{"type": "string", "description": "Why the context is needed; recorded in the audit."},
+				"kinds":             map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Kinds to search; defaults to all."},
+				"query":             map[string]interface{}{"type": "string", "description": "Optional substring filter."},
+				"limit":             map[string]interface{}{"type": "integer", "description": "Max candidates (default 20, max 100)."},
+				"token_budget":      map[string]interface{}{"type": "integer", "description": "Max estimated tokens (default 2000, max 16000)."},
+				"purpose":           map[string]interface{}{"type": "string", "description": "Why the context is needed; recorded in the audit."},
+				"include_inferred":  map[string]interface{}{"type": "boolean", "description": "Include INFERRED observations (default false: OBSERVED and VALIDATED only)."},
+				"include_sensitive": map[string]interface{}{"type": "boolean", "description": "Include observations derived from secret-classified artifacts."},
 			},
 		},
 	}, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
@@ -462,11 +464,13 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 			return textResult("Error: "+err.Error(), true), nil
 		}
 		opts := database.RetrievalOptions{
-			Purpose:     strArg(args, "purpose"),
-			Query:       strArg(args, "query"),
-			Kinds:       stringListArg(args, "kinds"),
-			Limit:       intArg(args, "limit", 0),
-			TokenBudget: intArg(args, "token_budget", 0),
+			Purpose:          strArg(args, "purpose"),
+			Query:            strArg(args, "query"),
+			Kinds:            stringListArg(args, "kinds"),
+			Limit:            intArg(args, "limit", 0),
+			TokenBudget:      intArg(args, "token_budget", 0),
+			IncludeInferred:  boolArg(args, "include_inferred"),
+			IncludeSensitive: boolArg(args, "include_sensitive"),
 		}
 		pack, err := db.RetrieveEnvironmentContext(env.ID, opts, conversationIDUser(ctx), conversationIDFromToolCtx(ctx))
 		if err != nil {

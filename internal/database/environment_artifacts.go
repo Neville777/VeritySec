@@ -510,7 +510,7 @@ func (db *DB) EnqueueEnvironmentArtifactProcessing(artifactID, environmentID, pr
 	_, err := db.Exec(`INSERT OR IGNORE INTO environment_artifact_processing
 		(id, artifact_id, environment_id, processor, processor_version, status, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		"proc-"+artifactID+"-"+processor, artifactID, environmentID, processor, version,
+		"proc-"+artifactID+"-"+processor+"-"+version, artifactID, environmentID, processor, version,
 		EnvironmentArtifactProcessingPending, time.Now().UTC())
 	return err
 }

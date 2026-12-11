@@ -2,6 +2,7 @@ package database
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -37,16 +38,18 @@ type EnvironmentContextPack struct {
 }
 
 type RetrievalOptions struct {
-	Purpose       string
-	Query         string
-	Kinds         []string
-	Limit         int
-	TokenBudget   int
-	IncludeClosed bool
-	Since         time.Time
+	Purpose          string
+	Query            string
+	Kinds            []string
+	Limit            int
+	TokenBudget      int
+	IncludeClosed    bool
+	IncludeInferred  bool
+	IncludeSensitive bool
+	Since            time.Time
 }
 
-var retrievalKinds = []string{"work", "objective", "investigation", "evidence", "fact", "hypothesis", "work_event", "activity", "capability"}
+var retrievalKinds = []string{"work", "objective", "investigation", "evidence", "fact", "hypothesis", "work_event", "activity", "capability", "observation"}
 
 func validRetrievalKinds(kinds []string) (map[string]bool, error) {
 	allowed := map[string]bool{}
@@ -300,6 +303,44 @@ func (db *DB) RetrieveEnvironmentContext(environmentID string, opts RetrievalOpt
 				Summary: strings.TrimSpace(c.Source + " " + c.ImplementationVersion), Provenance: "capability", CreatedAt: c.UpdatedAt})
 		}
 		add("capability", out)
+	}
+
+	if kinds["observation"] {
+		states := "'OBSERVED','VALIDATED'"
+		if opts.IncludeInferred {
+			states += ",'INFERRED'"
+		}
+		q := `SELECT id, artifact_id, subject, predicate, COALESCE(object,''), confidence, epistemic_state, sensitivity, created_at
+			FROM environment_artifact_observations
+			WHERE environment_id=? AND status='active' AND epistemic_state IN (` + states + `)
+			AND (? = '' OR lower(subject) LIKE ? OR lower(predicate) LIKE ? OR lower(object) LIKE ?)`
+		if !opts.IncludeSensitive {
+			q += ` AND sensitivity<>'secret'`
+		}
+		q += ` ORDER BY confidence DESC, created_at DESC LIMIT ?`
+		rows, err := db.Query(q, environmentID, query, like, like, like, limit)
+		if err != nil {
+			return nil, err
+		}
+		var out []RetrievedItem
+		for rows.Next() {
+			var it RetrievedItem
+			var subject, predicate, object, state, sensitivity, created string
+			var confidence float64
+			if err := rows.Scan(&it.ID, &it.Provenance, &subject, &predicate, &object, &confidence, &state, &sensitivity, &created); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			it.Kind = "observation"
+			it.Title = strings.TrimSpace(subject + " " + predicate + " " + object)
+			it.Status = state
+			it.Provenance = "artifact_observation:" + it.Provenance
+			it.Confidence = fmt.Sprintf("%.2f", confidence)
+			it.CreatedAt, _ = parseActivityTime(created)
+			out = append(out, it)
+		}
+		rows.Close()
+		add("observation", out)
 	}
 
 	total := len(candidates)

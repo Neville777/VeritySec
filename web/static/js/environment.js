@@ -213,7 +213,7 @@
         setCount('env-budget', summary.active_budget_tokens || 0);
     }
 
-    function renderBadges(summary, approvals, capabilities, artifactsData) {
+    function renderBadges(summary, approvals, capabilities, artifactsData, observationsData) {
         var s = summary || {};
         var openApprovals = ((approvals && approvals.approvals) || []).filter(function (a) { return a.status === 'pending'; }).length;
         setCount('env-pending', openApprovals);
@@ -224,7 +224,8 @@
         }).length);
         setBadge('environment-work-count', (s.active_investigations || 0) + (s.open_objectives || 0) + (s.open_work_items || 0));
         var artifactCount = ((artifactsData && artifactsData.artifacts) || []).length;
-        setBadge('environment-knowledge-count', artifactCount + (s.evidence_count || 0) + (s.vulnerability_count || 0) + (s.hypothesis_count || 0) + (s.attack_chain_nodes || 0));
+        var observationCount = ((observationsData && observationsData.observations) || []).length;
+        setBadge('environment-knowledge-count', artifactCount + observationCount + (s.evidence_count || 0) + (s.vulnerability_count || 0) + (s.hypothesis_count || 0) + (s.attack_chain_nodes || 0));
         setBadge('environment-system-count', (s.fact_count || 0) + (s.open_engagements || 0));
         setBadge('environment-capabilities-count', capabilityRows.length);
         setBadge('environment-governance-count', openApprovals);
@@ -237,7 +238,7 @@
         primedEnvID = lastEnvironment.id;
         var counts = {};
         counts['environment-section-work'] = (summary.open_objectives || 0) + (summary.active_investigations || 0) + (summary.open_work_items || 0);
-        counts['environment-section-knowledge'] = (summary.evidence_count || 0) + (summary.attack_chain_nodes || 0) + (summary.hypothesis_count || 0) + (summary.vulnerability_count || 0);
+        counts['environment-section-knowledge'] = (summary.evidence_count || 0) + (summary.attack_chain_nodes || 0) + (summary.hypothesis_count || 0) + (summary.vulnerability_count || 0) + ((observationsData && observationsData.observations) || []).length;
         counts['environment-section-system'] = (summary.fact_count || 0) + (summary.open_engagements || 0);
         counts['environment-section-capabilities'] = (capabilityRows || []).length;
         counts['environment-section-governance'] = openApprovals || 0;
@@ -527,6 +528,26 @@
             meta: function (f) { return [{ text: f.category || 'fact' }, { text: f.confidence ? 'confidence ' + f.confidence : '' }, { text: shorten(f.fact_key, 16) }]; },
             tone: function () { return 'ok'; },
             empty: 'No validated facts yet. Facts are the environment’s structured understanding of the system.'
+        });
+    }
+
+    function renderObservations(data) {
+        var rows = (data && data.observations) || [];
+        setCount('env-observations', rows.length);
+        renderList('environment-observations-list', rows, {
+            title: function (o) { return [o.subject, o.predicate, o.object].filter(Boolean).join(' ') || 'Observation'; },
+            meta: function (o) {
+                var tone = o.observation_type === 'SECURITY_OBSERVATION' ? 'danger' : (o.observation_type === 'RELATIONSHIP' ? 'accent' : '');
+                var chips = [
+                    { text: o.observation_type || 'OBSERVATION', tone: tone },
+                    { text: o.epistemic_state || 'OBSERVED', tone: o.epistemic_state === 'INFERRED' ? 'warn' : '' },
+                    { text: 'confidence ' + (o.confidence != null ? Number(o.confidence).toFixed(2) : '?') },
+                    { text: 'artifact ' + shorten(o.artifact_id, 8) }
+                ];
+                if (o.status && o.status !== 'active') chips.push({ text: o.status, tone: 'muted' });
+                return chips;
+            },
+            empty: 'No artifact-derived observations yet. Captured dumps and reports are parsed into schema and security observations.'
         });
     }
 
@@ -842,7 +863,8 @@
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/work-items'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/attack-chain'),
                 getJSON('/api/environments/' + encodeURIComponent(env.id) + '/members'),
-                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/artifacts?limit=10')
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/artifacts?limit=10'),
+                getJSON('/api/environments/' + encodeURIComponent(env.id) + '/observations?limit=10')
             ]);
             if (seq !== requestSeq) return;
             showContent();
@@ -850,7 +872,8 @@
             var policy = (results[5] && results[5].policy) || null;
             renderSummary(env, summary, policy);
             renderPolicyForm(policy);
-            renderBadges(summary, results[6], results[7], results[12]);
+            renderBadges(summary, results[6], results[7], results[12], results[13]);
+            renderObservations(results[13]);
             renderApprovals(results[6]);
             renderCapabilities(results[7]);
             renderObjectives(results[8]);
