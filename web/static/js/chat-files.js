@@ -2365,7 +2365,7 @@ async function refreshChatFilesBadge() {
     var convId = (typeof currentConversationId !== 'undefined' && currentConversationId) ? currentConversationId : '';
     if (!convId) { updateChatFilesBadge(0); return; }
     try {
-        var res = await apiFetch('/api/chat-uploads?pageSize=1&conversation=' + encodeURIComponent(convId) + '&source=upload');
+        var res = await apiFetch('/api/chat-uploads?pageSize=1&conversation=' + encodeURIComponent(convId));
         if (!res || !res.ok) return;
         var data = await res.json();
         updateChatFilesBadge(data.total || 0);
