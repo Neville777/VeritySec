@@ -172,11 +172,11 @@ func assertOriginalRecoverable(t *testing.T, original, clearFile string, msgs []
 	if !strings.Contains(pointer, "<persisted-output>") {
 		t.Fatalf("call-0 should still be a pointer, got %.200q", pointer)
 	}
-	got, _, resolved := resolvePersistedOutput(pointer, 4)
+	got, _, resolved := resolvePersistedOutput(pointer, 4, filepath.Dir(filepath.Dir(clearFile)))
 	if !resolved || got != original {
 		t.Fatalf("pointer does not resolve to original (resolved=%v, %d bytes)", resolved, len(got))
 	}
-	bounded := boundReadFileToolResult(clearFile, got, 1<<20)
+	bounded := boundReadFileToolResult(clearFile, got, 1<<20, filepath.Dir(filepath.Dir(clearFile)))
 	if !strings.Contains(bounded, "Starting Nmap 7.94") || !strings.Contains(bounded, "Nmap done: 1 IP address (1 host up) first") {
 		t.Fatalf("bounded read lost original text: %.200q", bounded)
 	}

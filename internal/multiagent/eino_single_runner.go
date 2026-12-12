@@ -77,6 +77,9 @@ func RunEinoSingleChatModelAgent(
 	if einoErr != nil {
 		return nil, einoErr
 	}
+	// Model-facing file tools (ls/read_file/write_file/edit_file/glob/grep) get a path-confined view;
+	// reduction/plantask/skill internals keep the raw backend.
+	einoFS := confineAgenticFS(einoLoc, appCfg.Agent.WorkspaceRootDir, appCfg.SkillsDir, ma.EinoMiddleware.ReductionRootDir, conversationID, projectID, logger)
 
 	roleProfile := RoleProfileFromContext(ctx)
 	if isLight {
@@ -178,7 +181,7 @@ func RunEinoSingleChatModelAgent(
 	}
 	if einoSkillMW != nil {
 		if einoFSTools && einoLoc != nil {
-			fsMw, fsErr := subAgentAgenticFilesystemMiddleware(ctx, einoLoc, toolInvokeNotify, einoSingleAgentName, conversationID, projectID, ma.EinoMiddleware.ReductionRootDir, toolMaxBytesFromMW(&ma.EinoMiddleware), mcpExecBinder, einoExecBegin, einoExecAppendPartial, einoExecRegisterCancel, einoExecUnregisterCancel, einoExecFinish, agentToolTimeoutMinutes(appCfg), agentToolWaitTimeoutSeconds(appCfg), agentShellNoOutputTimeoutSeconds(appCfg), nil)
+			fsMw, fsErr := subAgentAgenticFilesystemMiddleware(ctx, einoFS, toolInvokeNotify, einoSingleAgentName, conversationID, projectID, ma.EinoMiddleware.ReductionRootDir, toolMaxBytesFromMW(&ma.EinoMiddleware), mcpExecBinder, einoExecBegin, einoExecAppendPartial, einoExecRegisterCancel, einoExecUnregisterCancel, einoExecFinish, agentToolTimeoutMinutes(appCfg), agentToolWaitTimeoutSeconds(appCfg), agentShellNoOutputTimeoutSeconds(appCfg), nil)
 			if fsErr != nil {
 				return nil, fmt.Errorf("eino single filesystem middleware: %w", fsErr)
 			}

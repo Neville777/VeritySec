@@ -16,6 +16,7 @@ import (
 
 	localbk "github.com/cloudwego/eino-ext/adk/backend/local"
 	"github.com/cloudwego/eino/adk"
+	fsbackend "github.com/cloudwego/eino/adk/filesystem"
 	"github.com/cloudwego/eino/adk/middlewares/filesystem"
 	"github.com/cloudwego/eino/adk/middlewares/skill"
 	"github.com/cloudwego/eino/components/tool"
@@ -116,7 +117,7 @@ func compactSkillToolDescription(_ context.Context, skills []skill.FrontMatter) 
 
 func subAgentAgenticFilesystemMiddleware(
 	ctx context.Context,
-	loc *localbk.Local,
+	loc fsbackend.Backend,
 	invokeNotify *einomcp.ToolInvokeNotifyHolder,
 	einoAgentName string,
 	conversationID string,
@@ -288,7 +289,8 @@ func (m *einoAgenticFilesystemToolMiddleware) boundToolResult(toolName, toolCall
 	if strings.EqualFold(strings.TrimSpace(toolName), "read_file") {
 		// read_file is a retrieval tool: the target already exists on disk, so bound it in place
 		// instead of spilling it into a new pointer (which made every re-read create another pointer).
-		return boundReadFileToolResult(readFilePathArg(m.binder.Arguments(toolCallID)), result, m.toolMaxBytes)
+		return boundReadFileToolResult(readFilePathArg(m.binder.Arguments(toolCallID)), result, m.toolMaxBytes,
+			tooloutput.SessionRoot(m.reductionRootDir, m.projectID, m.conversationID))
 	}
 	if len(result) <= m.toolMaxBytes {
 		return result

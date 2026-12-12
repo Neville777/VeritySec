@@ -65,7 +65,12 @@ func persistedOutputPath(content string) (string, bool) {
 // resolvePersistedOutput follows persisted-output pointers to the real content. Clearing an
 // already-spilled tool result stores the pointer itself in clear/<id>, so one read can land on
 // a pointer-of-pointer; resolving here keeps read_file from returning a path instead of content.
-func resolvePersistedOutput(content string, maxHops int) (string, string, bool) {
+//
+// SECURITY: the pointer text is attacker-influenced (a file or scan output can contain a forged
+// "<persisted-output>... saved to: /app/config.yaml" notice), so a pointer target is followed ONLY
+// when it resolves, after symlinks, inside pointerRoot (this session's reduction root) and is not a
+// denylisted secret name. An empty pointerRoot follows nothing.
+func resolvePersistedOutput(content string, maxHops int, pointerRoot string) (string, string, bool) {
 	resolved := false
 	lastPath := ""
 	for hop := 0; hop < maxHops; hop++ {
@@ -74,6 +79,9 @@ func resolvePersistedOutput(content string, maxHops int) (string, string, bool) 
 			return content, lastPath, resolved
 		}
 		lastPath = path
+		if !pointerTargetAllowed(path, pointerRoot) {
+			return content, lastPath, resolved
+		}
 		data, err := os.ReadFile(path)
 		if err != nil || len(data) == 0 {
 			return content, lastPath, resolved
@@ -88,11 +96,11 @@ func resolvePersistedOutput(content string, maxHops int) (string, string, bool) 
 // spill path, it does not create a new artifact: the file already exists on disk, so the model is
 // told to request another section of the same file with offset/limit. Re-reading without
 // offset/limit therefore yields the same bounded view instead of a fresh pointer each round.
-func boundReadFileToolResult(path, result string, maxBytes int) string {
+func boundReadFileToolResult(path, result string, maxBytes int, pointerRoot string) string {
 	if maxBytes <= 0 || result == "" {
 		return result
 	}
-	if resolved, finalPath, ok := resolvePersistedOutput(result, readFilePointerMaxHops); ok {
+	if resolved, finalPath, ok := resolvePersistedOutput(result, readFilePointerMaxHops, pointerRoot); ok {
 		result = resolved
 		if finalPath != "" {
 			path = finalPath
