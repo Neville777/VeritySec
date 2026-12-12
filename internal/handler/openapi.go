@@ -5064,6 +5064,47 @@ func (h *OpenAPIHandler) GetOpenAPISpec(c *gin.Context) {
 					},
 				},
 			},
+			"/api/config/model-readiness": map[string]interface{}{
+				"get": map[string]interface{}{
+					"tags":        []string{"Configuration management"},
+					"summary":     "Layered model readiness",
+					"description": "Reports connectivity, capability and compatibility of a saved AI channel as separate checks. Compatibility sends the application's real system prompt and tool schemas (about 16K tokens), so it only runs when compat=1 and is cached; without it a fresh cached verdict is shown, otherwise compatibility is not_checked. Statuses: ready, degraded, unavailable, policy_restricted (provider refusal), not_checked. Reasons include auth_failed, quota_or_billing, rate_limited, policy_refusal, network_error, tls_error.",
+					"operationId": "getModelReadiness",
+					"parameters": []map[string]interface{}{
+						{"name": "channel_id", "in": "query", "schema": map[string]interface{}{"type": "string"}, "description": "AI channel id (default channel when empty)"},
+						{"name": "orchestration", "in": "query", "schema": map[string]interface{}{"type": "string", "enum": []string{"single"}}, "description": "Orchestration mode whose workload is verified"},
+						{"name": "compat", "in": "query", "schema": map[string]interface{}{"type": "boolean"}, "description": "Run the on-demand compatibility check"},
+						{"name": "refresh", "in": "query", "schema": map[string]interface{}{"type": "boolean"}, "description": "Bypass the compatibility cache"},
+					},
+					"responses": map[string]interface{}{
+						"200": map[string]interface{}{
+							"description": "Layered readiness report",
+							"content": map[string]interface{}{
+								"application/json": map[string]interface{}{
+									"schema": map[string]interface{}{
+										"type": "object",
+										"properties": map[string]interface{}{
+											"provider":               map[string]interface{}{"type": "string"},
+											"model":                  map[string]interface{}{"type": "string"},
+											"channel":                map[string]interface{}{"type": "string"},
+											"orchestration":          map[string]interface{}{"type": "string"},
+											"connectivity":           map[string]interface{}{"type": "object", "description": "{status, reason, detail, http_status, latency_ms, checked_at}"},
+											"capability":             map[string]interface{}{"type": "object"},
+											"compatibility":          map[string]interface{}{"type": "object", "description": "also prompt_chars, tool_count, cached"},
+											"overall":                map[string]interface{}{"type": "string", "enum": []string{"ready", "degraded", "unavailable", "policy_restricted", "unverified"}, "description": "worst status among the checked layers; \"unverified\" when connectivity and capability pass but the application workload (compatibility) has not been tested"},
+											"ready":                  map[string]interface{}{"type": "boolean", "description": "true only when overall == ready, which requires compatibility to have been verified; an untested workload is never ready"},
+											"compatibility_verified": map[string]interface{}{"type": "boolean"},
+										},
+									},
+								},
+							},
+						},
+						"400": map[string]interface{}{"description": "Invalid parameters or channel without credentials"},
+						"401": map[string]interface{}{"description": "Unauthorized"},
+						"404": map[string]interface{}{"description": "AI channel not found"},
+					},
+				},
+			},
 			"/api/config/test-typesafe": map[string]interface{}{
 				"post": map[string]interface{}{
 					"tags":        []string{"Configuration management"},

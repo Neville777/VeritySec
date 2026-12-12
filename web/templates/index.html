@@ -1646,6 +1646,7 @@
                                         <div id="mention-suggestions" class="mention-suggestions" role="listbox" aria-label="Tool mention suggestions"></div>
                                     </div>
                                 </div>
+                                <div id="chat-readiness-warning" class="chat-readiness-warning" role="status" aria-live="polite" hidden></div>
                                 <div class="chat-composer-footer">
                                     <div class="chat-composer-footer-leading">
                                         <input type="file" id="chat-file-input" class="chat-file-input-hidden" multiple accept="*/*" data-i18n="chat.selectFile" data-i18n-attr="title" title="Select file">
@@ -1694,6 +1695,7 @@
                                         <div id="chat-model-shortcut-wrap" class="chat-model-shortcut-wrap">
                                             <button type="button" id="chat-model-shortcut" class="chat-session-shortcut chat-session-meta" onclick="openChatSystemModelPicker(event)" data-i18n="chat.modelSettingsAria" data-i18n-attr="aria-label,title" data-i18n-skip-text="true" aria-label="Select AI channel, model and reasoning settings" title="Select AI channel, model and reasoning settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-system-model-menu">
                                                 <span id="chat-model-shortcut-text">Default channel</span>
+                                                <span id="chat-model-shortcut-readiness" class="chat-model-shortcut-readiness"></span>
                                                 <span id="chat-model-shortcut-effort" class="chat-model-shortcut-effort">Not specified</span>
                                                 <svg class="chat-system-model-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                                                     <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -1730,6 +1732,15 @@
                                                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M9 6l6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
                                                         </span>
                                                     </button>
+                                                    <div class="chat-readiness-panel">
+                                                        <div class="chat-readiness-panel-row">
+                                                            <span class="chat-system-model-setting-label" data-i18n="chat.readinessLabel">Provider status</span>
+                                                            <span id="chat-model-readiness-badge"></span>
+                                                        </div>
+                                                        <div id="chat-model-readiness-detail" class="chat-readiness-detail" aria-live="polite"></div>
+                                                        <button type="button" id="chat-model-readiness-test" class="chat-readiness-test" onclick="testChatModelCompatibility(event)" data-i18n="chat.readinessTest" data-i18n-attr="title" title="Sends one application-sized request (about 16K tokens)">Test compatibility</button>
+                                                        <div class="chat-readiness-note" data-i18n="chat.readinessTestNote">Uses about 16K tokens.</div>
+                                                    </div>
                                                     <span id="chat-system-model-status" class="chat-system-model-status chat-system-model-status-live" aria-live="polite"></span>
                                                 </div>
                                                 <div id="chat-system-model-subview" class="chat-system-model-subview" hidden>
@@ -8105,7 +8116,8 @@ Enumerate subdomains of example.com" style="font-family: 'Monaco', 'Menlo', 'Ubu
     <script src="/static/js/cyber-theme.js?v=20261130-1"></script>
     <!-- glitch-text: disabled — observes nonexistent #progress-timeline; cosmetic only -->
     <!-- <script src="/static/js/glitch-text.js?v=20261130-1"></script> -->
-    <script src="/static/js/chat.js?v=20261202-budget-continue"></script>
+    <script src="/static/js/model-readiness.js?v=20261212-1"></script>
+    <script src="/static/js/chat.js?v=20261212-readiness"></script>
     <script src="/static/js/chat-plan-progress.js?v=20260815-1"></script>
     <script src="/static/js/hitl.js?v=20260819-1-pagination-20261027"></script>
     <script src="/static/js/tool-guard.js?v=20261010-conflict"></script>

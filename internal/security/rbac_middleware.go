@@ -147,6 +147,8 @@ func permissionForRequest(method, fullPath string) string {
 		return "notification:write"
 	case path == "/tool-guard/test" && method == http.MethodPost:
 		return "config:read"
+	case path == "/config/model-readiness" && method == http.MethodGet:
+		return "config:read"
 	case path == "/tool-guard":
 		return crudPermission(method, "config")
 	case strings.HasPrefix(path, "/web-search/"):

@@ -45219,7 +45219,8 @@ html[data-theme="dark"] .project-conversation-row:hover .project-conversation-it
     z-index: 2200;
     display: flex;
     width: min(320px, calc(100vw - 32px));
-    max-height: 320px;
+    /* Tall enough for the provider-status block; the main view scrolls instead of clipping. */
+    max-height: min(480px, calc(100vh - 180px));
     flex-direction: column;
     overflow: hidden;
     border: 1px solid var(--border-color, #dbe1ea);
@@ -45264,6 +45265,8 @@ html[data-theme="dark"] .project-conversation-row:hover .project-conversation-it
 .chat-system-model-main {
     position: relative;
     padding: 10px;
+    min-height: 0;
+    overflow-y: auto;
 }
 
 .chat-system-model-setting-row {
@@ -48640,3 +48643,19 @@ html[data-theme="light"] {
     .environment-refresh-bar.is-active::after,
     .environment-panel-refresh.is-spinning svg { transition: none !important; animation: none !important; }
 }
+
+/* Model readiness badges (text + icon, never colour alone) */
+.chat-readiness-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 650; line-height: 1.4; border: 1px solid currentColor; color: var(--text-secondary, #64748b); white-space: nowrap; }
+.chat-readiness-badge[data-severity="ok"] { color: var(--success-color, #28a745); }
+.chat-readiness-badge[data-severity="info"] { color: var(--accent-color, #0666ee); }
+.chat-readiness-badge[data-severity="warn"] { color: var(--warning-color, #b7791f); }
+.chat-readiness-badge[data-severity="error"] { color: var(--danger-color, #dc3545); }
+.chat-model-shortcut-readiness:empty { display: none; }
+.chat-system-model-option .chat-readiness-badge { margin-inline-start: auto; }
+.chat-readiness-panel { margin: 6px 10px 2px; padding-top: 6px; border-top: 1px solid var(--border-color, #e5e7eb); display: flex; flex-direction: column; gap: 4px; }
+.chat-readiness-panel-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chat-readiness-detail, .chat-readiness-note { font-size: 11px; color: var(--text-secondary, #64748b); }
+.chat-readiness-detail:empty { display: none; }
+.chat-readiness-test { align-self: flex-start; padding: 3px 9px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border-color, #cbd5e1); background: transparent; color: inherit; cursor: pointer; }
+.chat-readiness-test:disabled { opacity: 0.6; cursor: progress; }
+.chat-readiness-warning { margin: 0 12px 6px; padding: 6px 10px; border-radius: 8px; font-size: 12px; border: 1px solid var(--warning-color, #b7791f); color: var(--warning-color, #b7791f); }

@@ -102,7 +102,9 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 
 	gin.SetMode(gin.ReleaseMode)
 	toolinstall.Init()
-	router := gin.Default()
+	// Same as gin.Default() but the access log skips GET /api/health probes (noise).
+	router := gin.New()
+	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/api/health"}}), gin.Recovery())
 	// Trust no proxy by default so rate limits key on the real connection IP, not a spoofable X-Forwarded-For.
 	_ = router.SetTrustedProxies(nil)
 
@@ -715,6 +717,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	registerWebTools(mcpServer, getWebSearchStore())
 	configHandler := handler.NewConfigHandler(configPath, cfg, mcpServer, executor, agent, attackChainHandler, externalMCPMgr, log.Logger)
 	configHandler.SetDB(db)
+	configHandler.SetModelWorkloadBuilder(newModelWorkloadBuilder(agent))
 	configHandler.SetToolGuard(toolGuard)
 	configHandler.SetAudit(auditSvc)
 	agentHandler.SetHitlToolWhitelistSaver(configHandler)
@@ -975,6 +978,9 @@ func (a *App) Run() error {
 
 // RunWithContext starts the application, supporting graceful shutdown via context cancellation
 func (a *App) RunWithContext(ctx context.Context) error {
+	// honest, token-free model status (cheap layers only, background, never blocks boot)
+	startStartupModelReadiness(ctx, a.logger.Logger, a.config)
+
 	// start the MCP server (if enabled)
 	var mcpServer *http.Server
 	if a.config.MCP.Enabled {
@@ -1463,6 +1469,8 @@ func setupRoutes(
 		protected.PUT("/config", configHandler.UpdateConfig)
 		protected.POST("/config/apply", configHandler.ApplyConfig)
 		protected.POST("/config/test-openai", configHandler.TestOpenAI)
+		// Layered model readiness (connectivity/capability/compatibility); GET, config:read.
+		protected.GET("/config/model-readiness", configHandler.GetModelReadiness)
 		protected.POST("/config/test-typesafe", configHandler.TestTypeSafe)
 		protected.POST("/config/test-vision", configHandler.TestVision)
 		protected.POST("/config/list-models", configHandler.ListModels)

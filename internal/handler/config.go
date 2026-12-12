@@ -21,6 +21,7 @@ import (
 	"veritysec/internal/llm"
 	"veritysec/internal/mcp"
 	"veritysec/internal/mcp/builtin"
+	"veritysec/internal/modelready"
 	"veritysec/internal/openai"
 	"veritysec/internal/security"
 	"veritysec/internal/toolguard"
@@ -100,6 +101,8 @@ type ConfigHandler struct {
 	toolGuard                  *toolguard.Manager
 	toolGuardRevision          string                  // protected by mu; advanced only after a successful save
 	lastEmbeddingConfig        *config.EmbeddingConfig // previous embedding model configuration (used to detect changes)
+	workloadBuilder            ModelWorkloadBuilder    // protected by mu; builds the real workload for the readiness compatibility check
+	readiness                  *modelready.Checker     // protected by mu; owns the compatibility cache
 }
 
 func (h *ConfigHandler) SetDB(db *database.DB) {

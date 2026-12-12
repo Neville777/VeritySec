@@ -173,3 +173,18 @@ func agenticOutputIsEmpty(msg *schema.AgenticMessage) bool {
 	}
 	return true
 }
+
+// IsRefusalMessage reports whether msg is an Anthropic safety refusal: either the
+// synthesized refusal notice produced by the refusal detector, or a raw message whose
+// stop_reason is "refusal". Callers use it to tell a policy block from an outage.
+func IsRefusalMessage(msg *schema.AgenticMessage) bool {
+	if msg == nil {
+		return false
+	}
+	if msg.ResponseMeta != nil && msg.ResponseMeta.ClaudeExtension != nil &&
+		msg.ResponseMeta.ClaudeExtension.StopReason == "refusal" {
+		return true
+	}
+	text, _ := AgenticText(msg)
+	return text == anthropicRefusalMessage
+}

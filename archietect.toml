@@ -97,3 +97,11 @@ because = "If egress is a host-wide HTTP_PROXY or the operator's machine, the en
 rejected = ["Global proxy environment variables", "Operator laptop as the campaign egress", "Silently ignoring a configured profile", "Returning proxy credentials in audit detail"]
 links = ["environment_egress_profiles", "internal/database/environment_egress.go", "internal/security/egress_env.go", "internal/handler/environment_egress.go", "internal/app/environment_tools.go", "internal/app/mcp_authorization.go"]
 proposed_by = "human"
+
+[[decision]]
+id = "model-readiness-is-layered-and-never-implies-compatibility"
+decision = "Provider readiness is reported as separate connectivity, capability and compatibility layers, and the UI and startup log never call a model 'ready' or 'Compatible' unless the application's real workload was actually verified; a provider that answers a trivial probe but refuses the workload is shown as Policy restricted, and an untested workload is shown as Not tested."
+because = "The old readiness probe (40 tokens, no tools) returned 'pong' and the app declared the model ready, while Anthropic refused every real request (stop_reason refusal on the ~16K-token application prompt and tool set). A single green indicator for a model that cannot run the application hides the real failure. Compatibility is costly (~16K tokens), so it is on-demand and cached, never automatic at startup. The picker, composer badge and warning, the i18n strings, the page template and styles implement these states."
+rejected = ["A single ready boolean from a trivial probe", "Running the compatibility check automatically at startup or on every page load", "Blocking sending when a channel is policy restricted", "Rewriting the application prompt to get past a provider's classifier"]
+links = ["web/static/css/style.css", "web/templates/index.html", "web/static/i18n/en-US.json", "web/static/i18n/ru-RU.json", "web/static/i18n/ar-SA.json", "internal/modelready"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"

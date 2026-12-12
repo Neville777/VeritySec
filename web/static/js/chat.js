@@ -1044,6 +1044,7 @@ function populateChatAIChannelSelect(ai) {
     select.value = stored || '';
     refreshSessionSettingsSelects();
     updateChatReasoningSummary();
+    scheduleChatModelReadiness();
 }
 
 function selectedChatAIChannelId() {
@@ -1193,6 +1194,7 @@ function currentChatReasoningMenuLabel() {
 }
 
 function updateChatSystemModelPickerValues() {
+    renderChatModelReadiness();
     const ui = chatSystemModelElements();
     const channel = currentChatAIChannelLabel();
     const model = currentChatModelLabel();
@@ -1404,6 +1406,8 @@ function renderChatAIChannelOptions() {
         label.className = 'chat-system-model-option-label chat-system-channel-option-label';
         label.textContent = choice.label;
         option.appendChild(label);
+        const cachedBadge = chatReadinessBadgeFor(choice.id || chatDefaultAIChannel, true);
+        if (cachedBadge) option.appendChild(buildChatReadinessBadgeEl(cachedBadge));
         if (choice.id === selected) {
             const current = document.createElement('span');
             current.className = 'chat-system-model-current';
@@ -1428,6 +1432,7 @@ async function selectChatAIChannel(channelId) {
     refreshSessionSettingsSelects();
     updateChatSystemModelPickerValues();
     openChatSystemModelView('main');
+    ensureChatModelReadiness(false);
     setChatSystemModelStatus(chatTranslate('chat.systemModelLoading', 'Loading model list…'), 'loading');
     await fetchChatSystemModelsForChannel(resolveChatPickerChannelId(), { force: true });
 }
@@ -1644,6 +1649,7 @@ async function openChatSystemModelPicker(event) {
     if (ui.subview) ui.subview.hidden = true;
     ui.list.innerHTML = '';
     updateChatSystemModelPickerValues();
+    ensureChatModelReadiness(false);
     await fetchChatSystemModelsForChannel(resolveChatPickerChannelId());
 }
 
@@ -11451,4 +11457,165 @@ if (typeof window !== 'undefined') {
     window.refreshConversationProjectFilter = refreshConversationProjectFilter;
     window.refreshAllProjectFilterSelects = refreshAllProjectFilterSelects;
     window.onConversationProjectFilterChange = onConversationProjectFilterChange;
+}
+
+// ---- Provider/model readiness badges (cheap check by default; compatibility only on explicit click) ----
+const CHAT_READINESS_TTL_MS = 5 * 60 * 1000;
+const CHAT_READINESS_DEBOUNCE_MS = 1500;
+const chatReadinessCache = new Map(); // channel id -> { report, fetchedAt, compat }
+const chatReadinessInflight = new Map();
+let chatReadinessTimer = null;
+let chatReadinessError = '';
+
+function chatReadinessChannelId() {
+    return selectedChatAIChannelId() || chatDefaultAIChannel || '';
+}
+
+function chatReadinessBadgeFor(channelId, cachedOnly) {
+    const entry = chatReadinessCache.get(channelId || '');
+    if (!entry) return null;
+    if (cachedOnly === false && Date.now() - entry.fetchedAt > CHAT_READINESS_TTL_MS) return null;
+    const mapper = window.VeritySecModelReadiness && window.VeritySecModelReadiness.modelReadinessBadge;
+    return mapper ? mapper(entry.report) : null;
+}
+
+function chatReadinessLabel(badge) {
+    return chatTranslate(badge.labelKey, badge.label);
+}
+
+function chatReadinessReasonText(badge) {
+    if (!badge.reasonText) return '';
+    return badge.reasonKey ? chatTranslate(badge.reasonKey, badge.reasonText) : badge.reasonText;
+}
+
+function buildChatReadinessBadgeEl(badge) {
+    const el = document.createElement('span');
+    el.className = 'chat-readiness-badge';
+    el.dataset.state = badge.state;
+    el.dataset.severity = badge.severity;
+    const icon = document.createElement('span');
+    icon.className = 'chat-readiness-badge-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = badge.icon;
+    const text = document.createElement('span');
+    let label = chatReadinessLabel(badge);
+    const reason = badge.state === 'unavailable' ? chatReadinessReasonText(badge) : '';
+    if (reason) label += ': ' + reason;
+    text.textContent = label;
+    el.appendChild(icon);
+    el.appendChild(text);
+    return el;
+}
+
+function chatReadinessDetailText(badge, entry) {
+    const parts = [];
+    if (badge.state === 'available' || badge.state === 'connected') {
+        parts.push(chatTranslate('chat.readinessUntested', 'Application compatibility not tested'));
+    }
+    const reason = chatReadinessReasonText(badge);
+    if (reason && badge.state !== 'unavailable') parts.push(reason);
+    if (badge.detail) parts.push(badge.detail);
+    if (badge.checkedAt) {
+        const d = new Date(badge.checkedAt);
+        if (!isNaN(d.getTime())) parts.push(chatTranslate('chat.readinessCheckedAt', 'Checked') + ' ' + d.toLocaleTimeString());
+    } else if (entry && entry.fetchedAt) {
+        parts.push(chatTranslate('chat.readinessCheckedAt', 'Checked') + ' ' + new Date(entry.fetchedAt).toLocaleTimeString());
+    }
+    return parts.join(' · ');
+}
+
+function renderChatModelReadiness() {
+    const id = chatReadinessChannelId();
+    const entry = chatReadinessCache.get(id);
+    const badge = entry ? chatReadinessBadgeFor(id, true) : null;
+    const slot = document.getElementById('chat-model-readiness-badge');
+    const detail = document.getElementById('chat-model-readiness-detail');
+    const shortcut = document.getElementById('chat-model-shortcut-readiness');
+    const warning = document.getElementById('chat-readiness-warning');
+    if (slot) {
+        slot.innerHTML = '';
+        slot.appendChild(buildChatReadinessBadgeEl(badge || window.VeritySecModelReadiness.modelReadinessBadge(null)));
+    }
+    if (detail) {
+        detail.textContent = chatReadinessError || (badge ? chatReadinessDetailText(badge, entry) : '');
+    }
+    if (shortcut) {
+        shortcut.innerHTML = '';
+        if (badge) shortcut.appendChild(buildChatReadinessBadgeEl(badge));
+    }
+    if (warning) {
+        const restricted = badge && badge.state === 'policy_restricted';
+        warning.hidden = !restricted;
+        warning.textContent = restricted
+            ? '⚠ ' + chatTranslate('chat.readinessPolicyWarning', 'This provider refused the application\'s workload; choose another channel.')
+            : '';
+    }
+}
+
+async function fetchChatModelReadiness(channelId, compat) {
+    const key = channelId || '';
+    const flightKey = key + '|' + (compat ? 'c' : 'x');
+    if (chatReadinessInflight.has(flightKey)) return chatReadinessInflight.get(flightKey);
+    const params = new URLSearchParams();
+    if (key) params.set('channel_id', key);
+    if (compat) { params.set('compat', '1'); params.set('refresh', '1'); }
+    const p = (async function () {
+        try {
+            const response = await apiFetch('/api/config/model-readiness?' + params.toString());
+            if (!response.ok) {
+                let msg = '';
+                try { msg = (await response.json()).error || ''; } catch (e) {}
+                throw new Error(msg || ('HTTP ' + response.status));
+            }
+            const report = await response.json();
+            chatReadinessCache.set(key, { report: report, fetchedAt: Date.now(), compat: !!compat });
+            chatReadinessError = '';
+        } catch (error) {
+            chatReadinessError = error && error.message ? error.message : String(error);
+        } finally {
+            chatReadinessInflight.delete(flightKey);
+            renderChatModelReadiness();
+        }
+    })();
+    chatReadinessInflight.set(flightKey, p);
+    return p;
+}
+
+// Cheap check for the current channel only, reused from cache within the TTL.
+function ensureChatModelReadiness(force) {
+    const id = chatReadinessChannelId();
+    const entry = chatReadinessCache.get(id);
+    if (!force && entry && Date.now() - entry.fetchedAt < CHAT_READINESS_TTL_MS) {
+        renderChatModelReadiness();
+        return Promise.resolve();
+    }
+    // never downgrade a compatibility verdict with a cheap re-check inside the TTL
+    return fetchChatModelReadiness(id, false);
+}
+
+function scheduleChatModelReadiness() {
+    if (chatReadinessTimer) window.clearTimeout(chatReadinessTimer);
+    chatReadinessTimer = window.setTimeout(function () {
+        chatReadinessTimer = null;
+        if (!chatReadinessChannelId()) { renderChatModelReadiness(); return; }
+        ensureChatModelReadiness(false);
+    }, CHAT_READINESS_DEBOUNCE_MS);
+}
+
+async function testChatModelCompatibility(event) {
+    if (event) { event.preventDefault(); event.stopPropagation(); }
+    const btn = document.getElementById('chat-model-readiness-test');
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    const detail = document.getElementById('chat-model-readiness-detail');
+    if (detail) detail.textContent = chatTranslate('chat.readinessTesting', 'Testing compatibility…');
+    try {
+        await fetchChatModelReadiness(chatReadinessChannelId(), true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+if (typeof window !== 'undefined') {
+    window.testChatModelCompatibility = testChatModelCompatibility;
 }

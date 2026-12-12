@@ -88,12 +88,12 @@ func logEinoAgenticModelGate(logger *zap.Logger, scope, orchestration string, ga
 	fields := []zap.Field{
 		zap.String("scope", scope),
 		zap.String("orchestration", orchestration),
-		zap.Bool("ready", gate.Ready),
+		zap.Bool("runtime_support_ok", gate.Ready),
 		zap.String("reason", gate.Reason),
 		zap.Strings("missing", gate.Missing),
 	}
 	if gate.Ready {
-		logger.Info("eino agentic model gate ready", fields...)
+		logger.Info("eino agentic runtime support satisfied (internal wiring only; model/provider compatibility is reported separately by model-readiness)", fields...)
 		return
 	}
 	logger.Info("eino agentic model gate disabled", fields...)
