@@ -6710,6 +6710,9 @@ async function loadConversation(conversationId) {
                     }
                     const hasField = msg && Object.prototype.hasOwnProperty.call(msg, 'processDetails');
                     renderProcessDetails(messageId, hasField ? (msg.processDetails || []) : null);
+                    if (messageEl && window.VeritySecModelSwitchUI) {
+                        window.VeritySecModelSwitchUI.decorateLoaded(messageEl, msg, conversation, lastAssistantBackendId);
+                    }
                     if (messageEl && msg && msg.id && msg.id === lastAssistantBackendId) {
                         maybeShowContinueButton(messageEl, msg.id, hasField ? (msg.processDetails || []) : null, assistantContent);
                     }

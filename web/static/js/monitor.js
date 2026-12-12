@@ -304,6 +304,7 @@ function markAssistantFinalizationState(assistantMessageId, responseData) {
     if (!finalized && assistantElement.dataset.backendMessageId && typeof window.addContinueButton === 'function') {
         window.addContinueButton(assistantElement, assistantElement.dataset.backendMessageId);
     }
+    if (window.VeritySecModelSwitchUI) window.VeritySecModelSwitchUI.decorateStreamResponse(assistantElement, responseData);
 }
 
 /**
@@ -4095,7 +4096,9 @@ function handleStreamEvent(event, progressElement, progressId,
             const responseFinalized = isFinalizedResponseData(responseData);
             const responseHasFinalizationContract = hasFinalizationContract(responseData);
             const resolvedResponseText = resolveFinalAssistantResponseText(event.message, streamState);
-            const bubbleText = responseFinalized
+            // A provider refusal is shown as the provider's own text plus a refusal banner, never as "still verifying".
+            const responseRefused = !!(window.VeritySecModelSwitch && window.VeritySecModelSwitch.isRefused(responseData));
+            const bubbleText = (responseFinalized || responseRefused)
                 ? resolvedResponseText
                 : finalizationNoticeMarkdown(responseData, event.message);
 

@@ -145,3 +145,11 @@ because = "Messages recorded nothing about who wrote them and the channel was no
 rejected = ["Storing only a model name string on each message", "Treating channels or roles as participants", "Silently routing a refusal to another provider", "Replaying a refusal into the next model's history"]
 links = ["conversation_participants", "messages", "internal/database/schemas/application.sql"]
 proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "model-switch-popup-and-participant-chips-ui"
+decision = "When a model refuses or a turn ends incomplete, the user can open a Switch model popup that lists the available channels with an on-demand readiness check, price hint and the role that would apply; nothing is preselected and the choice is always explicit. Each AI participant's bubble carries a text chip (label, model initial, role) with a stable colour token and the superseded or refused state is shown with text and icons, never colour alone."
+because = "A provider refusal used to render as an ordinary answer and the user had no way to see which other models could answer; choosing blindly led to a 402 on a channel with no credit. The popup checks availability on open, labels a model that only passed the cheap checks 'Available, not tested for this role' (never 'Ready'), disables unavailable rows with their reason, and keeps authorization server-side. Participant chips make multi-model conversations legible without hard-coding provider colours."
+rejected = ["Automatic failover to another provider after a refusal", "Preselecting the first candidate", "Labelling a model Ready after a trivial probe", "Colour-only participant or state indication"]
+links = ["web/static/css/style.css", "web/templates/index.html", "web/static/i18n/en-US.json", "web/static/i18n/ru-RU.json", "web/static/i18n/ar-SA.json"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
