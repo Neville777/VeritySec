@@ -178,6 +178,7 @@ var categoryByName = map[string]string{
 	"list_vulnerabilities":        CategoryKnowledge,
 	"promote_hypothesis":          CategoryKnowledge,
 	"query_assets":                CategoryKnowledge,
+	"publish_file":                CategoryFilesystem,
 	"query_execution_result":      CategoryKnowledge,
 	"query_knowledge_graph":       CategoryKnowledge,
 	"rate_methodology":            CategoryKnowledge,

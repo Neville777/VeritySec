@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"veritysec/internal/tooloutput"
+
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -774,6 +776,16 @@ func (db *DB) DeleteConversation(id string) error {
 	}
 
 	projectID, _ := db.GetConversationProjectID(id)
+	// Participant rows are removed with the conversation (CASCADE); read their ids first so the private
+	// directories they own inside a shared project workspace can still be deleted.
+	var participantIDs []string
+	if strings.TrimSpace(projectID) != "" {
+		if parts, perr := db.ListParticipants(id); perr == nil {
+			for _, p := range parts {
+				participantIDs = append(participantIDs, p.ID)
+			}
+		}
+	}
 
 	// Delete the conversation (foreign key CASCADE automatically deletes other related data)
 	_, err = db.Exec("DELETE FROM conversations WHERE id = ?", id)
@@ -781,6 +793,7 @@ func (db *DB) DeleteConversation(id string) error {
 		return fmt.Errorf("failed to delete conversation: %w", err)
 	}
 	db.removeConversationScopedDirs(id, projectID)
+	db.removeParticipantScopedDirs(projectID, participantIDs)
 
 	db.logger.Info("conversation deleted (vulnerability records retained)", zap.String("conversationId", id))
 	return nil
@@ -898,6 +911,30 @@ func (db *DB) removeChatUploadDirs(conversationID string) {
 				zap.String("kind", "chat_uploads"),
 				zap.String("dir", dir),
 				zap.Error(rmErr))
+		}
+	}
+}
+
+// removeParticipantScopedDirs deletes the private workspace and reduction directories of a deleted conversation's
+// AI participants inside a project-shared tree (projects/<id>/participants/<participant>). Conversation-bound
+// trees are removed whole by removeConversationScopedDirs; project trees are removed whole with the project.
+func (db *DB) removeParticipantScopedDirs(projectID string, participantIDs []string) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return
+	}
+	for _, pid := range participantIDs {
+		seg := tooloutput.SanitizeParticipantSegment(pid)
+		if seg == "" {
+			continue
+		}
+		for _, root := range []string{
+			filepath.Join(db.einoWorkspaceBaseDir(), "projects", sanitizeConversationPathSegment(projectID), "participants", seg),
+			filepath.Join(db.einoReductionBaseDir(), "projects", sanitizeConversationPathSegment(projectID), "participants", seg),
+		} {
+			if rmErr := os.RemoveAll(root); rmErr != nil && db.logger != nil {
+				db.logger.Warn("failed to delete participant directory", zap.String("dir", root), zap.Error(rmErr))
+			}
 		}
 	}
 }

@@ -118,3 +118,76 @@ func TestSandboxDockerRefusalDoesNotRun(t *testing.T) {
 		t.Fatal("expected error from newToolCommand")
 	}
 }
+
+func sharedVolumes(args []string) []string {
+	var vols []string
+	for i, a := range args {
+		if a == "--volume" && i+1 < len(args) && !strings.HasSuffix(args[i+1], ":/work:rw") && !strings.Contains(args[i+1], "sandbox-tools") {
+			vols = append(vols, args[i+1])
+		}
+	}
+	return vols
+}
+
+func TestSandboxSharedDirIsParticipantPrivateDirectory(t *testing.T) {
+	ws := t.TempDir()
+	ctxFor := func(conv, proj, participant string) context.Context {
+		ctx := mcp.WithMCPConversationID(context.Background(), conv)
+		ctx = mcp.WithMCPProjectID(ctx, proj)
+		return mcp.WithMCPParticipantID(ctx, participant)
+	}
+	cases := []struct {
+		name, conv, proj, participant, wantDir string
+	}{
+		{"participant", "c1", "", "pA", filepath.Join(ws, "conversations", "c1", "participants", "pA")},
+		{"peer", "c1", "", "pB", filepath.Join(ws, "conversations", "c1", "participants", "pB")},
+		{"participant in project", "c1", "p9", "pA", filepath.Join(ws, "projects", "p9", "participants", "pA")},
+		{"legacy conversation", "c1", "", "", filepath.Join(ws, "conversations", "c1")},
+		{"legacy project-bound now matches the agent workspace", "c1", "p9", "", filepath.Join(ws, "projects", "p9")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := fakeDocker(t)
+			e := newSandboxTestExecutor(t, "nmap", nil, dockerCfg())
+			e.SetWorkspaceBase(ws)
+			cmd, _, cleanup, err := e.newToolCommand(ctxFor(tc.conv, tc.proj, tc.participant), "nmap", "nmap", []string{"-sV"})
+			if err != nil {
+				t.Fatalf("newToolCommand (SharedDir validation): %v", err)
+			}
+			defer cleanup()
+			if err := cmd.Run(); err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := os.ReadFile(out)
+			vols := sharedVolumes(strings.Split(strings.TrimSpace(string(raw)), "\n"))
+			want := tc.wantDir + ":" + tc.wantDir + ":rw"
+			if len(vols) != 1 || vols[0] != want {
+				t.Fatalf("shared mount = %v, want only %s", vols, want)
+			}
+			if st, err := os.Stat(tc.wantDir); err != nil || !st.IsDir() {
+				t.Fatalf("shared dir not created: %v", err)
+			}
+		})
+	}
+}
+
+func TestSandboxSharedDirRejectsSymlinkEscape(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, "conversations", "c1", "participants"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The participant directory itself is a symlink leaving the participants root: validation must refuse the mount.
+	if err := os.Symlink(outside, filepath.Join(ws, "conversations", "c1", "participants", "pA")); err != nil {
+		t.Fatal(err)
+	}
+	fakeDocker(t)
+	e := newSandboxTestExecutor(t, "nmap", nil, dockerCfg())
+	e.SetWorkspaceBase(ws)
+	ctx := mcp.WithMCPParticipantID(mcp.WithMCPConversationID(context.Background(), "c1"), "pA")
+	_, _, cleanup, err := e.newToolCommand(ctx, "nmap", "nmap", nil)
+	if err == nil {
+		cleanup()
+		t.Fatal("symlinked participant directory was mounted")
+	}
+}

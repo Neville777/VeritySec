@@ -11,6 +11,7 @@ import (
 
 	"veritysec/internal/config"
 	"veritysec/internal/einomcp"
+	"veritysec/internal/mcp"
 	"veritysec/internal/security"
 	"veritysec/internal/tooloutput"
 
@@ -174,6 +175,7 @@ func subAgentAgenticFilesystemMiddleware(
 		TypedChatModelAgentMiddleware: mw,
 		conversationID:                conversationID,
 		projectID:                     projectID,
+		participantID:                 mcp.MCPParticipantIDFromContext(ctx),
 		reductionRootDir:              reductionRootDir,
 		toolMaxBytes:                  toolMaxBytes,
 		binder:                        binder,
@@ -186,6 +188,7 @@ type einoAgenticFilesystemToolMiddleware struct {
 	adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]
 	conversationID   string
 	projectID        string
+	participantID    string
 	reductionRootDir string
 	toolMaxBytes     int
 	binder           *MCPExecutionBinder
@@ -290,7 +293,7 @@ func (m *einoAgenticFilesystemToolMiddleware) boundToolResult(toolName, toolCall
 		// read_file is a retrieval tool: the target already exists on disk, so bound it in place
 		// instead of spilling it into a new pointer (which made every re-read create another pointer).
 		return boundReadFileToolResult(readFilePathArg(m.binder.Arguments(toolCallID)), result, m.toolMaxBytes,
-			tooloutput.SessionRoot(m.reductionRootDir, m.projectID, m.conversationID))
+			tooloutput.ParticipantSessionRoot(m.reductionRootDir, m.projectID, m.conversationID, m.participantID))
 	}
 	if len(result) <= m.toolMaxBytes {
 		return result
@@ -299,6 +302,7 @@ func (m *einoAgenticFilesystemToolMiddleware) boundToolResult(toolName, toolCall
 		RootDir:        m.reductionRootDir,
 		ProjectID:      m.projectID,
 		ConversationID: m.conversationID,
+		ParticipantID:  m.participantID,
 		ExecutionID:    toolCallID,
 	})
 }

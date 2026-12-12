@@ -66,7 +66,7 @@ func (h *AgentHandler) runEinoSingleTurn(
 			// No project/environment/session context blocks in the light prompt: "hello" must stay tiny.
 			rctx = multiagent.WithLightTurn(rctx, multiagent.LightTurn{Escalator: h.escalator, Channel: st.Channel})
 		} else {
-			sessionBlock = h.agentSessionContextBlock(conversationID)
+			sessionBlock = h.agentSessionContextBlockCtx(ctx, conversationID)
 		}
 		rctx = multiagent.WithRoleProfile(rctx, st.Profile)
 		return multiagent.RunEinoSingleChatModelAgent(rctx, runCfg, &runCfg.MultiAgent, h.agent, h.db, h.logger,

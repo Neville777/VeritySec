@@ -656,3 +656,56 @@ func TestIntervalHasFloor(t *testing.T) {
 		t.Errorf("Interval = %v, want 3h", got)
 	}
 }
+
+// A participant's private directories live inside the conversation/project unit: they count toward the unit's
+// size and last-touched time, and are deleted with it (workspace and reduction categories).
+func TestParticipantDirsAreCoveredByUnitDeletion(t *testing.T) {
+	now := time.Date(2026, 9, 14, 12, 0, 0, 0, time.UTC)
+	tmp := t.TempDir()
+	ws, red := filepath.Join(tmp, "workspace"), filepath.Join(tmp, "reduction")
+	idle := 40 * 24 * time.Hour
+
+	oldWS := filepath.Join(ws, "projects", "proj-old")
+	oldRed := filepath.Join(red, "conversations", "conv-old")
+	ageTree(t, oldWS, map[string]int{"participants/pA/a.txt": 100, "participants/pB/b.txt": 200, "shared/pub.txt": 50}, idle, now)
+	ageTree(t, oldRed, map[string]int{"participants/pA/trunc/e1": 10, "participants/pB/clear/e1": 20}, idle, now)
+
+	// A recent write by one participant keeps the whole unit alive.
+	liveWS := filepath.Join(ws, "conversations", "conv-live")
+	ageTree(t, liveWS, map[string]int{"participants/pA/a.txt": 100}, idle, now)
+	recent := filepath.Join(liveWS, "participants", "pB", "b.txt")
+	if err := os.MkdirAll(filepath.Dir(recent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recent, []byte("fresh"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(recent, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	activity := fakeActivity{
+		conversations: map[string]time.Time{"conv-old": now.Add(-idle), "conv-live": now.Add(-idle)},
+		projects:      map[string]time.Time{"proj-old": now.Add(-idle)},
+	}
+	cfg := &config.Config{Storage: config.StorageConfig{Categories: map[string]config.StorageCategoryConfig{
+		config.StorageCategoryWorkspace: categoryCfg(30), config.StorageCategoryReduction: categoryCfg(30),
+	}}}
+	c := newTestCleaner(t, cfg, Paths{Workspace: ws, Reduction: red}, activity, now)
+	rep, err := c.Clean(CleanRequest{Categories: []string{config.StorageCategoryWorkspace, config.StorageCategoryReduction}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(oldWS) || exists(oldRed) {
+		t.Fatalf("expired unit with participant dirs survived: ws=%v red=%v", exists(oldWS), exists(oldRed))
+	}
+	if !exists(filepath.Join(liveWS, "participants", "pA", "a.txt")) {
+		t.Fatal("unit with a recently written participant file was deleted")
+	}
+	if got := findCategory(t, rep, config.StorageCategoryWorkspace).FreedBytes; got != 350 {
+		t.Fatalf("workspace freed %d bytes, want 350 (participant files counted)", got)
+	}
+	if got := findCategory(t, rep, config.StorageCategoryReduction).FreedBytes; got != 30 {
+		t.Fatalf("reduction freed %d bytes, want 30", got)
+	}
+}

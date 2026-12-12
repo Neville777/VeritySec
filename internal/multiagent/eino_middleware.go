@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	"veritysec/internal/config"
+	"veritysec/internal/mcp"
 	"veritysec/internal/mcp/builtin"
 	"veritysec/internal/multiagent/toolregistry"
+	"veritysec/internal/tooloutput"
 
 	localbk "github.com/cloudwego/eino-ext/adk/backend/local"
 	"github.com/cloudwego/eino/adk"
@@ -105,6 +107,16 @@ func mergeAlwaysVisibleToolNames(configured []string) []string {
 	return merged
 }
 
+// participantReductionRootDir is the participant's private reduction cache (<session>/participants/<pid>);
+// with no participant it equals reductionCacheRootDir.
+func participantReductionRootDir(configuredBase, projectID, conversationID, participantID string) string {
+	root := reductionCacheRootDir(configuredBase, projectID, conversationID)
+	if seg := tooloutput.SanitizeParticipantSegment(participantID); seg != "" {
+		return filepath.Join(root, "participants", seg)
+	}
+	return root
+}
+
 func reductionCacheRootDir(configuredBase, projectID, conversationID string) string {
 	base := strings.TrimSpace(configuredBase)
 	if base == "" {
@@ -139,7 +151,7 @@ func buildReductionMiddleware(ctx context.Context, mw config.MultiAgentEinoMiddl
 	if loc == nil {
 		return nil, fmt.Errorf("reduction: local backend nil")
 	}
-	root := reductionCacheRootDir(mw.ReductionRootDir, projectID, convID)
+	root := participantReductionRootDir(mw.ReductionRootDir, projectID, convID, mcp.MCPParticipantIDFromContext(ctx))
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, fmt.Errorf("reduction root: %w", err)
 	}
@@ -177,7 +189,7 @@ func buildAgenticReductionMiddleware(
 	if loc == nil {
 		return nil, fmt.Errorf("agentic reduction: local backend nil")
 	}
-	root := reductionCacheRootDir(mw.ReductionRootDir, projectID, convID)
+	root := participantReductionRootDir(mw.ReductionRootDir, projectID, convID, mcp.MCPParticipantIDFromContext(ctx))
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, fmt.Errorf("agentic reduction root: %w", err)
 	}

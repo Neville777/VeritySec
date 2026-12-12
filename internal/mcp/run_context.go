@@ -24,6 +24,7 @@ type einoExecuteRunRegistryCtxKey struct{}
 type mcpConversationIDCtxKey struct{}
 type mcpExecutionIDCtxKey struct{}
 type mcpProjectIDCtxKey struct{}
+type mcpParticipantIDCtxKey struct{}
 type mcpEnvironmentIDCtxKey struct{}
 type resolvedEnvironmentCtxKey struct{}
 type completedExecutionsCtxKey struct{}
@@ -169,6 +170,28 @@ func WithMCPProjectID(ctx context.Context, projectID string) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, mcpProjectIDCtxKey{}, id)
+}
+
+// WithMCPParticipantID injects the AI participant (conversation_participants.id) serving this run, so every file
+// path derived for the run (workspace, spill, sandbox mount) is private to that participant.
+func WithMCPParticipantID(ctx context.Context, participantID string) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	id := strings.TrimSpace(participantID)
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, mcpParticipantIDCtxKey{}, id)
+}
+
+// MCPParticipantIDFromContext reads the participant id ("" = legacy shared layout).
+func MCPParticipantIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(mcpParticipantIDCtxKey{}).(string)
+	return v
 }
 
 // MCPProjectIDFromContext reads the project ID.

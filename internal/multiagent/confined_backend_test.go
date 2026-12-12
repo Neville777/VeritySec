@@ -31,7 +31,7 @@ func newConfEnv(t *testing.T, projectID, participant string) *confEnv {
 	conf := &fsConfinement{WorkspaceBase: e.wsBase, ProjectID: projectID, ConversationID: "conv1", ParticipantID: participant,
 		SkillsDir: e.skills, ReductionBase: e.redBase, UploadsBase: e.uploads}
 	e.ws = conf.rwRoot()
-	e.redRoot = tooloutput.SessionRoot(e.redBase, projectID, "conv1")
+	e.redRoot = tooloutput.ParticipantSessionRoot(e.redBase, projectID, "conv1", participant)
 	e.upload = filepath.Join(e.uploads, "2026-01-02", "conv1")
 	for _, d := range []string{e.ws, e.skills, e.redRoot, e.upload, filepath.Join(repo, "data"),
 		filepath.Join(e.wsBase, "conversations", "other"), filepath.Join(e.wsBase, "projects", "otherproj"),

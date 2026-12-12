@@ -315,6 +315,7 @@ func (s *ExecutionService) finishEntry(ctx context.Context, entry *executionEntr
 		ExecutionID:    id,
 	}
 	if ctx != nil {
+		spill.ParticipantID = MCPParticipantIDFromContext(ctx)
 		if pid := MCPProjectIDFromContext(ctx); pid != "" {
 			spill.ProjectID = pid
 		}

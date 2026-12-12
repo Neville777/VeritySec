@@ -1218,6 +1218,7 @@ func (s *Server) FinishToolExecution(ctx context.Context, executionID, toolName 
 		ProjectID:      MCPProjectIDFromContext(ctx),
 		ConversationID: exec.ConversationID,
 		ExecutionID:    id,
+		ParticipantID:  MCPParticipantIDFromContext(ctx),
 	}
 	if failed {
 		st, msg := executionStatusAndMessage(invokeErr)

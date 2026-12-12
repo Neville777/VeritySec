@@ -27,7 +27,7 @@ type fsConfinement struct {
 	ConversationID string
 	ParticipantID  string // optional; "" = plain session workspace
 	SkillsDir      string // read-only
-	ReductionBase  string // reduction_root_dir ("" = tooloutput default); only this session's subtree is readable
+	ReductionBase  string // reduction_root_dir ("" = tooloutput default); only this session's (participant's) subtree is readable
 	UploadsBase    string // chat_uploads directory; only <date>/<this conversation> is readable ("" = cwd/chat_uploads)
 	Logger         *zap.Logger
 }
@@ -59,7 +59,7 @@ func (c *fsConfinement) roots() []confRoot {
 	if s := strings.TrimSpace(c.SkillsDir); s != "" {
 		out = append(out, confRoot{absPath(s), false})
 	}
-	out = append(out, confRoot{absPath(tooloutput.SessionRoot(c.ReductionBase, c.ProjectID, c.ConversationID)), false})
+	out = append(out, confRoot{absPath(tooloutput.ParticipantSessionRoot(c.ReductionBase, c.ProjectID, c.ConversationID, c.ParticipantID)), false})
 	if conv := strings.TrimSpace(c.ConversationID); conv != "" {
 		base := strings.TrimSpace(c.UploadsBase)
 		if base == "" {
@@ -336,7 +336,7 @@ func (b *confinedBackend) Edit(ctx context.Context, req *filesystem.EditRequest)
 // confineAgenticFS wraps the raw local backend for model-facing file tools. The raw backend must
 // still be used for internal consumers (reduction middleware, plantask, skill loader) whose paths
 // are not model-controlled. Returns nil when loc is nil.
-func confineAgenticFS(loc *localbk.Local, appWorkspaceBase, skillsDir, reductionBase, conversationID, projectID string, logger *zap.Logger) filesystem.Backend {
+func confineAgenticFS(loc *localbk.Local, appWorkspaceBase, skillsDir, reductionBase, conversationID, projectID, participantID string, logger *zap.Logger) filesystem.Backend {
 	if loc == nil {
 		return nil
 	}
@@ -348,6 +348,7 @@ func confineAgenticFS(loc *localbk.Local, appWorkspaceBase, skillsDir, reduction
 		WorkspaceBase:  appWorkspaceBase,
 		ProjectID:      projectID,
 		ConversationID: conversationID,
+		ParticipantID:  participantID,
 		SkillsDir:      skillsDir,
 		ReductionBase:  reductionBase,
 		UploadsBase:    uploads,

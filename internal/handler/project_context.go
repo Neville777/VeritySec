@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
 	"go.uber.org/zap"
 	"veritysec/internal/database"
+	"veritysec/internal/mcp"
 	"veritysec/internal/multiagent"
 	"veritysec/internal/project"
 )
@@ -13,8 +15,18 @@ import (
 // User input is carried by the message history; after compression, the summarization instructions keep the key constraints.
 // Failed to create the session working directory
 func (h *AgentHandler) agentSessionContextBlock(conversationID string) string {
+	return h.agentSessionContextBlockFor(conversationID, "")
+}
+
+// agentSessionContextBlockCtx is agentSessionContextBlock for a run whose context carries an AI participant: the
+// working-directory block then names that participant's private workspace and the read-only shared directory.
+func (h *AgentHandler) agentSessionContextBlockCtx(ctx context.Context, conversationID string) string {
+	return h.agentSessionContextBlockFor(conversationID, mcp.MCPParticipantIDFromContext(ctx))
+}
+
+func (h *AgentHandler) agentSessionContextBlockFor(conversationID, participantID string) string {
 	var parts []string
-	if ws := h.buildWorkspaceBlock(conversationID); ws != "" {
+	if ws := h.buildWorkspaceBlock(conversationID, participantID); ws != "" {
 		parts = append(parts, ws)
 	}
 	if bb := h.projectBlackboardBlock(conversationID); bb != "" {
@@ -184,7 +196,7 @@ func (h *AgentHandler) engagementContextBlock(conversationID string) string {
 	return brief.FormatAsSystemBlock()
 }
 
-func (h *AgentHandler) buildWorkspaceBlock(conversationID string) string {
+func (h *AgentHandler) buildWorkspaceBlock(conversationID, participantID string) string {
 	if h == nil || h.config == nil {
 		return ""
 	}
@@ -193,7 +205,7 @@ func (h *AgentHandler) buildWorkspaceBlock(conversationID string) string {
 		return ""
 	}
 	projectID := h.conversationProjectID(conversationID)
-	rel := project.WorkspaceRootDir(h.config.Agent.WorkspaceRootDir, projectID, conversationID)
+	rel, sharedRel := project.ParticipantWorkspaceRoots(h.config.Agent.WorkspaceRootDir, projectID, conversationID, participantID)
 	abs, err := project.EnsureWorkspace(rel)
 	if err != nil {
 		if h.logger != nil {
@@ -204,6 +216,12 @@ func (h *AgentHandler) buildWorkspaceBlock(conversationID string) string {
 				zap.Error(err))
 		}
 		return ""
+	}
+	if sharedRel != "" {
+		sharedAbs, serr := project.EnsureWorkspace(sharedRel)
+		if serr == nil {
+			return project.BuildParticipantWorkspaceBlock(abs, sharedAbs) + "\n\n" + project.BuildWorkspaceInventoryBlock(abs)
+		}
 	}
 	return project.BuildWorkspaceBlock(abs) + "\n\n" + project.BuildWorkspaceInventoryBlock(abs)
 }

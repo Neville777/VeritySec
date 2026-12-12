@@ -168,3 +168,101 @@ func TestDeleteProjectRemovesReductionDir(t *testing.T) {
 		t.Fatalf("expected removed dir %s, stat err=%v", projectWorkspaceDir, statErr)
 	}
 }
+
+func TestDeleteConversationRemovesParticipantDirs(t *testing.T) {
+	tmp := t.TempDir()
+	db, err := NewDB(filepath.Join(tmp, "conversations.db"), zap.NewNop())
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	defer db.Close()
+	reductionBase := filepath.Join(tmp, "reduction")
+	workspaceBase := filepath.Join(tmp, "workspace")
+	db.SetEinoConversationDirs("", "", reductionBase, workspaceBase)
+
+	put := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists := func(dir string) bool { _, err := os.Stat(dir); return err == nil }
+
+	// Conversation-bound: participant dirs live inside conversations/<id> and go with it.
+	conv, err := db.CreateConversation("c", ConversationCreateMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := db.EnsureParticipant(conv.ID, ParticipantInput{ChannelID: "ch", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cseg := sanitizeConversationPathSegment(conv.ID)
+	convPartWS := filepath.Join(workspaceBase, "conversations", cseg, "participants", cp.ID)
+	convShared := filepath.Join(workspaceBase, "conversations", cseg, "shared")
+	convPartRed := filepath.Join(reductionBase, "conversations", cseg, "participants", cp.ID, "trunc")
+	put(convPartWS)
+	put(convShared)
+	put(convPartRed)
+	if err := db.DeleteConversation(conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{convPartWS, convShared, convPartRed} {
+		if exists(d) {
+			t.Fatalf("%s survived conversation delete", d)
+		}
+	}
+
+	// Project-bound: only the deleted conversation's participant dirs go; the project tree, shared/ and the
+	// sibling conversation's participants stay until the project is deleted.
+	proj, err := db.CreateProject(&Project{Name: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pseg := sanitizeConversationPathSegment(proj.ID)
+	mk := func(title string) (*Conversation, *Participant) {
+		c, err := db.CreateConversation(title, ConversationCreateMeta{ProjectID: proj.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := db.EnsureParticipant(c.ID, ParticipantInput{ChannelID: "ch", Model: "m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, p
+	}
+	c1, p1 := mk("one")
+	_, p2 := mk("two")
+	wsOf := func(p *Participant) string {
+		return filepath.Join(workspaceBase, "projects", pseg, "participants", p.ID)
+	}
+	redOf := func(p *Participant) string {
+		return filepath.Join(reductionBase, "projects", pseg, "participants", p.ID, "clear")
+	}
+	projShared := filepath.Join(workspaceBase, "projects", pseg, "shared")
+	for _, d := range []string{wsOf(p1), wsOf(p2), redOf(p1), redOf(p2), projShared} {
+		put(d)
+	}
+	if err := db.DeleteConversation(c1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if exists(wsOf(p1)) || exists(redOf(p1)) {
+		t.Fatal("deleted conversation's participant dirs survived")
+	}
+	for _, d := range []string{wsOf(p2), redOf(p2), projShared} {
+		if !exists(d) {
+			t.Fatalf("%s must survive a sibling conversation delete", d)
+		}
+	}
+	if err := db.DeleteProject(proj.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(workspaceBase, "projects", pseg), filepath.Join(reductionBase, "projects", pseg)} {
+		if exists(d) {
+			t.Fatalf("%s survived project delete", d)
+		}
+	}
+}

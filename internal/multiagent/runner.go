@@ -16,6 +16,7 @@ import (
 	"veritysec/internal/config"
 	"veritysec/internal/database"
 	"veritysec/internal/einomcp"
+	"veritysec/internal/mcp"
 	"veritysec/internal/project"
 	"veritysec/internal/reasoning"
 	"veritysec/internal/security"
@@ -89,6 +90,9 @@ func RunDeepAgent(
 	appCfg = investigationBudgetConfig(appCfg, db, conversationID)
 	var commitBudget func(int)
 	var budgetErr error
+	// Tool executions and spills derive the same workspace/reduction roots as the file tools below only when the
+	// project is on the context (project-bound conversations share projects/<id>, not conversations/<id>).
+	ctx = mcp.WithMCPProjectID(ctx, projectID)
 	ctx, appCfg, commitBudget, budgetErr = environmentBudgetConfig(ctx, appCfg, db, conversationID)
 	if budgetErr != nil {
 		return nil, budgetErr
@@ -138,7 +142,7 @@ func RunDeepAgent(
 	}
 	// Model-facing file tools (ls/read_file/write_file/edit_file/glob/grep) get a path-confined view;
 	// reduction/plantask/skill internals keep the raw backend.
-	agenticFS := confineAgenticFS(agenticLoc, appCfg.Agent.WorkspaceRootDir, appCfg.SkillsDir, ma.EinoMiddleware.ReductionRootDir, conversationID, projectID, logger)
+	agenticFS := confineAgenticFS(agenticLoc, appCfg.Agent.WorkspaceRootDir, appCfg.SkillsDir, ma.EinoMiddleware.ReductionRootDir, conversationID, projectID, mcp.MCPParticipantIDFromContext(ctx), logger)
 
 	holder := &einomcp.ConversationHolder{}
 	holder.Set(conversationID)

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -831,5 +833,41 @@ func TestFailoverCallIsBilledToAndAuthoredByTheFailoverModel(t *testing.T) {
 	author, _ := body["author"].(map[string]any)
 	if author["channelId"] != "gpt-ch" || author["model"] != "gpt-5" {
 		t.Fatalf("author must be the model that served the call: %v", author)
+	}
+}
+
+func TestPrepareAssignsPerParticipantWorkspaceAndPrompt(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.h.config.Agent.WorkspaceRootDir = t.TempDir()
+	a := f.prepare(ChatRequest{Message: "scan", AIChannelID: "claude-ch"}, "eino_agent")
+	b := f.prepare(ChatRequest{Message: "next", ConversationID: a.ConversationID, AIChannelID: "gpt-ch"}, "eino_agent")
+	a2 := f.prepare(ChatRequest{Message: "again", ConversationID: a.ConversationID, AIChannelID: "claude-ch"}, "eino_agent")
+	if a.ParticipantID == "" || b.ParticipantID == "" || a.ParticipantID == b.ParticipantID {
+		t.Fatalf("participant ids: a=%q b=%q", a.ParticipantID, b.ParticipantID)
+	}
+	if a2.ParticipantID != a.ParticipantID {
+		t.Fatalf("same model must keep its workspace: %q vs %q", a2.ParticipantID, a.ParticipantID)
+	}
+	if p, err := f.db.GetParticipant(a.ParticipantID); err != nil || p == nil {
+		t.Fatalf("participant id is not a conversation participant: %v", err)
+	}
+	ba := f.h.agentSessionContextBlockFor(a.ConversationID, a.ParticipantID)
+	bb := f.h.agentSessionContextBlockFor(b.ConversationID, b.ParticipantID)
+	root := f.h.config.Agent.WorkspaceRootDir
+	for _, c := range []struct{ block, pid, peer string }{{ba, a.ParticipantID, b.ParticipantID}, {bb, b.ParticipantID, a.ParticipantID}} {
+		if !strings.Contains(c.block, filepath.Join("participants", c.pid)) || !strings.Contains(c.block, "publish_file") || !strings.Contains(c.block, "shared") {
+			t.Errorf("prompt lacks private/shared paths:\n%s", c.block)
+		}
+		if strings.Contains(c.block, c.peer) {
+			t.Errorf("prompt leaks the peer's directory:\n%s", c.block)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "conversations")); err != nil {
+		t.Fatalf("workspace not created under configured base: %v", err)
+	}
+	// No participant (legacy / light / framework-less roles) keeps the old block.
+	legacy := f.h.agentSessionContextBlockFor(a.ConversationID, "")
+	if strings.Contains(legacy, "publish_file") || strings.Contains(legacy, "participants") {
+		t.Fatalf("legacy prompt changed:\n%s", legacy)
 	}
 }

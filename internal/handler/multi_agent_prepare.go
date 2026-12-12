@@ -37,6 +37,10 @@ type multiAgentPrepared struct {
 	// turn redoes an earlier assistant message on that channel.
 	Channel          *turnChannel
 	RetryOfMessageID string
+	// ParticipantID is the AI participant (conversation_participants.id) that serves this turn. It scopes every file
+	// path of the run (private workspace, spill, sandbox). Empty for light-phase turns, roles without framework tools
+	// and runs where no participant could be resolved: those keep the shared legacy layout.
+	ParticipantID string
 }
 
 func chatRequestAgentMode(req *ChatRequest, source string) string {
@@ -372,14 +376,17 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 
 	assistantMsg, aerr := h.db.AddMessage(conversationID, "assistant", "Processing...", nil)
 	var assistantMessageID string
+	var participantID string
 	if aerr != nil {
 		h.logger.Warn("failed to create assistant message placeholder", zap.Error(aerr))
 	} else if assistantMsg != nil {
 		assistantMessageID = assistantMsg.ID
 		// Who writes this message: the participant of the resolved serving channel.
 		if turnChan.ID != "" || turnChan.Model != "" {
-			if _, perr := h.db.AssignAssistantAuthor(assistantMessageID, conversationID, curParticipant); perr != nil {
+			if part, perr := h.db.AssignAssistantAuthor(assistantMessageID, conversationID, curParticipant); perr != nil {
 				h.logger.Warn("failed to record assistant message author", zap.String("messageId", assistantMessageID), zap.Error(perr))
+			} else if part != nil && phase != database.AgentPhaseLight && !roleProfile.DisableFrameworkTools {
+				participantID = part.ID
 			}
 		}
 		if retry != nil {
@@ -412,6 +419,7 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		OwnerUserID:        session.UserID,
 		Channel:            turnChan,
 		RetryOfMessageID:   retryOfID(retry),
+		ParticipantID:      participantID,
 	}, nil
 }
 

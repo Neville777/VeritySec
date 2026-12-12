@@ -288,6 +288,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	executor.SetShellNoOutputTimeoutSeconds(cfg.Agent.ShellNoOutputTimeoutSeconds)
 	executor.SetToolOutputMaxBytes(cfg.MultiAgent.EinoMiddleware.ReductionMaxLengthForTruncEffective())
 	executor.SetToolOutputSpillRoot(cfg.MultiAgent.EinoMiddleware.ReductionRootDir)
+	executor.SetWorkspaceBase(cfg.Agent.WorkspaceRootDir)
 	executor.SetToolExecution(cfg.ToolExecution, filepath.Dir(cfg.Database.Path))
 	executor.SetEgressObserver(environmentEgressObserver(db, log.Logger))
 	artifactRoot := strings.TrimSpace(cfg.Agent.EnvironmentArtifactsDir)
@@ -719,6 +720,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	evidenceRoot := filepath.Join(filepath.Dir(dbPath), "evidence")
 	registerReadEvidenceTool(mcpServer, db, evidenceRoot)
 	registerQueryExecutionResultTool(mcpServer, db, evidenceRoot)
+	registerPublishFileTool(mcpServer, db, auditSvc, cfg)
 	registerWebTools(mcpServer, getWebSearchStore())
 	configHandler := handler.NewConfigHandler(configPath, cfg, mcpServer, executor, agent, attackChainHandler, externalMCPMgr, log.Logger)
 	configHandler.SetDB(db)
@@ -826,6 +828,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		registerEngagementStageTools(mcpServer, db, auditSvc)
 		registerReadEvidenceTool(mcpServer, db, filepath.Join(filepath.Dir(dbPath), "evidence"))
 		registerQueryExecutionResultTool(mcpServer, db, filepath.Join(filepath.Dir(dbPath), "evidence"))
+		registerPublishFileTool(mcpServer, db, auditSvc, cfg)
 		registerWebTools(mcpServer, getWebSearchStore())
 		return nil
 	}

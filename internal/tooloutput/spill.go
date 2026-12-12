@@ -26,6 +26,9 @@ type SpillOpts struct {
 	ProjectID      string
 	ConversationID string
 	ExecutionID    string // preferred file name; empty → uuid
+	// ParticipantID, when set, moves the spill under <session>/participants/<id> so two AI participants of one
+	// conversation can never overwrite or read each other's files. Empty keeps the legacy layout.
+	ParticipantID string
 }
 
 // DurableSink stores the same chunks as the reduction spill, but in a
@@ -60,10 +63,46 @@ func SessionRoot(configuredBase, projectID, conversationID string) string {
 	return filepath.Join(base, "conversations", sanitizeSegment(conv))
 }
 
+// SanitizeParticipantSegment maps a participant id to a single safe path segment
+// (letters, digits, '.', '_', '-'; no leading dot). Empty input returns "".
+func SanitizeParticipantSegment(pid string) string {
+	pid = strings.TrimSpace(pid)
+	if pid == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range pid {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	s := strings.TrimLeft(b.String(), ".")
+	if len(s) > 64 {
+		s = s[:64]
+	}
+	if s == "" {
+		return "_"
+	}
+	return s
+}
+
+// ParticipantSessionRoot is the reduction root of one participant: <SessionRoot>/participants/<pid>.
+// With an empty participant it is the plain SessionRoot (legacy layout).
+func ParticipantSessionRoot(configuredBase, projectID, conversationID, participantID string) string {
+	root := SessionRoot(configuredBase, projectID, conversationID)
+	if seg := SanitizeParticipantSegment(participantID); seg != "" {
+		return filepath.Join(root, "participants", seg)
+	}
+	return root
+}
+
 // WriteTruncFile writes full content under {sessionRoot}/trunc/{id} and returns
 // an absolute path suitable for read_file.
 func WriteTruncFile(opts SpillOpts, content string) (string, error) {
-	session := SessionRoot(opts.RootDir, opts.ProjectID, opts.ConversationID)
+	session := ParticipantSessionRoot(opts.RootDir, opts.ProjectID, opts.ConversationID, opts.ParticipantID)
 	id := strings.TrimSpace(opts.ExecutionID)
 	if id == "" {
 		id = uuid.NewString()
@@ -276,7 +315,7 @@ func (t *Tee) ensureOpenLocked() error {
 		return t.err
 	}
 	t.open = true
-	session := SessionRoot(t.opts.RootDir, t.opts.ProjectID, t.opts.ConversationID)
+	session := ParticipantSessionRoot(t.opts.RootDir, t.opts.ProjectID, t.opts.ConversationID, t.opts.ParticipantID)
 	id := strings.TrimSpace(t.opts.ExecutionID)
 	if id == "" {
 		id = uuid.NewString()

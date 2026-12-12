@@ -889,6 +889,7 @@ func (h *ConfigHandler) UpdateConfig(c *gin.Context) {
 		if h.executor != nil {
 			h.executor.SetToolOutputMaxBytes(h.config.MultiAgent.EinoMiddleware.ReductionMaxLengthForTruncEffective())
 			h.executor.SetToolOutputSpillRoot(h.config.MultiAgent.EinoMiddleware.ReductionRootDir)
+			h.executor.SetWorkspaceBase(h.config.Agent.WorkspaceRootDir)
 		}
 		if h.mcpServer != nil {
 			h.mcpServer.ConfigureHTTPToolCallTimeoutFromAgentMinutes(h.config.Agent.ToolTimeoutMinutes)
@@ -1785,6 +1786,7 @@ func (h *ConfigHandler) ApplyConfig(c *gin.Context) {
 	// Re-register security tools
 	h.executor.SetToolOutputMaxBytes(h.config.MultiAgent.EinoMiddleware.ReductionMaxLengthForTruncEffective())
 	h.executor.SetToolOutputSpillRoot(h.config.MultiAgent.EinoMiddleware.ReductionRootDir)
+	h.executor.SetWorkspaceBase(h.config.Agent.WorkspaceRootDir)
 	h.executor.RegisterTools(h.mcpServer)
 	mcp.RegisterExecutionControlTools(h.mcpServer, h.externalMCPMgr)
 
@@ -1864,6 +1866,7 @@ func (h *ConfigHandler) ApplyConfig(c *gin.Context) {
 	if h.executor != nil {
 		h.executor.SetToolOutputMaxBytes(h.config.MultiAgent.EinoMiddleware.ReductionMaxLengthForTruncEffective())
 		h.executor.SetToolOutputSpillRoot(h.config.MultiAgent.EinoMiddleware.ReductionRootDir)
+		h.executor.SetWorkspaceBase(h.config.Agent.WorkspaceRootDir)
 	}
 	if h.externalMCPMgr != nil {
 		h.externalMCPMgr.ConfigureToolWaitTimeoutSeconds(h.config.Agent.ToolWaitTimeoutSeconds)

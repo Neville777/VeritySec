@@ -12,6 +12,7 @@ type ToolResultSpillConfig struct {
 	ProjectID      string
 	ConversationID string
 	ExecutionID    string
+	ParticipantID  string
 }
 
 // NormalizeToolResultForStorage returns the canonical result used by both the
@@ -64,6 +65,7 @@ func NormalizeToolResultForStorageWithSpill(result *ToolResult, maxBytes int, sp
 				ProjectID:      spill.ProjectID,
 				ConversationID: spill.ConversationID,
 				ExecutionID:    spill.ExecutionID,
+				ParticipantID:  spill.ParticipantID,
 			})}}
 		}
 		return out
@@ -73,6 +75,7 @@ func NormalizeToolResultForStorageWithSpill(result *ToolResult, maxBytes int, sp
 		ProjectID:      spill.ProjectID,
 		ConversationID: spill.ConversationID,
 		ExecutionID:    spill.ExecutionID,
+		ParticipantID:  spill.ParticipantID,
 	})
 	out.Content = []Content{{Type: "text", Text: bound}}
 	return out

@@ -50,6 +50,7 @@ type Executor struct {
 	shellNoOutputTimeoutSec int // idle seconds with no new execute/exec output; 0 = default 300; -1 = disabled (see SetShellNoOutputTimeoutSeconds)
 	toolOutputMaxBytes      int
 	spillRootDir            string
+	workspaceBase           string // agent.workspace_root_dir ("" = tmp/workspace); the sandbox shared dir lives beneath it
 	toolExec                config.ToolExecutionConfig // zero value => runtime "none"
 	sandboxBaseDir          string                     // data directory under which per-run work dirs are created
 	egressObserver          EgressObserver
@@ -133,21 +134,10 @@ func (e *Executor) newToolCommand(ctx context.Context, toolName, name string, ar
 			_ = os.Remove(envFile)
 		}
 	}
-	var sharedDir, sharedRoot string
-	if convID := strings.TrimSpace(mcp.MCPConversationIDFromContext(ctx)); convID != "" {
-		// Same layout the agent uses: <cwd>/tmp/workspace/conversations/<id>.
-		rel := project.WorkspaceRootDir("", "", convID)
-		absDir, aerr := filepath.Abs(rel)
-		absRoot, rerr := filepath.Abs(filepath.Dir(rel))
-		if aerr != nil || rerr != nil {
-			cleanup()
-			return nil, ctx, noop, fmt.Errorf("sandbox: resolve conversation workspace")
-		}
-		if merr := os.MkdirAll(absDir, 0o700); merr != nil {
-			cleanup()
-			return nil, ctx, noop, fmt.Errorf("sandbox: create conversation workspace: %w", merr)
-		}
-		sharedDir, sharedRoot = absDir, absRoot
+	sharedDir, sharedRoot, serr := e.sandboxSharedDirs(ctx)
+	if serr != nil {
+		cleanup()
+		return nil, ctx, noop, serr
 	}
 	toolsDir, terr := sandboxToolsDir(e.sandboxBaseDir)
 	if terr != nil {
@@ -186,6 +176,37 @@ func (e *Executor) newToolCommand(ctx context.Context, toolName, name string, ar
 		cancel = c
 	}
 	return commandBuilder(ctx, "docker", dargs...), ctx, func() { cancel(); cleanup() }, nil
+}
+
+// SetWorkspaceBase sets agent.workspace_root_dir so the sandbox mounts the same workspace the agent's file
+// tools use ("" = tmp/workspace).
+func (e *Executor) SetWorkspaceBase(base string) {
+	if e != nil {
+		e.workspaceBase = strings.TrimSpace(base)
+	}
+}
+
+// sandboxSharedDirs resolves the host directory a sandboxed tool may read and write. It is the directory the
+// agent's file tools use for the run: the participant's private directory
+// (<workspace>/participants/<pid>) when the run belongs to an AI participant, otherwise the plain session
+// workspace (projects/<id> when the conversation is project-bound, else conversations/<id>). Only that one
+// directory is mounted, at the same host path; the root is its parent so sandbox validation can confirm
+// the directory (after symlink resolution) stays beneath it. No conversation means no shared mount.
+func (e *Executor) sandboxSharedDirs(ctx context.Context) (dir, root string, err error) {
+	convID := strings.TrimSpace(mcp.MCPConversationIDFromContext(ctx))
+	if convID == "" {
+		return "", "", nil
+	}
+	rw, _ := project.ParticipantWorkspaceRoots(e.workspaceBase, mcp.MCPProjectIDFromContext(ctx), convID, mcp.MCPParticipantIDFromContext(ctx))
+	absDir, aerr := filepath.Abs(rw)
+	absRoot, rerr := filepath.Abs(filepath.Dir(rw))
+	if aerr != nil || rerr != nil {
+		return "", "", fmt.Errorf("sandbox: resolve conversation workspace")
+	}
+	if merr := os.MkdirAll(absDir, 0o700); merr != nil {
+		return "", "", fmt.Errorf("sandbox: create conversation workspace: %w", merr)
+	}
+	return absDir, absRoot, nil
 }
 
 // ToolsDir returns the shared, writable tool directory mounted into the sandbox
@@ -356,6 +377,7 @@ func (e *Executor) spillOptsFromContext(ctx context.Context) tooloutput.SpillOpt
 	if ctx != nil {
 		opts.ConversationID = mcp.MCPConversationIDFromContext(ctx)
 		opts.ProjectID = mcp.MCPProjectIDFromContext(ctx)
+		opts.ParticipantID = mcp.MCPParticipantIDFromContext(ctx)
 		opts.ExecutionID = mcp.MCPExecutionIDFromContext(ctx)
 	}
 	if opts.ExecutionID == "" {
