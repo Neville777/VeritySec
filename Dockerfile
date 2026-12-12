@@ -23,8 +23,16 @@ COPY --from=builder /app/roles ./roles
 COPY --from=builder /app/skills ./skills
 COPY --from=builder /app/agents ./agents
 
-RUN addgroup -S app && adduser -S -G app -h /app -s /sbin/nologin app \
- && addgroup -g 144 docker 2>/dev/null || true \
+# The app user must have the SAME uid/gid as the host user that owns the
+# bind-mounted dirs (data/, log/, ...), so those can be 0750/0700 instead of
+# world-writable. Override: docker build --build-arg APP_UID=$(id -u) --build-arg APP_GID=$(id -g)
+# DOCKER_GID should equal the gid of /var/run/docker.sock on the host
+# (stat -c %g /var/run/docker.sock); scripts/run-container.sh also passes --group-add.
+ARG APP_UID=1000
+ARG APP_GID=1000
+ARG DOCKER_GID=144
+RUN addgroup -S -g ${APP_GID} app && adduser -S -u ${APP_UID} -G app -h /app -s /sbin/nologin app \
+ && (addgroup -g ${DOCKER_GID} docker 2>/dev/null || true) \
  && addgroup app docker \
  && mkdir -p /app/data /app/data/evidence /app/log /app/chat_uploads /app/tmp/reduction /app/tmp/workspace /app/tmp/c2 \
  && chown -R app:app /app/data /app/log /app/chat_uploads /app/tmp

@@ -1,10 +1,59 @@
+# VCS / editor / agent state
 .git
-frontend/dist
-frontend/node_modules
-*.db
-*.db-wal
-*.db-shm
+.github
+.claude/
+.idea/
+.vscode/
+
+# Runtime data and bind-mounted dirs (never part of the image)
 data/
 log/
 tmp/
-.claude/
+chat_uploads/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.log
+
+# Secrets / local config (image uses config.example.yaml)
+config.yaml
+config.local.yaml
+config.yaml.backup
+*.backup
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+.update-lock
+.upgrade-backup/
+
+# Host-built binaries and test binaries (image builds its own)
+/server
+/veritysec
+*.test
+
+# Python venv / node build trees
+venv/
+**/venv/
+**/__pycache__/
+frontend/dist
+frontend/node_modules
+**/node_modules
+
+# Not needed by the Dockerfile or any go:embed (only internal/database/schemas is embedded)
+knowledge_base/
+docs/
+images/
+screenshots/
+benchmarks/
+plugins/
+mcp-servers/
+docker/
+scripts/
+*.md
+archietect.toml

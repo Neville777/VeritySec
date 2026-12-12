@@ -105,3 +105,11 @@ because = "The old readiness probe (40 tokens, no tools) returned 'pong' and the
 rejected = ["A single ready boolean from a trivial probe", "Running the compatibility check automatically at startup or on every page load", "Blocking sending when a channel is policy restricted", "Rewriting the application prompt to get past a provider's classifier"]
 links = ["web/static/css/style.css", "web/templates/index.html", "web/static/i18n/en-US.json", "web/static/i18n/ru-RU.json", "web/static/i18n/ar-SA.json", "internal/modelready"]
 proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "container-build-context-and-uid-mapping"
+decision = "The Docker build context excludes development artifacts, stale binaries, test binaries, docs, secrets and key material (about 499 MB down to 23 MB), and the image creates the app user with the host uid/gid via APP_UID/APP_GID build args so bind-mounted data directories are owned by the app user and no directory needs to be world-writable."
+because = "The context shipped venv, two 100MB+ stale binaries and test binaries on every build. The container ran as a uid that did not match the bind-mounted directories, which was worked around by making agents/, skills/, data/, tmp/, chat_uploads/ and log/ world-writable (0757/0777) and config.yaml world-readable with plaintext keys. Matching the uid removes the need for those modes; scripts/harden-permissions.sh applies the tight modes and scripts/run-container.sh runs the container loopback-only."
+rejected = ["Keeping world-writable bind-mounted directories", "Running the container as root", "Leaving the build context unfiltered"]
+links = ["Dockerfile", ".dockerignore"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
