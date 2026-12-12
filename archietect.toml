@@ -113,3 +113,19 @@ because = "The context shipped venv, two 100MB+ stale binaries and test binaries
 rejected = ["Keeping world-writable bind-mounted directories", "Running the container as root", "Leaving the build context unfiltered"]
 links = ["Dockerfile", ".dockerignore"]
 proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "feed-sync-state-is-not-hypothesis-history"
+decision = "feed_sync_state is an intentional table, not a duplicate of hypothesis_status_history: it stores the last attempt, last success, last error, failure count and record count of each background data feed (breach-intel feeds, NVD)."
+because = "The two tables share only the generic word 'state'. hypothesis_status_history records the lifecycle transitions of hypotheses; feed_sync_state is a small per-feed operational record so that a failed or stale feed is visible and durable instead of living only in logs. Merging them would couple unrelated domains."
+rejected = ["Extending hypothesis_status_history with feed rows", "Keeping feed sync outcomes only in logs"]
+links = ["feed_sync_state", "hypothesis_status_history", "internal/database/schemas/application.sql"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "knowledge-index-failures-durable-retry-state"
+decision = "knowledge_index_failures persists per-item embedding failures (attempts, last error, next_retry_at) so failed knowledge items back off exponentially instead of being retried on every startup."
+because = "With an unreachable or unauthorised embedding endpoint the indexer retried and failed on every restart. A durable per-item retry state, with one concise warning per run and a pre-flight skip when a remote endpoint has no API key, stops the repeated doomed calls without blocking startup."
+rejected = ["Retrying every item on every startup", "Disabling knowledge indexing permanently after a failure"]
+links = ["knowledge_index_failures", "internal/database/schemas/knowledge.sql"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"

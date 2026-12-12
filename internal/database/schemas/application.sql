@@ -1459,6 +1459,16 @@ CREATE TABLE IF NOT EXISTS cve_cache (
 );
 
 CREATE INDEX IF NOT EXISTS idx_cve_cache_category ON cve_cache(category);
+-- Durable last-attempt/last-success state for background feed syncs (NVD, breach intel feeds).
+CREATE TABLE IF NOT EXISTS feed_sync_state (
+    feed_name TEXT PRIMARY KEY,
+    last_attempt_at DATETIME NOT NULL,
+    last_success_at DATETIME,
+    last_error TEXT NOT NULL DEFAULT '',
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_record_count INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE INDEX IF NOT EXISTS idx_cve_cache_vendor ON cve_cache(affected_vendor);
 CREATE INDEX IF NOT EXISTS idx_cve_cache_cvss ON cve_cache(cvss_score);
 

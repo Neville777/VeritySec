@@ -35,6 +35,15 @@ CREATE TABLE knowledge_retrieval_logs (
     created_at DATETIME NOT NULL
 );
 
+CREATE TABLE knowledge_index_failures (
+    item_id TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    last_attempt_at DATETIME NOT NULL,
+    next_retry_at DATETIME NOT NULL,
+    FOREIGN KEY (item_id) REFERENCES knowledge_base_items(id) ON DELETE CASCADE
+);
+
 CREATE INDEX idx_knowledge_embeddings_item_id ON knowledge_embeddings(item_id);
 
 CREATE INDEX idx_knowledge_items_category ON knowledge_base_items(category);

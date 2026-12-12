@@ -64,6 +64,9 @@ func (h *FeedHandler) FetchAllFeeds() {
 				h.logger.Warn("unknown feed type", zap.String("type", f.FeedType))
 				return
 			}
+			if rerr := h.store.db.RecordFeedSync("breachintel:"+f.Name, count, err); rerr != nil {
+				h.logger.Debug("failed to persist feed sync state", zap.String("feed", f.Name), zap.Error(rerr))
+			}
 			if err != nil {
 				h.logger.Warn("breach intel feed fetch failed", zap.String("feed", f.Name), zap.Error(err))
 				return

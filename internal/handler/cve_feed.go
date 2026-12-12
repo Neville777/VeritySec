@@ -288,6 +288,7 @@ func (h *CVEFeedHandler) FetchAndCacheFromNVD() {
 	const pageSize, maxPages = 2000, 10
 	client := &http.Client{Timeout: 60 * time.Second}
 	var nvdResp nvdResponse
+	var fetchErr error
 	for page := 0; page < maxPages; page++ {
 		url := fmt.Sprintf(
 			"https://services.nvd.nist.gov/rest/json/cves/2.0?pubStartDate=%s&pubEndDate=%s&resultsPerPage=%d&startIndex=%d",
@@ -295,6 +296,7 @@ func (h *CVEFeedHandler) FetchAndCacheFromNVD() {
 		)
 		resp, err := client.Get(url)
 		if err != nil {
+			fetchErr = fmt.Errorf("NVD API fetch failed: %w", err)
 			h.logger.Warn("NVD API fetch failed", zap.Error(err))
 			break
 		}
@@ -302,15 +304,18 @@ func (h *CVEFeedHandler) FetchAndCacheFromNVD() {
 		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
 		_ = resp.Body.Close()
 		if rerr != nil {
+			fetchErr = fmt.Errorf("NVD API read failed: %w", rerr)
 			h.logger.Warn("NVD API read failed", zap.Error(rerr))
 			break
 		}
 		if status != 200 {
+			fetchErr = fmt.Errorf("NVD API returned status %d", status)
 			h.logger.Warn("NVD API non-200", zap.Int("status", status))
 			break
 		}
 		var pageResp nvdResponse
 		if err := json.Unmarshal(body, &pageResp); err != nil {
+			fetchErr = fmt.Errorf("NVD API parse failed: %w", err)
 			h.logger.Warn("NVD API parse failed", zap.Error(err))
 			break
 		}
@@ -320,6 +325,10 @@ func (h *CVEFeedHandler) FetchAndCacheFromNVD() {
 		}
 	}
 	if len(nvdResp.Vulnerabilities) == 0 {
+		if fetchErr == nil {
+			fetchErr = fmt.Errorf("NVD returned no CVEs")
+		}
+		h.recordSync(0, fetchErr)
 		return
 	}
 
@@ -456,6 +465,14 @@ func (h *CVEFeedHandler) FetchAndCacheFromNVD() {
 		count++
 	}
 	h.logger.Info("NVD CVE feed cached", zap.Int("count", count), zap.Int("total_returned", len(nvdResp.Vulnerabilities)))
+	// A partial page failure still cached what was fetched; report it as the last error but keep records.
+	h.recordSync(count, fetchErr)
+}
+
+func (h *CVEFeedHandler) recordSync(count int, err error) {
+	if rerr := h.db.RecordFeedSync("nvd", count, err); rerr != nil {
+		h.logger.Debug("failed to persist feed sync state", zap.Error(rerr))
+	}
 }
 
 // StartBackgroundRefresh launches a goroutine that refreshes the CVE cache periodically.

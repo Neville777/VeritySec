@@ -35,6 +35,9 @@ type Indexer struct {
 	lastErrorTime time.Time
 	errorCount    int
 
+	// indexItemFn overrides IndexItem (tests only).
+	indexItemFn func(ctx context.Context, itemID string) error
+
 	rebuildMu         sync.RWMutex
 	isRebuilding      bool
 	rebuildTotalItems int
@@ -261,7 +264,8 @@ func (idx *Indexer) IndexMissing(ctx context.Context) error {
 		return err
 	}
 	defer idx.FinishIndexRun()
-	return idx.runIndexMissing(ctx)
+	// Startup/automatic path: honor persisted per-item retry backoff.
+	return idx.runIndexMissingBackoff(ctx, true)
 }
 
 // RebuildIndex fully rebuilds the indexes of all knowledge items (explicit opt-in; higher cost).
@@ -280,7 +284,8 @@ func (idx *Indexer) RunRebuildIndex(ctx context.Context) error {
 
 // RunIndexMissing fills in missing indexes after the index task slot has been claimed (used by background tasks in the HTTP handler).
 func (idx *Indexer) RunIndexMissing(ctx context.Context) error {
-	return idx.runIndexMissing(ctx)
+	// Explicit user action: ignore backoff and retry everything now (state is still recorded).
+	return idx.runIndexMissingBackoff(ctx, false)
 }
 
 func (idx *Indexer) runRebuildIndex(ctx context.Context) error {
