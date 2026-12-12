@@ -31,6 +31,7 @@ import (
 	"veritysec/internal/einoobserve"
 	"veritysec/internal/email"
 	"veritysec/internal/handler"
+	"veritysec/internal/delegation"
 	"veritysec/internal/hitl"
 	"veritysec/internal/investigation"
 	"veritysec/internal/knowledge"
@@ -761,6 +762,12 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	// Model switching: channel lookup, per-user permission and the cached (never probed) readiness verdicts.
 	channelCatalog := handler.NewChannelCatalog(func() *config.Config { return cfg }, configHandler, nil, byokHandler)
 	agentHandler.SetChannelCatalog(channelCatalog)
+	// Selective delegation between AI participants: the model proposes (delegate_task), the server decides.
+	agentHandler.SetDelegationEvidenceRoot(evidenceRoot)
+	delegation.RegisterOn(mcpServer, agentHandler.DelegationService())
+	if n := db.RecoverOrphanedDelegations(); n > 0 {
+		log.Logger.Info("cancelled delegations interrupted by a restart", zap.Int("count", n))
+	}
 	conversationHandler.SetChannelCatalog(channelCatalog)
 	conversationHandler.SetAudit(auditSvc)
 	conversationHandler.SetTaskStopper(agentHandler)
@@ -829,6 +836,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		registerReadEvidenceTool(mcpServer, db, filepath.Join(filepath.Dir(dbPath), "evidence"))
 		registerQueryExecutionResultTool(mcpServer, db, filepath.Join(filepath.Dir(dbPath), "evidence"))
 		registerPublishFileTool(mcpServer, db, auditSvc, cfg)
+		delegation.RegisterOn(mcpServer, agentHandler.DelegationService())
 		registerWebTools(mcpServer, getWebSearchStore())
 		return nil
 	}
@@ -1442,6 +1450,9 @@ func setupRoutes(
 		protected.GET("/conversations/:id/plan-tasks", conversationHandler.GetConversationPlanTasks)
 		// Multi-model conversations: who wrote what, and which models the user may switch to (cached readiness only).
 		protected.GET("/conversations/:id/participants", conversationHandler.GetConversationParticipants)
+		protected.GET("/conversations/:id/delegations", conversationHandler.GetConversationDelegations)
+		protected.GET("/delegations/:id", agentHandler.GetDelegation)
+		protected.POST("/delegations/:id/cancel", agentHandler.CancelDelegation)
 		protected.GET("/conversations/:id/switch-candidates", conversationHandler.GetSwitchCandidates)
 		protected.GET("/messages/:id/process-details", conversationHandler.GetMessageProcessDetails)
 		protected.POST("/messages/:id/continue", agentHandler.ContinueMessage)

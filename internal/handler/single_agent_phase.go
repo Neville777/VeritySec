@@ -10,6 +10,7 @@ import (
 	"veritysec/internal/config"
 	"veritysec/internal/database"
 	"veritysec/internal/escalation"
+	"veritysec/internal/mcp"
 	"veritysec/internal/multiagent"
 	"veritysec/internal/reasoning"
 
@@ -35,10 +36,13 @@ type singleTurnRole struct {
 	Profile   multiagent.RoleProfile
 	Channel   string
 	Escalated bool
+	// Prep is the prepared turn. On escalation its RoleName/Phase/ParticipantID are updated so that the author
+	// role, later auto-continue runs and the participant file workspace all follow the role that really answers.
+	Prep *multiAgentPrepared
 }
 
 func newSingleTurnRole(prep *multiAgentPrepared, channel string) *singleTurnRole {
-	return &singleTurnRole{Name: prep.RoleName, Phase: prep.Phase, Tools: prep.RoleTools, Profile: prep.RoleProfile, Channel: channel}
+	return &singleTurnRole{Name: prep.RoleName, Phase: prep.Phase, Tools: prep.RoleTools, Profile: prep.RoleProfile, Channel: channel, Prep: prep}
 }
 
 // runEinoSingleTurn runs one single-agent model run for the conversation's current phase.
@@ -69,6 +73,10 @@ func (h *AgentHandler) runEinoSingleTurn(
 			sessionBlock = h.agentSessionContextBlockCtx(ctx, conversationID)
 		}
 		rctx = multiagent.WithRoleProfile(rctx, st.Profile)
+		if st.Escalated && st.Prep != nil {
+			// The re-run is a different phase/role: it gets its own participant workspace id (or none).
+			rctx = mcp.WithMCPParticipantID(rctx, st.Prep.ParticipantID)
+		}
 		return multiagent.RunEinoSingleChatModelAgent(rctx, runCfg, &runCfg.MultiAgent, h.agent, h.db, h.logger,
 			conversationID, h.conversationProjectID(conversationID), message, history, st.Tools, progress, reasoningClient, sessionBlock)
 	}
@@ -101,6 +109,7 @@ func (h *AgentHandler) runEinoSingleTurn(
 			}
 		}
 	}
+	h.applyEscalatedAuthor(st)
 	h.logger.Info("light turn escalated; re-running the same user message as an investigation",
 		zap.String("conversationId", conversationID), zap.String("role", st.Name))
 	if progress != nil {
@@ -112,6 +121,29 @@ func (h *AgentHandler) runEinoSingleTurn(
 		})
 	}
 	return run()
+}
+
+// applyEscalatedAuthor makes the assistant message's author role the role that actually produces the answer after
+// an escalation re-run, and (when the investigation role has framework tools) gives the re-run its participant
+// workspace id. A light turn never had one. participants.role_name follows the last role used; the message's own
+// role_name is what the UI shows.
+func (h *AgentHandler) applyEscalatedAuthor(st *singleTurnRole) {
+	prep := st.Prep
+	if prep == nil {
+		return
+	}
+	prep.RoleName, prep.Phase = st.Name, st.Phase
+	prep.RoleTools, prep.RoleProfile = st.Tools, st.Profile
+	prep.ParticipantID = ""
+	if h.db == nil || prep.AssistantMessageID == "" {
+		return
+	}
+	if err := h.db.SetMessageAuthorRole(prep.AssistantMessageID, displayRole(st.Name)); err != nil && h.logger != nil {
+		h.logger.Warn("failed to update the author role after escalation", zap.String("messageId", prep.AssistantMessageID), zap.Error(err))
+	}
+	if !st.Profile.DisableFrameworkTools {
+		prep.ParticipantID = h.db.MessageParticipantID(prep.AssistantMessageID)
+	}
 }
 
 func displayRole(name string) string {

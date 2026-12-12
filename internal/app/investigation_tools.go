@@ -49,6 +49,9 @@ func registerInvestigationTools(mcpServer *mcp.Server, db *database.DB) {
 		if status == database.CheckStatusPass && evidence == "" {
 			return textResult("pass requires evidence; record the execution/artifact/source reference or use inconclusive.", true), nil
 		}
+		if status == database.CheckStatusPass && db.EvidenceCitesOnlyDelegation(convID, evidence) {
+			return textResult("pass cannot rest on a delegate's contribution: it is an unverified claim. Cite a stored tool execution or evidence id that shows it, or use inconclusive.", true), nil
+		}
 		if _, err := db.SetInvestigationCheck(inv.ID, checkID, status, evidence, strArg(args, "notes")); err != nil {
 			return textResult("Failed to record checklist result: "+err.Error(), true), nil
 		}

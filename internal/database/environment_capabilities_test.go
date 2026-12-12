@@ -247,3 +247,32 @@ func assertCapDeniedInState(t *testing.T, db *DB, environmentID, tool, state str
 		t.Fatalf("denial reason %q should name the state %q", reason, state)
 	}
 }
+
+func TestPublishFileFollowsWorkspaceFileToolPolicy(t *testing.T) {
+	db := newEnvTestDB(t)
+	env, err := db.CreateEnvironment("", "publish", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(allowed []string, tool string, want bool) {
+		t.Helper()
+		p, err := db.GetEnvironmentPolicy(env.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.AllowedTools = allowed
+		if p, err = db.UpdateEnvironmentPolicy(p, "alice", p.Version); err != nil {
+			t.Fatal(err)
+		}
+		if ok, reason := db.EnvironmentToolAllowed(env.ID, tool); ok != want {
+			t.Fatalf("allowlist %v tool %s: allowed=%v (%s), want %v", allowed, tool, ok, reason, want)
+		}
+	}
+	check(nil, "publish_file", true)                            // no allowlist
+	check([]string{"write_file", "nmap"}, "publish_file", true) // file tools allowed
+	check([]string{"edit_file"}, "publish_file", true)          //
+	check([]string{"nmap"}, "publish_file", false)              // explicit list without file tools
+	check([]string{"read_file"}, "publish_file", false)         // read-only does not imply publishing
+	check([]string{"write_file"}, "nmap", false)                // the rule does not widen other tools
+	check([]string{"publish_file"}, "publish_file", true)       // listed explicitly
+}

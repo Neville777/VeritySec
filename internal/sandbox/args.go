@@ -29,6 +29,11 @@ type Options struct {
 	SharedDir string
 	// SharedRoot is the directory SharedDir must be inside (required with SharedDir).
 	SharedRoot string
+	// ReadOnlyDir, when non-empty, is additionally bind-mounted READ-ONLY at the same absolute path (used for the
+	// conversation's shared/ directory that peers publish into). It is validated like SharedDir against
+	// ReadOnlyRoot (the workspace) including symlink resolution.
+	ReadOnlyDir  string
+	ReadOnlyRoot string
 	// ToolsDir, when non-empty, is an absolute existing directory bind-mounted
 	// read-write at toolsMount. It is prepended to PATH so tools the agent
 	// installs there shadow the baked-in ones.
@@ -221,6 +226,11 @@ func BuildRunArgs(o Options) ([]string, error) {
 			return nil, err
 		}
 	}
+	if o.ReadOnlyDir != "" {
+		if err := validateSharedDir(o.ReadOnlyDir, o.ReadOnlyRoot); err != nil {
+			return nil, fmt.Errorf("read-only mount: %w", err)
+		}
+	}
 	if o.ToolsDir != "" {
 		if err := validateToolsDir(o.ToolsDir); err != nil {
 			return nil, err
@@ -270,6 +280,9 @@ func BuildRunArgs(o Options) ([]string, error) {
 	)
 	if o.SharedDir != "" {
 		args = append(args, "--volume", o.SharedDir+":"+o.SharedDir+":rw")
+	}
+	if o.ReadOnlyDir != "" {
+		args = append(args, "--volume", o.ReadOnlyDir+":"+o.ReadOnlyDir+":ro")
 	}
 	if o.ToolsDir != "" {
 		args = append(args,

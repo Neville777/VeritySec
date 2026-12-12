@@ -21,6 +21,7 @@ import (
 	"veritysec/internal/authctx"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
+	"veritysec/internal/delegation"
 	"veritysec/internal/llm"
 	"veritysec/internal/escalation"
 	"veritysec/internal/mcp/builtin"
@@ -208,6 +209,9 @@ type AgentHandler struct {
 	audit                    *audit.Service
 	byokHandler              *BYOKHandler
 	catalog                  *ChannelCatalog // channel lookup/permission/readiness for model switching (model_switch.go)
+	delegationOnce           sync.Once
+	delegationSvc            *delegation.Service // selective delegation between AI participants (delegation.go)
+	delegationEvidenceRoot   string
 }
 
 // SetAudit wires platform audit logging.

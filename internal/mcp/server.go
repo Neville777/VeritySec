@@ -1126,6 +1126,10 @@ func isExecutionControlTool(toolName string) bool {
 	switch strings.TrimSpace(toolName) {
 	case builtin.ToolGetToolExecution, builtin.ToolWaitToolExecution, builtin.ToolCancelToolExecution:
 		return true
+	case builtin.ToolDelegateTask:
+		// A delegation blocks on a human approval and a bounded sub-run; it enforces its own timeouts, so the
+		// generic background-wait cutoff must not turn it into a "submitted to background" result.
+		return true
 	default:
 		return false
 	}

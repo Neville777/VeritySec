@@ -599,6 +599,22 @@ func environmentMetadataTool(toolName string) bool {
 	return false
 }
 
+// workspaceFileTool reports tools that only move files inside the conversation's own workspace (publish_file copies
+// between a participant's private directory and the same conversation's shared/ directory; it never touches a
+// target and never egresses). They are governed like the framework file tools: an explicit allowlist that permits
+// write_file or edit_file also permits them, one that lists neither still blocks them.
+func workspaceFileTool(toolName string) bool {
+	return strings.EqualFold(strings.TrimSpace(toolName), "publish_file")
+}
+
+func workspaceWriteFileTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "write_file", "edit_file":
+		return true
+	}
+	return false
+}
+
 // EnvironmentToolAllowed applies the environment's capability state and tool
 // allowlist to a tool call. It returns a caller-facing reason when denied.
 func (db *DB) EnvironmentToolAllowed(environmentID, toolName string) (bool, string) {
@@ -634,6 +650,9 @@ func (db *DB) EnvironmentToolAllowed(environmentID, toolName string) (bool, stri
 	}
 	for _, allowed := range policy.AllowedTools {
 		if strings.EqualFold(allowed, toolName) {
+			return true, ""
+		}
+		if workspaceFileTool(toolName) && workspaceWriteFileTool(allowed) {
 			return true, ""
 		}
 	}

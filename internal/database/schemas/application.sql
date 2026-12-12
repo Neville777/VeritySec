@@ -441,6 +441,10 @@ CREATE TABLE messages (
     excluded_from_context INTEGER NOT NULL DEFAULT 0,
     retry_of_message_id TEXT,
     superseded_by TEXT,
+    author_type TEXT,
+    delegation_id TEXT,
+    unverified INTEGER NOT NULL DEFAULT 0,
+    role_name TEXT,
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 );
 
@@ -463,6 +467,42 @@ CREATE TABLE conversation_participants (
 );
 
 CREATE INDEX idx_conversation_participants_conversation ON conversation_participants(conversation_id);
+
+-- Selective delegation between AI participants (internal/delegation). One row per delegation request; the
+-- contribution itself is an assistant message (result_message_id) authored by the delegate participant.
+CREATE TABLE delegations (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    environment_id TEXT NOT NULL DEFAULT '',
+    requested_by_participant_id TEXT NOT NULL DEFAULT '',
+    requested_by_message_id TEXT NOT NULL DEFAULT '',
+    requested_by_user_id TEXT NOT NULL DEFAULT '',
+    target_channel_id TEXT NOT NULL DEFAULT '',
+    target_channel_name TEXT NOT NULL DEFAULT '',
+    target_participant_id TEXT NOT NULL DEFAULT '',
+    target_provider TEXT NOT NULL DEFAULT '',
+    target_model TEXT NOT NULL DEFAULT '',
+    turn_key TEXT NOT NULL DEFAULT '',
+    objective TEXT NOT NULL DEFAULT '',
+    evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+    expected_output_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending_approval' CHECK (status IN ('pending_approval','approved','running','completed','refused','failed','denied','expired','cancelled')),
+    denial_code TEXT NOT NULL DEFAULT '',
+    approval_json TEXT NOT NULL DEFAULT '',
+    approval_id TEXT NOT NULL DEFAULT '',
+    result_message_id TEXT NOT NULL DEFAULT '',
+    cost_usd REAL,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    budget_json TEXT NOT NULL DEFAULT '',
+    request_digest TEXT NOT NULL DEFAULT '',
+    context_json TEXT NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL,
+    started_at DATETIME,
+    finished_at DATETIME,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_delegations_conversation ON delegations(conversation_id, created_at);
 
 CREATE TABLE model_token_usage (
     id TEXT PRIMARY KEY,

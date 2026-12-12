@@ -667,7 +667,7 @@ func (db *DB) ReviewStageForNewItem(engagementID, stage, kind, itemID string) er
 // is not scan or analysis evidence, so it cannot satisfy stage completion.
 func platformBookkeepingTool(name string) bool {
 	switch strings.TrimSpace(name) {
-	case "engagement_stage", "batch_task_create", "batch_task_add_task", "batch_task_remove_task", "batch_task_delete", "record_vulnerability", "create_asset", "wait_tool_execution", "get_tool_execution", "list_tool_executions", "web_search", "read_evidence":
+	case "engagement_stage", "batch_task_create", "batch_task_add_task", "batch_task_remove_task", "batch_task_delete", "record_vulnerability", "create_asset", "wait_tool_execution", "get_tool_execution", "list_tool_executions", "web_search", "read_evidence", "delegate_task":
 		return true
 	}
 	return false

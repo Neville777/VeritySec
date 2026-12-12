@@ -54,6 +54,11 @@ type Message struct {
 	ExcludedFromContext bool            `json:"excludedFromContext,omitempty"`
 	RetryOfMessageID    string          `json:"retryOfMessageId,omitempty"`
 	SupersededBy        string          `json:"supersededBy,omitempty"`
+	// Delegation contribution (see delegations.go): authorType "delegate", the delegation it answers, and the
+	// unverified label that stays until the delegator links real evidence.
+	AuthorType   string `json:"authorType,omitempty"`
+	DelegationID string `json:"delegationId,omitempty"`
+	Unverified   bool   `json:"unverified,omitempty"`
 }
 
 // CreateConversation creates a new conversation
@@ -1141,6 +1146,7 @@ func (db *DB) GetMessages(conversationID string) ([]Message, error) {
 	}
 
 	db.attachMessageMeta(conversationID, messages)
+	db.attachDelegationMeta(conversationID, messages)
 	return messages, nil
 }
 
@@ -1198,6 +1204,7 @@ func (db *DB) GetMessagesLite(conversationID string) ([]Message, error) {
 	}
 
 	db.attachMessageMeta(conversationID, messages)
+	db.attachDelegationMeta(conversationID, messages)
 	return messages, nil
 }
 

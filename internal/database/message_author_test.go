@@ -221,3 +221,42 @@ func TestLegacyDatabaseGainsAuthorColumnsAdditively(t *testing.T) {
 		t.Fatalf("new columns usable: %v", err)
 	}
 }
+
+func TestMessageAuthorRoleIsPerMessageAndParticipantKeepsLastRole(t *testing.T) {
+	db := authorTestDB(t)
+	conv, err := db.CreateConversation("t", ConversationCreateMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := claudeIn
+	in.RoleName = "light-chat"
+	m1 := addAssistant(t, db, conv.ID)
+	if _, err := db.AssignAssistantAuthor(m1, conv.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetMessageAuthorRole(m1, "inv-role"); err != nil {
+		t.Fatal(err)
+	}
+	m2 := addAssistant(t, db, conv.ID)
+	in.RoleName = "light-chat"
+	if _, err := db.AssignAssistantAuthor(m2, conv.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := db.GetMessagesLite(conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := map[string]string{}
+	for _, m := range msgs {
+		if m.Author != nil {
+			roles[m.ID] = m.Author.RoleName
+		}
+	}
+	if roles[m1] != "inv-role" || roles[m2] != "light-chat" {
+		t.Fatalf("per-message roles = %v", roles)
+	}
+	parts, _ := db.ListParticipants(conv.ID)
+	if len(parts) != 1 || parts[0].RoleName != "light-chat" {
+		t.Fatalf("participant keeps the last role used: %+v", parts)
+	}
+}

@@ -1540,6 +1540,50 @@ func (h *OpenAPIHandler) GetOpenAPISpec(c *gin.Context) {
 					},
 				},
 			},
+			"/api/conversations/{id}/delegations": map[string]interface{}{
+				"get": map[string]interface{}{
+					"tags":        []string{"Conversation management"},
+					"summary":     "List the delegations between AI participants of a conversation",
+					"description": "Status is one of pending_approval, approved, running, completed, refused, failed, denied, expired, cancelled. denialCode is one of delegation_not_permitted, target_unknown, target_unavailable, budget_exceeded, depth_exceeded, limit_exceeded, evidence_not_in_environment, approval_denied, approval_timeout, approval_stale, provider_refusal, timeout, invalid_request. The contribution is a message with authorType delegate and unverified true.",
+					"operationId": "getConversationDelegations",
+					"parameters":  []map[string]interface{}{{"name": "id", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}},
+					"responses": map[string]interface{}{
+						"200": map[string]interface{}{"description": "Delegations, oldest first (object with a delegations array)"},
+						"401": map[string]interface{}{"description": "Unauthorized"},
+						"404": map[string]interface{}{"description": "Conversation not found"},
+					},
+				},
+			},
+			"/api/delegations/{id}": map[string]interface{}{
+				"get": map[string]interface{}{
+					"tags":        []string{"Conversation management"},
+					"summary":     "Inspect one delegation: what was sent and what came back",
+					"description": "Returns the row (including requestDigest the approval is bound to), the redacted, size-capped context package actually sent to the delegate (objective, evidence, brief, tools, permissions, limits), the contribution (unverified claim) and the delegate's own usage and cost.",
+					"operationId": "getDelegation",
+					"parameters":  []map[string]interface{}{{"name": "id", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}},
+					"responses": map[string]interface{}{
+						"200": map[string]interface{}{"description": "delegation, context, contribution, unverified, usage"},
+						"401": map[string]interface{}{"description": "Unauthorized"},
+						"403": map[string]interface{}{"description": "No access to the delegation's conversation"},
+						"404": map[string]interface{}{"description": "Delegation not found"},
+					},
+				},
+			},
+			"/api/delegations/{id}/cancel": map[string]interface{}{
+				"post": map[string]interface{}{
+					"tags":        []string{"Conversation management"},
+					"summary":     "Cancel a pending or running delegation",
+					"description": "Only the requester or an administrator. Approvals are decided with the existing HITL endpoints.",
+					"operationId": "cancelDelegation",
+					"parameters":  []map[string]interface{}{{"name": "id", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}},
+					"responses": map[string]interface{}{
+						"200": map[string]interface{}{"description": "Cancelled"},
+						"403": map[string]interface{}{"description": "Not the requester or an administrator"},
+						"404": map[string]interface{}{"description": "Delegation not found"},
+						"409": map[string]interface{}{"description": "Delegation is not pending or running"},
+					},
+				},
+			},
 			"/api/conversations/{id}/participants": map[string]interface{}{
 				"get": map[string]interface{}{
 					"tags":        []string{"Conversation management"},

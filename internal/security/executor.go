@@ -139,6 +139,11 @@ func (e *Executor) newToolCommand(ctx context.Context, toolName, name string, ar
 		cleanup()
 		return nil, ctx, noop, serr
 	}
+	roDir, roRoot, roerr := e.sandboxPublishedDir(ctx)
+	if roerr != nil {
+		cleanup()
+		return nil, ctx, noop, roerr
+	}
 	toolsDir, terr := sandboxToolsDir(e.sandboxBaseDir)
 	if terr != nil {
 		cleanup()
@@ -154,6 +159,8 @@ func (e *Executor) newToolCommand(ctx context.Context, toolName, name string, ar
 	dargs, err := sandbox.BuildRunArgs(sandbox.Options{
 		SharedDir:     sharedDir,
 		SharedRoot:    sharedRoot,
+		ReadOnlyDir:   roDir,
+		ReadOnlyRoot:  roRoot,
 		ToolsDir:      toolsDir,
 		Image:         e.toolExec.DockerImage,
 		Network:       e.toolExec.Network,
@@ -205,6 +212,29 @@ func (e *Executor) sandboxSharedDirs(ctx context.Context) (dir, root string, err
 	}
 	if merr := os.MkdirAll(absDir, 0o700); merr != nil {
 		return "", "", fmt.Errorf("sandbox: create conversation workspace: %w", merr)
+	}
+	return absDir, absRoot, nil
+}
+
+// sandboxPublishedDir returns the conversation's shared/ directory (files peers published) and the workspace root
+// it must stay inside, for a READ-ONLY mount. It applies to participant runs only; legacy runs have no peers and
+// get no extra mount. The directory is created empty when missing so files published during the run are visible.
+func (e *Executor) sandboxPublishedDir(ctx context.Context) (dir, root string, err error) {
+	convID := strings.TrimSpace(mcp.MCPConversationIDFromContext(ctx))
+	if convID == "" {
+		return "", "", nil
+	}
+	_, ro := project.ParticipantWorkspaceRoots(e.workspaceBase, mcp.MCPProjectIDFromContext(ctx), convID, mcp.MCPParticipantIDFromContext(ctx))
+	if ro == "" {
+		return "", "", nil
+	}
+	absDir, aerr := filepath.Abs(ro)
+	absRoot, rerr := filepath.Abs(filepath.Dir(ro))
+	if aerr != nil || rerr != nil {
+		return "", "", fmt.Errorf("sandbox: resolve shared workspace")
+	}
+	if merr := os.MkdirAll(absDir, 0o755); merr != nil {
+		return "", "", fmt.Errorf("sandbox: create shared workspace: %w", merr)
 	}
 	return absDir, absRoot, nil
 }

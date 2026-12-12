@@ -108,6 +108,15 @@ func boundReadFileToolResult(path, result string, maxBytes int, pointerRoot stri
 	} else if pointerPath, isPointer := persistedOutputPath(result); isPointer {
 		// The artifact is recorded but unreadable. Say so explicitly instead of handing the
 		// model another pointer to chase.
+		if !pointerTargetAllowed(pointerPath, pointerRoot) {
+			// Refused by the pointer guard (the guard itself is unchanged): typically an artifact spilled
+			// before per-participant scoping, which lives at the session root, outside this participant's
+			// reduction root. Tell the model why and how to get the data.
+			return fmt.Sprintf(
+				"Artifact unavailable: the output at %q was spilled before participant scoping (or lies outside this participant's workspace) and is not readable by this participant. Do not re-read this path. Retrieve the data by execution ID with query_execution_result or read_evidence, or re-run the tool to produce it again.",
+				pointerPath,
+			)
+		}
 		return fmt.Sprintf(
 			"Artifact unavailable: the persisted file at %q could not be read. Do not re-read this path. Continue without this output, or retrieve it by execution ID with query_execution_result / read_evidence.",
 			pointerPath,

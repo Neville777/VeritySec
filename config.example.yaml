@@ -722,3 +722,20 @@ project:
 #   resend_api_key: ${RESEND_API_KEY}
 #   from_address: ${RESEND_FROM_ADDRESS:-noreply@veritysec.app}
 #   app_url: ${VERITYSEC_APP_URL}
+
+# Selective delegation between AI participants. One participant (the delegator) may PROPOSE that another
+# participant contribute to a specific problem; the server validates and decides. The delegate gets a read-only tool
+# set and a context projection (objective + referenced evidence), never the whole conversation, and its answer is
+# stored as an UNVERIFIED claim. A delegation to a different provider sends evidence to that provider, so the
+# default policy asks a human (HITL approval).
+delegation:
+  enabled: true
+  default: ask            # ask | allow | deny
+  # same_provider: allow  # optional override for a delegate on the SAME provider; empty = follow default
+  max_per_turn: 2
+  max_per_conversation: 6
+  budget_tokens: 60000    # per delegation
+  budget_usd: 0           # per delegation; 0 = no USD cap (the token budget always applies)
+  timeout_seconds: 300    # wall-clock limit of the delegate run
+  approval_timeout_seconds: 600
+  max_iterations: 8

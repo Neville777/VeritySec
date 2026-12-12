@@ -122,7 +122,7 @@ func TestSandboxDockerRefusalDoesNotRun(t *testing.T) {
 func sharedVolumes(args []string) []string {
 	var vols []string
 	for i, a := range args {
-		if a == "--volume" && i+1 < len(args) && !strings.HasSuffix(args[i+1], ":/work:rw") && !strings.Contains(args[i+1], "sandbox-tools") {
+		if a == "--volume" && i+1 < len(args) && !strings.HasSuffix(args[i+1], ":/work:rw") && !strings.HasSuffix(args[i+1], ":ro") && !strings.Contains(args[i+1], "sandbox-tools") {
 			vols = append(vols, args[i+1])
 		}
 	}
@@ -190,4 +190,80 @@ func TestSandboxSharedDirRejectsSymlinkEscape(t *testing.T) {
 		cleanup()
 		t.Fatal("symlinked participant directory was mounted")
 	}
+}
+
+func TestSandboxPublishedDirIsReadOnlyForParticipantRunsOnly(t *testing.T) {
+	ws := t.TempDir()
+	run := func(t *testing.T, ctx context.Context) []string {
+		out := fakeDocker(t)
+		e := newSandboxTestExecutor(t, "nmap", nil, dockerCfg())
+		e.SetWorkspaceBase(ws)
+		cmd, _, cleanup, err := e.newToolCommand(ctx, "nmap", "nmap", []string{"-sV"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanup()
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(out)
+		return strings.Split(strings.TrimSpace(string(raw)), "\n")
+	}
+	roVols := func(args []string) (ro, rw []string) {
+		for i, a := range args {
+			if a == "--volume" && i+1 < len(args) {
+				v := args[i+1]
+				if strings.HasSuffix(v, ":ro") {
+					ro = append(ro, v)
+				} else if strings.HasSuffix(v, ":rw") && !strings.Contains(v, "sandbox-tools") && !strings.HasSuffix(v, ":/work:rw") {
+					rw = append(rw, v)
+				}
+			}
+		}
+		return
+	}
+	t.Run("participant", func(t *testing.T) {
+		ctx := mcp.WithMCPParticipantID(mcp.WithMCPConversationID(context.Background(), "c1"), "pA")
+		args := run(t, ctx)
+		shared := filepath.Join(ws, "conversations", "c1", "shared")
+		priv := filepath.Join(ws, "conversations", "c1", "participants", "pA")
+		ro, rw := roVols(args)
+		if len(ro) != 1 || ro[0] != shared+":"+shared+":ro" {
+			t.Fatalf("ro mounts = %v", ro)
+		}
+		if len(rw) != 1 || rw[0] != priv+":"+priv+":rw" {
+			t.Fatalf("rw mounts = %v", rw)
+		}
+		joined := strings.Join(args, " ")
+		for _, must := range []string{"--read-only", "--cap-drop ALL", "no-new-privileges"} {
+			if !strings.Contains(joined, must) {
+				t.Fatalf("missing %q", must)
+			}
+		}
+	})
+	t.Run("legacy run unchanged", func(t *testing.T) {
+		ctx := mcp.WithMCPConversationID(context.Background(), "c2")
+		ro, _ := roVols(run(t, ctx))
+		if len(ro) != 0 {
+			t.Fatalf("legacy run got a read-only mount: %v", ro)
+		}
+	})
+	t.Run("shared symlinked outside is refused", func(t *testing.T) {
+		outside := t.TempDir()
+		base := filepath.Join(ws, "conversations", "c3")
+		if err := os.MkdirAll(base, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(base, "shared")); err != nil {
+			t.Fatal(err)
+		}
+		fakeDocker(t)
+		e := newSandboxTestExecutor(t, "nmap", nil, dockerCfg())
+		e.SetWorkspaceBase(ws)
+		ctx := mcp.WithMCPParticipantID(mcp.WithMCPConversationID(context.Background(), "c3"), "pA")
+		if _, _, cleanup, err := e.newToolCommand(ctx, "nmap", "nmap", nil); err == nil {
+			cleanup()
+			t.Fatal("shared dir symlinked outside the workspace was mounted")
+		}
+	})
 }

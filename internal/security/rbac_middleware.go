@@ -130,7 +130,7 @@ func permissionForRequest(method, fullPath string) string {
 		return crudPermission(method, "tasks")
 	case path == "/usage/tokens", path == "/usage/calls", path == "/usage/live":
 		return "dashboard:read"
-	case strings.HasPrefix(path, "/conversations"), strings.HasPrefix(path, "/messages"), strings.HasPrefix(path, "/process-details"):
+	case strings.HasPrefix(path, "/conversations"), strings.HasPrefix(path, "/messages"), strings.HasPrefix(path, "/process-details"), strings.HasPrefix(path, "/delegations"):
 		return crudPermission(method, "chat")
 	case strings.HasPrefix(path, "/runs"):
 		// Run workspace is read-only; resuming a run is a write. The handler checks message access.
@@ -358,6 +358,10 @@ func resourceAllowed(c *gin.Context, db *database.DB) bool {
 		return err == nil && db.UserCanAccessResource(session.UserID, session.Scope, "engagement", snap.EngagementID)
 	case strings.HasPrefix(path, "/conversations/:id"):
 		return db.UserCanAccessResource(session.UserID, session.Scope, "conversation", c.Param("id"))
+	case strings.HasPrefix(path, "/delegations/:id"):
+		// A delegation inherits access from its conversation (the handler also requires requester or admin to cancel).
+		d, err := db.GetDelegation(c.Param("id"))
+		return err == nil && db.UserCanAccessResource(session.UserID, session.Scope, "conversation", d.ConversationID)
 	case strings.HasPrefix(path, "/messages/:id/process-details"):
 		return db.UserCanAccessMessage(session.UserID, session.Scope, c.Param("id"))
 	case strings.HasPrefix(path, "/process-details/:id"):

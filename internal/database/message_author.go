@@ -182,10 +182,13 @@ func (db *DB) AssignAssistantAuthor(messageID, conversationID string, in Partici
 		return nil, fmt.Errorf("message not found")
 	}
 	if old.Valid && old.String == p.ID {
+		if err := db.SetMessageAuthorRole(messageID, in.RoleName); err != nil {
+			return nil, err
+		}
 		return p, nil
 	}
-	if _, err := db.Exec(`UPDATE messages SET channel_id = ?, provider = ?, model = ?, participant_id = ? WHERE id = ?`,
-		p.ChannelID, p.Provider, p.Model, p.ID, messageID); err != nil {
+	if _, err := db.Exec(`UPDATE messages SET channel_id = ?, provider = ?, model = ?, participant_id = ?, role_name = COALESCE(NULLIF(?, ''), role_name) WHERE id = ?`,
+		p.ChannelID, p.Provider, p.Model, p.ID, in.RoleName, messageID); err != nil {
 		return nil, err
 	}
 	if old.Valid && old.String != "" {
@@ -195,6 +198,27 @@ func (db *DB) AssignAssistantAuthor(messageID, conversationID string, in Partici
 		return nil, err
 	}
 	return db.GetParticipant(p.ID)
+}
+
+// SetMessageAuthorRole records the role that actually produced an assistant message (messages.role_name is the
+// source of truth for display) and keeps the participant's role_name at the LAST role it worked under. A
+// participant is unique per (conversation, channel, model), so over time it can serve under different roles.
+func (db *DB) SetMessageAuthorRole(messageID, role string) error {
+	if strings.TrimSpace(role) == "" {
+		return nil
+	}
+	if _, err := db.Exec(`UPDATE messages SET role_name = ? WHERE id = ?`, role, messageID); err != nil {
+		return err
+	}
+	_, err := db.Exec(`UPDATE conversation_participants SET role_name = ? WHERE id = (SELECT participant_id FROM messages WHERE id = ?)`, role, messageID)
+	return err
+}
+
+// MessageParticipantID returns the participant bound to an assistant message ("" when none).
+func (db *DB) MessageParticipantID(messageID string) string {
+	var id sql.NullString
+	_ = db.QueryRow(`SELECT participant_id FROM messages WHERE id = ?`, messageID).Scan(&id)
+	return id.String
 }
 
 // SetMessageOutcome records how an assistant message ended. A refused message is always excluded from the
@@ -283,22 +307,22 @@ func (db *DB) attachMessageMeta(conversationID string, msgs []Message) {
 		byID[participants[i].ID] = &participants[i]
 	}
 	rows, err := db.Query(`SELECT id, COALESCE(participant_id,''), COALESCE(completion_status,''), COALESCE(refusal_json,''), excluded_from_context,
-		COALESCE(retry_of_message_id,''), COALESCE(superseded_by,'') FROM messages WHERE conversation_id = ?`, conversationID)
+		COALESCE(retry_of_message_id,''), COALESCE(superseded_by,''), COALESCE(role_name,'') FROM messages WHERE conversation_id = ?`, conversationID)
 	if err != nil {
 		db.logger.Warn("failed to load message metadata", zap.Error(err))
 		return
 	}
 	defer rows.Close()
 	type meta struct {
-		participant, status, refusal, retryOf, supersededBy string
-		excluded                                            bool
+		participant, status, refusal, retryOf, supersededBy, role string
+		excluded                                                  bool
 	}
 	metas := make(map[string]meta, len(msgs))
 	for rows.Next() {
 		var id string
 		var m meta
 		var ex int
-		if err := rows.Scan(&id, &m.participant, &m.status, &m.refusal, &ex, &m.retryOf, &m.supersededBy); err != nil {
+		if err := rows.Scan(&id, &m.participant, &m.status, &m.refusal, &ex, &m.retryOf, &m.supersededBy, &m.role); err != nil {
 			return
 		}
 		m.excluded = ex != 0
@@ -310,6 +334,9 @@ func (db *DB) attachMessageMeta(conversationID string, msgs []Message) {
 			continue
 		}
 		msgs[i].Author = byID[m.participant].author()
+		if msgs[i].Author != nil && m.role != "" {
+			msgs[i].Author.RoleName = m.role // the role that produced THIS message, not the participant's last role
+		}
 		msgs[i].CompletionStatus = m.status
 		msgs[i].ExcludedFromContext = m.excluded
 		msgs[i].RetryOfMessageID = m.retryOf

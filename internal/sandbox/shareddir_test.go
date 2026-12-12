@@ -67,3 +67,56 @@ func TestSharedDir(t *testing.T) {
 		})
 	}
 }
+
+func TestReadOnlyDirMount(t *testing.T) {
+	ws := tempDir(t)
+	shared := filepath.Join(ws, "shared")
+	if err := os.MkdirAll(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	priv := filepath.Join(ws, "participants", "p1")
+	if err := os.MkdirAll(priv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	work := tempDir(t)
+	base := Options{Image: "img", Network: "host", Memory: "512m", PidsLimit: 64, WorkDir: work, Argv: []string{"ls"},
+		SharedDir: priv, SharedRoot: filepath.Join(ws, "participants")}
+	opt := base
+	opt.ReadOnlyDir, opt.ReadOnlyRoot = shared, ws
+	got, err := BuildRunArgs(opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(a []string, v string) bool {
+		for i := range a {
+			if a[i] == "--volume" && i+1 < len(a) && a[i+1] == v {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(got, shared+":"+shared+":ro") || !has(got, priv+":"+priv+":rw") {
+		t.Fatalf("mounts wrong: %q", got)
+	}
+	for _, must := range []string{"--read-only", "--cap-drop", "no-new-privileges"} {
+		if !strings.Contains(strings.Join(got, " "), must) {
+			t.Fatalf("missing %s", must)
+		}
+	}
+	// A shared dir symlinked outside the workspace is refused.
+	outside := tempDir(t)
+	link := filepath.Join(ws, "sharedlink")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	bad := base
+	bad.ReadOnlyDir, bad.ReadOnlyRoot = link, ws
+	if _, err := BuildRunArgs(bad); err == nil {
+		t.Fatal("symlink escaping the workspace accepted")
+	}
+	// Without it, no :ro volume.
+	plain, err := BuildRunArgs(base)
+	if err != nil || strings.Contains(strings.Join(plain, " "), ":ro") {
+		t.Fatalf("plain run: %v %q", err, plain)
+	}
+}

@@ -391,3 +391,49 @@ func TestEscalationRefusalIsRelayedAndNotRerun(t *testing.T) {
 		t.Fatalf("refusal changed the conversation: %q/%q", role, phase)
 	}
 }
+
+func TestEscalationUpdatesAuthorRoleAndGivesRerunItsParticipantWorkspace(t *testing.T) {
+	for _, framework := range []bool{true, false} {
+		f := newPhaseFixture(t)
+		inv := f.cfg.Roles["inv-role"]
+		inv.DisableFrameworkTools = !framework
+		f.cfg.Roles["inv-role"] = inv
+		m := &phaseModel{reply: func(call int) *schema.AgenticMessage {
+			if call == 1 {
+				return phaseToolCall(builtin.ToolStartInvestigation, `{"reason":"scan request","target_summary":"example"}`)
+			}
+			return phaseText("investigating")
+		}}
+		restore := multiagent.UseFakeAgenticModelForTesting(m)
+
+		prep := f.prepare(ChatRequest{Message: "scan example.com", AIChannelID: "light"}, "eino_agent")
+		if prep.ParticipantID != "" {
+			t.Fatalf("light turn must not get a participant workspace id, got %q", prep.ParticipantID)
+		}
+		if a := f.h.authorForMessage(prep.AssistantMessageID); a == nil || a.RoleName != "light-chat" {
+			t.Fatalf("author before the run = %+v", a)
+		}
+		st := newSingleTurnRole(prep, "light")
+		if _, err := f.h.runEinoSingleTurn(f.runCtx(), f.cfg, st, prep.ConversationID, prep.FinalMessage, prep.History, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		restore()
+		a := f.h.authorForMessage(prep.AssistantMessageID)
+		if a == nil || a.RoleName != "inv-role" {
+			t.Fatalf("author after escalation = %+v, want role inv-role", a)
+		}
+		if prep.RoleName != "inv-role" || prep.Phase != database.AgentPhaseInvestigation {
+			t.Fatalf("prep not updated: %q/%q", prep.RoleName, prep.Phase)
+		}
+		if framework && prep.ParticipantID != a.ParticipantID {
+			t.Fatalf("re-run participant id = %q, want %q", prep.ParticipantID, a.ParticipantID)
+		}
+		if !framework && prep.ParticipantID != "" {
+			t.Fatalf("role without framework tools must not get a workspace id, got %q", prep.ParticipantID)
+		}
+		parts, err := f.db.ListParticipants(prep.ConversationID)
+		if err != nil || len(parts) != 1 || parts[0].RoleName != "inv-role" {
+			t.Fatalf("participants = %+v err=%v (role_name follows the last role used)", parts, err)
+		}
+	}
+}

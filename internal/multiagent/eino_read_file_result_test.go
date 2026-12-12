@@ -136,3 +136,25 @@ func TestPointerResolverEmptyRootFollowsNothing(t *testing.T) {
 		t.Fatalf("an empty root must not follow pointers: %q", got)
 	}
 }
+
+func TestOldRootSpillPointerForParticipantExplainsAndStaysRefused(t *testing.T) {
+	sessionRoot := t.TempDir()
+	participantRoot := filepath.Join(sessionRoot, "participants", "pA")
+	if err := os.MkdirAll(participantRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(sessionRoot, "artifact-old")
+	if err := os.WriteFile(old, []byte("OLD-SPILL-CONTENT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pointer := "<persisted-output>Full output saved to: " + old + "</persisted-output>"
+	got := boundReadFileToolResult(old, pointer, 12000, participantRoot)
+	if strings.Contains(got, "OLD-SPILL-CONTENT") {
+		t.Fatalf("guard loosened: %q", got)
+	}
+	for _, want := range []string{"Artifact unavailable", "before participant scoping", "query_execution_result", "read_evidence", "re-run"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("message lacks %q: %q", want, got)
+		}
+	}
+}

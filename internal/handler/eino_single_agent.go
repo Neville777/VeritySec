@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"veritysec/internal/agentfinalizer"
+	"veritysec/internal/delegation"
 	"veritysec/internal/mcp"
 	"veritysec/internal/multiagent"
 
@@ -256,6 +257,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 		taskCtxLoop := mcp.WithMCPConversationID(taskCtx, conversationID)
 		taskCtxLoop = mcp.WithMCPParticipantID(taskCtxLoop, prep.ParticipantID)
 		taskCtxLoop = multiagent.WithRunAttribution(taskCtxLoop, attr)
+		taskCtxLoop = delegation.WithTurn(taskCtxLoop, h.delegationTurn(conversationID, assistantMessageID, sendEvent))
 		taskCtxLoop = mcp.WithToolRunRegistry(taskCtxLoop, h.tasks)
 		taskCtxLoop = mcp.WithEinoExecuteRunRegistry(taskCtxLoop, h.tasks)
 		taskCtxLoop = multiagent.WithAgentRuntimeCancelRegistrar(taskCtxLoop, func(cancel func(error) bool) func() {

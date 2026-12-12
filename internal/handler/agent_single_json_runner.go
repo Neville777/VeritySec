@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"veritysec/internal/agentfinalizer"
+	"veritysec/internal/delegation"
 	"veritysec/internal/multiagent"
 )
 
@@ -43,6 +44,7 @@ func (h *AgentHandler) runSingleJSON(taskCtx, baseCtx context.Context, cancelWit
 	// Attributes every model call to this assistant message and records the model that actually served it.
 	attr := &multiagent.RunAttribution{MessageID: prep.AssistantMessageID}
 	taskCtx = multiagent.WithRunAttribution(taskCtx, attr)
+	taskCtx = delegation.WithTurn(taskCtx, h.delegationTurn(prep.ConversationID, prep.AssistantMessageID, nil))
 	for {
 		result, runErr = h.runEinoSingleTurn(
 			taskCtx,

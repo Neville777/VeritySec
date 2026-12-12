@@ -153,3 +153,11 @@ because = "A provider refusal used to render as an ordinary answer and the user 
 rejected = ["Automatic failover to another provider after a refusal", "Preselecting the first candidate", "Labelling a model Ready after a trivial probe", "Colour-only participant or state indication"]
 links = ["web/static/css/style.css", "web/templates/index.html", "web/static/i18n/en-US.json", "web/static/i18n/ru-RU.json", "web/static/i18n/ar-SA.json"]
 proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "delegations-record-model-to-model-subtasks"
+decision = "delegations is the durable record of one participant asking another for a bounded contribution: requester and target participants, the objective, the cited evidence, the approval (bound to a digest of the exact request and policy version), the exact context package sent, the status, cost and tokens, and the resulting message. A delegate's contribution is stored as an unverified assistant message and cannot satisfy an evidence-backed investigation check."
+because = "Delegation sends evidence and context to another model, possibly another provider, so it is a data-egress and authorization decision that must be validated, approved by a human by default, bounded by server policy (never by model arguments), auditable and inspectable after the fact. It is not a message and not a work item: it has its own lifecycle (pending approval, running, completed, refused, failed, denied, expired, cancelled), its own approval record and its own cost. Merging it into messages or work items would lose the approval binding and the sent-context record."
+rejected = ["Storing delegation only as a tool call in the message trace", "Letting the model supply budget or permission arguments", "Treating a delegate's answer as verified evidence", "Auto-approving cross-provider delegation"]
+links = ["delegations", "internal/database/schemas/application.sql"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"

@@ -56,6 +56,7 @@ type Config struct {
 	Vision      VisionConfig          `yaml:"vision,omitempty" json:"vision,omitempty"`
 	Update      UpdateConfig          `yaml:"update,omitempty" json:"update,omitempty"`
 	Evidence    EvidenceConfig        `yaml:"evidence,omitempty" json:"evidence,omitempty"`
+	Delegation  DelegationConfig      `yaml:"delegation,omitempty" json:"delegation,omitempty"`
 
 	ToolExecution ToolExecutionConfig `yaml:"tool_execution,omitempty" json:"tool_execution,omitempty"`
 	Email         EmailConfig         `yaml:"email,omitempty" json:"email,omitempty"`

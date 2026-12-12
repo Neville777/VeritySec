@@ -63,6 +63,7 @@ func RunEinoSingleChatModelAgent(
 	// agent.max_input_tokens_per_call (0 = off) lowers the per-call input window used by compaction/summarization.
 	appCfg = capMaxTotalTokens(appCfg)
 	appCfg = investigationBudgetConfig(appCfg, db, conversationID)
+	appCfg = applyRunTokenCap(ctx, appCfg)
 	var commitBudget func(int)
 	var budgetErr error
 	// Tool executions and spills derive the same workspace/reduction roots as the file tools below only when the
@@ -129,7 +130,7 @@ func RunEinoSingleChatModelAgent(
 		toolAg = lightToolAgent(appCfg, lightTurn, conversationID, logger, agentMaxIterations(appCfg))
 		mainDefs = toolAg.ToolsForRole(nil)
 	} else {
-		mainDefs = ag.ToolsForRole(roleTools)
+		mainDefs = filterDelegateTool(ctx, ag.ToolsForRole(roleTools), roleTools, roleProfile, appCfg)
 	}
 	evidenceRecord := newEngagementToolEvidenceRecorder(db, appCfg, &ma.EinoMiddleware, conversationID, logger)
 	mainTools, err := einomcp.ToolsFromDefinitionsWithScope(toolAg, holder, mainDefs, recorder, nil, toolInvokeNotify, einoSingleAgentName, evidenceRecord, newEngagementScopeGuard(db, &ma.EinoMiddleware, conversationID, progress, logger))
