@@ -169,3 +169,11 @@ because = "A delegation sends evidence and context to another model, possibly an
 rejected = ["Rendering a delegation as an ordinary assistant message", "Labelling a policy denial 'Rejected'", "Showing a delegate's answer without an unverified marker", "Colour-only status or participant indication"]
 links = ["web/static/css/style.css", "web/templates/index.html", "web/static/i18n/en-US.json", "web/static/i18n/ru-RU.json", "web/static/i18n/ar-SA.json"]
 proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "i18n-model-assisted-review-with-native-review-queue"
+decision = "ru-RU and ar-SA strings added with model-written translations are reviewed against the existing terminology of each locale file, with placeholder parity enforced by a node test, and the security-critical strings (approval and egress prompts, refusal, unverified badge, Not allowed versus Rejected wording) are listed in docs/i18n-review-2026-12.md as the queue for a native-speaker review."
+because = "A model-assisted review improves consistency and catches grammar breaks but is not a substitute for a native reader, and wording in approval and refusal prompts changes what a user believes they are authorising. Recording the residual risk and the exact keys keeps that gap visible instead of implied closed."
+rejected = ["Treating the model-assisted review as final", "Shipping unreviewed ru/ar translations of approval prompts"]
+links = ["web/static/i18n/en-US.json", "web/static/i18n/ru-RU.json", "web/static/i18n/ar-SA.json", "docs/i18n-review-2026-12.md"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
