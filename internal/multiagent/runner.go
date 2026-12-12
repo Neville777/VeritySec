@@ -824,6 +824,7 @@ func historyToMessages(history []agent.ChatMessage, appCfg *config.Config, mwCfg
 			continue
 		}
 	}
+	markRestoredClearedMessages(raw)
 	return raw
 }
 

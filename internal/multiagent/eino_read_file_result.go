@@ -13,6 +13,13 @@ const (
 	persistedSavedToMarker = "saved to: "
 )
 
+// persistedSavedToMarkers lists the "path follows" markers of eino's reduction notices in every
+// language the library ships (reduction/consts.go): English "saved to: ", Chinese clear notice
+// "工具结果已保存至: " and Chinese truncation notice "完整输出保存到: ". The language is a process
+// global (adk.SetLanguage, pinned to English by InitADK), so Chinese notices only appear if that
+// is changed or in artifacts written by a build that ran with Chinese.
+var persistedSavedToMarkers = []string{persistedSavedToMarker, "工具结果已保存至: ", "完整输出保存到: "}
+
 // readFilePathArg extracts the read_file file_path argument recorded by the execution binder.
 func readFilePathArg(args map[string]interface{}) string {
 	if len(args) == 0 {
@@ -35,12 +42,17 @@ func persistedOutputPath(content string) (string, bool) {
 	if !strings.Contains(content, "<persisted-output>") {
 		return "", false
 	}
-	idx := strings.Index(content, persistedSavedToMarker)
+	idx, markerLen := -1, 0
+	for _, m := range persistedSavedToMarkers {
+		if i := strings.Index(content, m); i >= 0 && (idx < 0 || i < idx) {
+			idx, markerLen = i, len(m)
+		}
+	}
 	if idx < 0 {
 		return "", false
 	}
-	rest := content[idx+len(persistedSavedToMarker):]
-	if nl := strings.IndexAny(rest, "\r\n<"); nl >= 0 {
+	rest := content[idx+markerLen:]
+	if nl := strings.IndexAny(rest, "\r\n<。"); nl >= 0 {
 		rest = rest[:nl]
 	}
 	path := strings.TrimSpace(rest)

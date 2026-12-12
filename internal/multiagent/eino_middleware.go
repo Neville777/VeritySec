@@ -150,12 +150,13 @@ func buildReductionMiddleware(ctx context.Context, mw config.MultiAgentEinoMiddl
 	}
 	excl = append(excl, defaultExcl...)
 	redMW, err := reduction.New(ctx, &reduction.Config{
-		Backend:           loc,
+		Backend:           newPointerSafeBackend(loc, logger),
 		RootDir:           root,
 		ReadFileToolName:  "read_file",
 		ClearExcludeTools: excl,
 		MaxLengthForTrunc: mw.ReductionMaxLengthForTruncEffective(),
 		MaxTokensForClear: int64(mw.ReductionMaxTokensForClearEffective()),
+		TokenCounter:      reductionTokenCounter,
 	})
 	if err != nil {
 		return nil, err
@@ -187,12 +188,13 @@ func buildAgenticReductionMiddleware(
 	}
 	excl = append(excl, defaultExcl...)
 	redMW, err := reduction.NewTyped[*schema.AgenticMessage](ctx, &reduction.TypedConfig[*schema.AgenticMessage]{
-		Backend:           loc,
+		Backend:           newPointerSafeBackend(loc, logger),
 		RootDir:           root,
 		ReadFileToolName:  "read_file",
 		ClearExcludeTools: excl,
 		MaxLengthForTrunc: mw.ReductionMaxLengthForTruncEffective(),
 		MaxTokensForClear: int64(mw.ReductionMaxTokensForClearEffective()),
+		TokenCounter:      reductionAgenticTokenCounter,
 	})
 	if err != nil {
 		return nil, err
