@@ -19,16 +19,18 @@ const ProjectFilterUnbound = "__none__"
 
 // Conversation is a conversation
 type Conversation struct {
-	ID        string               `json:"id"`
-	Title     string               `json:"title"`
-	ProjectID string               `json:"projectId,omitempty"`
-	RoleName  string               `json:"roleName,omitempty"`
-	AgentMode string               `json:"agentMode,omitempty"`
-	Pinned    bool                 `json:"pinned"`
-	CreatedAt time.Time            `json:"createdAt"`
-	UpdatedAt time.Time            `json:"updatedAt"`
-	Messages  []Message            `json:"messages,omitempty"`
-	Retest    *VulnerabilityRetest `json:"retest,omitempty"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	ProjectID string `json:"projectId,omitempty"`
+	RoleName  string `json:"roleName,omitempty"`
+	AgentMode string `json:"agentMode,omitempty"`
+	// AgentPhase is "light" or "investigation" (see conversation_phase.go); legacy rows are "investigation".
+	AgentPhase string               `json:"agentPhase,omitempty"`
+	Pinned     bool                 `json:"pinned"`
+	CreatedAt  time.Time            `json:"createdAt"`
+	UpdatedAt  time.Time            `json:"updatedAt"`
+	Messages   []Message            `json:"messages,omitempty"`
+	Retest     *VulnerabilityRetest `json:"retest,omitempty"`
 }
 
 // Message is a chat message
@@ -63,29 +65,30 @@ func (db *DB) CreateConversationWithWebshell(webshellConnectionID, title string,
 	}
 	roleName := normalizeConversationRoleName(meta.RoleName)
 	agentMode := normalizeConversationAgentMode(meta.AgentMode)
+	agentPhase := NormalizeAgentPhase(meta.AgentPhase)
 
 	var err error
 	wsID := strings.TrimSpace(webshellConnectionID)
 	switch {
 	case wsID != "" && projectID != "":
 		_, err = db.Exec(
-			"INSERT INTO conversations (id, title, created_at, updated_at, webshell_connection_id, project_id, role_name, agent_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-			id, title, now, now, wsID, projectID, roleName, agentMode,
+			"INSERT INTO conversations (id, title, created_at, updated_at, webshell_connection_id, project_id, role_name, agent_mode, agent_phase) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			id, title, now, now, wsID, projectID, roleName, agentMode, agentPhase,
 		)
 	case wsID != "":
 		_, err = db.Exec(
-			"INSERT INTO conversations (id, title, created_at, updated_at, webshell_connection_id, role_name, agent_mode) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			id, title, now, now, wsID, roleName, agentMode,
+			"INSERT INTO conversations (id, title, created_at, updated_at, webshell_connection_id, role_name, agent_mode, agent_phase) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			id, title, now, now, wsID, roleName, agentMode, agentPhase,
 		)
 	case projectID != "":
 		_, err = db.Exec(
-			"INSERT INTO conversations (id, title, created_at, updated_at, project_id, role_name, agent_mode) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			id, title, now, now, projectID, roleName, agentMode,
+			"INSERT INTO conversations (id, title, created_at, updated_at, project_id, role_name, agent_mode, agent_phase) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			id, title, now, now, projectID, roleName, agentMode, agentPhase,
 		)
 	default:
 		_, err = db.Exec(
-			"INSERT INTO conversations (id, title, created_at, updated_at, role_name, agent_mode) VALUES (?, ?, ?, ?, ?, ?)",
-			id, title, now, now, roleName, agentMode,
+			"INSERT INTO conversations (id, title, created_at, updated_at, role_name, agent_mode, agent_phase) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			id, title, now, now, roleName, agentMode, agentPhase,
 		)
 	}
 	if err != nil {
@@ -102,13 +105,14 @@ func (db *DB) CreateConversationWithWebshell(webshellConnectionID, title string,
 	}
 
 	conv := &Conversation{
-		ID:        id,
-		Title:     title,
-		ProjectID: projectID,
-		RoleName:  roleName,
-		AgentMode: agentMode,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:         id,
+		Title:      title,
+		ProjectID:  projectID,
+		RoleName:   roleName,
+		AgentMode:  agentMode,
+		AgentPhase: agentPhase,
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 	if wsID != "" {
 		meta.WebShellConnectionID = wsID
@@ -255,10 +259,11 @@ func (db *DB) GetConversation(id string) (*Conversation, error) {
 	var projectID sql.NullString
 	var roleName sql.NullString
 	var agentMode sql.NullString
+	var agentPhase string
 	err := db.QueryRow(
-		"SELECT id, title, pinned, created_at, updated_at, project_id, role_name, agent_mode FROM conversations WHERE id = ?",
+		"SELECT id, title, pinned, created_at, updated_at, project_id, role_name, agent_mode, COALESCE(agent_phase, '') FROM conversations WHERE id = ?",
 		id,
-	).Scan(&conv.ID, &conv.Title, &pinned, &createdAt, &updatedAt, &projectID, &roleName, &agentMode)
+	).Scan(&conv.ID, &conv.Title, &pinned, &createdAt, &updatedAt, &projectID, &roleName, &agentMode, &agentPhase)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("conversation not found")
@@ -274,6 +279,7 @@ func (db *DB) GetConversation(id string) (*Conversation, error) {
 	if agentMode.Valid {
 		conv.AgentMode = normalizeConversationAgentMode(agentMode.String)
 	}
+	conv.AgentPhase = NormalizeAgentPhase(agentPhase)
 
 	// Try parsing multiple time formats
 	var err1, err2 error
@@ -349,10 +355,11 @@ func (db *DB) GetConversationLite(id string) (*Conversation, error) {
 	var projectID sql.NullString
 	var roleName sql.NullString
 	var agentMode sql.NullString
+	var agentPhase string
 	err := db.QueryRow(
-		"SELECT id, title, pinned, created_at, updated_at, project_id, role_name, agent_mode FROM conversations WHERE id = ?",
+		"SELECT id, title, pinned, created_at, updated_at, project_id, role_name, agent_mode, COALESCE(agent_phase, '') FROM conversations WHERE id = ?",
 		id,
-	).Scan(&conv.ID, &conv.Title, &pinned, &createdAt, &updatedAt, &projectID, &roleName, &agentMode)
+	).Scan(&conv.ID, &conv.Title, &pinned, &createdAt, &updatedAt, &projectID, &roleName, &agentMode, &agentPhase)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("conversation not found")
@@ -368,6 +375,7 @@ func (db *DB) GetConversationLite(id string) (*Conversation, error) {
 	if agentMode.Valid {
 		conv.AgentMode = normalizeConversationAgentMode(agentMode.String)
 	}
+	conv.AgentPhase = NormalizeAgentPhase(agentPhase)
 
 	// Try parsing multiple time formats
 	var err1, err2 error
@@ -565,7 +573,7 @@ func (db *DB) ListConversations(limit, offset int, search, sortBy, projectID str
 		where, args = appendConversationProjectFilter(where, args, projectID, "c")
 		args = append(args, limit, offset)
 		rows, err = db.Query(
-			`SELECT c.id, c.title, COALESCE(c.pinned, 0), c.created_at, c.updated_at, c.project_id, c.role_name, c.agent_mode
+			`SELECT c.id, c.title, COALESCE(c.pinned, 0), c.created_at, c.updated_at, c.project_id, c.role_name, c.agent_mode, COALESCE(c.agent_phase, '')
 			 FROM conversations c`+where+`
 			 `+orderClause+`
 			 LIMIT ? OFFSET ?`,
@@ -581,7 +589,7 @@ func (db *DB) ListConversations(limit, offset int, search, sortBy, projectID str
 		}
 		args = append(args, limit, offset)
 		rows, err = db.Query(
-			"SELECT id, title, COALESCE(pinned, 0), created_at, updated_at, project_id, role_name, agent_mode FROM conversations"+where+" "+orderClause+" LIMIT ? OFFSET ?",
+			"SELECT id, title, COALESCE(pinned, 0), created_at, updated_at, project_id, role_name, agent_mode, COALESCE(agent_phase, '') FROM conversations"+where+" "+orderClause+" LIMIT ? OFFSET ?",
 			args...,
 		)
 	}
@@ -609,7 +617,7 @@ func (db *DB) ListConversationsForAccess(limit, offset int, search, sortBy, proj
 		where, args = appendConversationAccessFilter(where, args, userID, scope, "c")
 		args = append(args, limit, offset)
 		rows, err = db.Query(
-			`SELECT c.id, c.title, COALESCE(c.pinned, 0), c.created_at, c.updated_at, c.project_id, c.role_name, c.agent_mode
+			`SELECT c.id, c.title, COALESCE(c.pinned, 0), c.created_at, c.updated_at, c.project_id, c.role_name, c.agent_mode, COALESCE(c.agent_phase, '')
 			 FROM conversations c`+where+`
 			 `+orderClause+`
 			 LIMIT ? OFFSET ?`, args...)
@@ -624,7 +632,7 @@ func (db *DB) ListConversationsForAccess(limit, offset int, search, sortBy, proj
 		}
 		args = append(args, limit, offset)
 		rows, err = db.Query(
-			"SELECT id, title, COALESCE(pinned, 0), created_at, updated_at, project_id, role_name, agent_mode FROM conversations"+where+" "+orderClause+" LIMIT ? OFFSET ?",
+			"SELECT id, title, COALESCE(pinned, 0), created_at, updated_at, project_id, role_name, agent_mode, COALESCE(agent_phase, '') FROM conversations"+where+" "+orderClause+" LIMIT ? OFFSET ?",
 			args...)
 	}
 	if err != nil {
@@ -643,7 +651,8 @@ func scanConversationRows(rows *sql.Rows) ([]*Conversation, error) {
 		var projectID sql.NullString
 		var roleName sql.NullString
 		var agentMode sql.NullString
-		if err := rows.Scan(&conv.ID, &conv.Title, &pinned, &createdAt, &updatedAt, &projectID, &roleName, &agentMode); err != nil {
+		var agentPhase string
+		if err := rows.Scan(&conv.ID, &conv.Title, &pinned, &createdAt, &updatedAt, &projectID, &roleName, &agentMode, &agentPhase); err != nil {
 			return nil, fmt.Errorf("failed to scan conversation: %w", err)
 		}
 		if projectID.Valid {
@@ -655,6 +664,7 @@ func scanConversationRows(rows *sql.Rows) ([]*Conversation, error) {
 		if agentMode.Valid {
 			conv.AgentMode = normalizeConversationAgentMode(agentMode.String)
 		}
+		conv.AgentPhase = NormalizeAgentPhase(agentPhase)
 		var err1, err2 error
 		conv.CreatedAt, err1 = time.Parse("2006-01-02 15:04:05.999999999-07:00", createdAt)
 		if err1 != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"veritysec/internal/agent"
 	"veritysec/internal/config"
@@ -20,6 +21,10 @@ import (
 
 // einoSingleAgentName matches ChatModelAgent.Name, used to map streaming events to the main conversation area.
 const einoSingleAgentName = "veritysec-eino-single"
+
+// newEinoSingleModelFactory is a seam so tests can inject a fake chat model; production always uses
+// newEinoAgenticChatModelFactory.
+var newEinoSingleModelFactory = newEinoAgenticChatModelFactory
 
 // RunEinoSingleChatModelAgent uses Eino TypedChatModelAgent[*schema.AgenticMessage] + adk.NewRunner.Run (the Query in the official Quick Start is likewise the Runner API; here history + user message slicing is equivalent to multi-turn Query).
 // Shares the SSE mapping and MCP bridge of runEinoADKAgentLoop with RunDeepAgent.
@@ -45,6 +50,15 @@ func RunEinoSingleChatModelAgent(
 	if ma == nil {
 		return nil, fmt.Errorf("eino single: multi_agent configuration is empty")
 	}
+	// Light-phase turn (see light_turn.go): the model gets no MCP tools except start_investigation. When the server
+	// escalates the conversation during this run, the run is cancelled and ErrEscalated is returned.
+	lightTurn, isLight := LightTurnFromContext(ctx)
+	var lightEscalated atomic.Bool
+	var cancelLightRun context.CancelCauseFunc
+	if isLight {
+		ctx, cancelLightRun = context.WithCancelCause(ctx)
+		defer cancelLightRun(nil)
+	}
 	// agent.max_input_tokens_per_call (0 = off) lowers the per-call input window used by compaction/summarization.
 	appCfg = capMaxTotalTokens(appCfg)
 	appCfg = investigationBudgetConfig(appCfg, db, conversationID)
@@ -62,6 +76,16 @@ func RunEinoSingleChatModelAgent(
 	einoLoc, einoSkillMW, einoFSTools, skillsRoot, einoErr := prepareEinoAgenticSkills(ctx, appCfg.SkillsDir, ma, logger)
 	if einoErr != nil {
 		return nil, einoErr
+	}
+
+	roleProfile := RoleProfileFromContext(ctx)
+	if isLight {
+		roleProfile.DisableFrameworkTools = true
+	}
+	if roleProfile.DisableFrameworkTools {
+		// No file/shell/skill tools and no plan-task files for this role. The local backend stays for internal
+		// context reduction only; it is not exposed to the model as tools.
+		einoSkillMW, einoFSTools, skillsRoot = nil, false, ""
 	}
 
 	holder := &einomcp.ConversationHolder{}
@@ -90,9 +114,18 @@ func RunEinoSingleChatModelAgent(
 
 	toolInvokeNotify := einomcp.NewToolInvokeNotifyHolder()
 	einoExecBegin, einoExecAppendPartial, einoExecRegisterCancel, einoExecUnregisterCancel, einoExecFinish := newEinoExecuteMonitorCallbacks(ctx, ag, recorder)
-	mainDefs := ag.ToolsForRole(roleTools)
+	// toolAg executes the tools the model is given. Light turns use a dedicated agent/server holding only
+	// start_investigation, so even a hallucinated call to any other tool name has nothing to dispatch to.
+	toolAg := ag
+	var mainDefs []agent.Tool
+	if isLight {
+		toolAg = lightToolAgent(appCfg, lightTurn, conversationID, logger, agentMaxIterations(appCfg))
+		mainDefs = toolAg.ToolsForRole(nil)
+	} else {
+		mainDefs = ag.ToolsForRole(roleTools)
+	}
 	evidenceRecord := newEngagementToolEvidenceRecorder(db, appCfg, &ma.EinoMiddleware, conversationID, logger)
-	mainTools, err := einomcp.ToolsFromDefinitionsWithScope(ag, holder, mainDefs, recorder, nil, toolInvokeNotify, einoSingleAgentName, evidenceRecord, newEngagementScopeGuard(db, &ma.EinoMiddleware, conversationID, progress, logger))
+	mainTools, err := einomcp.ToolsFromDefinitionsWithScope(toolAg, holder, mainDefs, recorder, nil, toolInvokeNotify, einoSingleAgentName, evidenceRecord, newEngagementScopeGuard(db, &ma.EinoMiddleware, conversationID, progress, logger))
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +136,7 @@ func RunEinoSingleChatModelAgent(
 	}
 
 	baseHTTPClient := newEinoBaseHTTPClient()
-	agenticModelFactory := newEinoAgenticChatModelFactory(baseHTTPClient, reasoningClient, logger)
+	agenticModelFactory := newEinoSingleModelFactory(baseHTTPClient, reasoningClient, logger)
 	mainModel, err := agenticModelFactory(ctx, appCfg.OpenAI, einoModelModeNormal)
 	if err != nil {
 		return nil, fmt.Errorf("eino single agentic model: %w", err)
@@ -168,21 +201,29 @@ func RunEinoSingleChatModelAgent(
 
 	maxIter := agentMaxIterations(appCfg)
 
+	toolMiddlewares := []compose.ToolMiddleware{
+		modelOutputExecutionGuardMiddleware(),
+		investigationActionGateMiddleware(db, conversationID, ma.EinoMiddleware.InvestigationActionGateAfterEffective()),
+		localToolRBACMiddleware(),
+		hitlToolCallMiddleware(),
+		softRecoveryToolMiddleware(),
+	}
+	if isLight {
+		toolMiddlewares = append([]compose.ToolMiddleware{lightEscalationMiddleware(&lightEscalated, cancelLightRun)}, toolMiddlewares...)
+	}
 	mainToolsCfg := adk.ToolsConfig{
 		ToolsNodeConfig: compose.ToolsNodeConfig{
 			Tools:               mainToolsForCfg,
 			UnknownToolsHandler: einomcp.UnknownToolReminderHandler(),
-			ToolCallMiddlewares: []compose.ToolMiddleware{
-				modelOutputExecutionGuardMiddleware(),
-				investigationActionGateMiddleware(db, conversationID, ma.EinoMiddleware.InvestigationActionGateAfterEffective()),
-				localToolRBACMiddleware(),
-				hitlToolCallMiddleware(),
-				softRecoveryToolMiddleware(),
-			},
+			ToolCallMiddlewares: toolMiddlewares,
 		},
 		EmitInternalEvents: true,
 	}
-	ins := project.AppendSystemPromptBlock(ag.EinoSingleAgentSystemInstruction(), systemPromptExtra)
+	baseInstruction := ag.EinoSingleAgentSystemInstruction()
+	if roleProfile.SystemPrompt != "" {
+		baseInstruction = agent.RoleSystemInstruction(roleProfile.SystemPrompt)
+	}
+	ins := project.AppendSystemPromptBlock(baseInstruction, systemPromptExtra)
 	ins = project.AppendVisionImageAnalysisIfReady(ins, appCfg.Vision.Ready())
 	skipToolNames := singleToolSearchActive && isEinoAgenticClaudeProvider(appCfg.OpenAI.Provider)
 	ins = injectToolNamesOnlyInstruction(ctx, ins, mainTools, singleToolSearchActive, skipToolNames)
@@ -230,7 +271,7 @@ func RunEinoSingleChatModelAgent(
 		return "orchestrator"
 	}
 
-	return runEinoADKAgentLoop(ctx, &einoADKRunLoopArgs{
+	res, loopErr := runEinoADKAgentLoop(ctx, &einoADKRunLoopArgs{
 		OrchMode:             "eino_single",
 		OrchestratorName:     einoSingleAgentName,
 		ConversationID:       conversationID,
@@ -259,8 +300,15 @@ func RunEinoSingleChatModelAgent(
 		ToolMaxBytes:            toolMaxBytesFromMW(&ma.EinoMiddleware),
 		ModelName:               appCfg.OpenAI.Model,
 		ProviderName:            appCfg.OpenAI.Provider,
+		ChannelID:               appCfg.OpenAI.ChannelID,
 		MiddlewareConfig:        &ma.EinoMiddleware,
 		EmptyResponseMessage: "(Eino ADK single-agent session completed but no assistant text was captured. Check process details or logs.) " +
 			"(Eino ADK single-agent session completed, but no assistant text output was captured. Check process details or logs.)",
 	}, baseMsgs)
+	if isLight && lightEscalated.Load() {
+		// The server escalated the conversation mid-run: discard this run entirely (no result, no trace) and let
+		// the caller re-run the same user message with the investigation role.
+		return nil, ErrEscalated
+	}
+	return res, loopErr
 }

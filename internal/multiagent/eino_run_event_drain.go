@@ -29,6 +29,11 @@ type einoRunEventDrainConfig struct {
 	FilesystemMonitorAgent  *agent.Agent
 	FilesystemMonitorRecord einomcp.ExecutionRecorder
 	MCPExecutionBinder      *MCPExecutionBinder
+
+	// ModelName/ProviderName are the resolved per-request channel model/provider recorded with each call.
+	ModelName    string
+	ProviderName string
+	ChannelID    string
 }
 
 type einoRunEventDrain struct {
@@ -85,6 +90,7 @@ func newEinoRunEventDrain(cfg einoRunEventDrainConfig) *einoRunEventDrain {
 	pendingToolCalls := newEinoPendingToolCalls(cfg.ConversationID, cfg.Progress)
 	stdoutSuppressor := newEinoExecuteStdoutSuppressor()
 	usage := newEinoRunUsageAccumulator(cfg.ConversationID)
+	usage.info = ModelCallInfo{Model: cfg.ModelName, Provider: cfg.ProviderName, ChannelID: cfg.ChannelID}
 	usage.costSlot = runCostSlotFrom(cfg.Context)
 	usage.budgetCommit = runBudgetCommitFrom(cfg.Context)
 	toolResultEmitter := newEinoToolResultProgressEmitter(einoToolResultProgressEmitterConfig{

@@ -8,12 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"veritysec/internal/audit"
-	"veritysec/internal/database"
-	"veritysec/internal/redact"
-	"veritysec/internal/security"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
+	"veritysec/internal/audit"
+	"veritysec/internal/database"
+	"veritysec/internal/escalation"
+	"veritysec/internal/redact"
+	"veritysec/internal/security"
 )
 
 // ConversationTaskStopper cancels in-flight agent work when a conversation is removed.
@@ -35,6 +36,7 @@ type ConversationHandler struct {
 	audit       *audit.Service
 	taskStopper ConversationTaskStopper
 	taskState   ConversationTaskStateProvider
+	escalator   *escalation.Escalator // light -> investigation decisions (start_investigation.go)
 }
 
 // SetAudit wires platform audit logging.

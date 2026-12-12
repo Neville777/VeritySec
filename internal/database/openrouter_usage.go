@@ -32,12 +32,12 @@ func (db *DB) GetOpenRouterKeyUsage() (usageUSD *float64, checkedAt *time.Time, 
 	return usageUSD, checkedAt, nil
 }
 
-// SumModelCallCost sums the provider-reported cost_usd of model_call_usage rows created at or after since.
+// SumModelCallCost sums the provider-reported cost_usd (not computed ones) of model_call_usage rows created at or after since.
 func (db *DB) SumModelCallCost(since time.Time) (float64, error) {
 	if err := db.ensureModelCallUsage(); err != nil {
 		return 0, err
 	}
 	var v float64
-	err := db.QueryRow(`SELECT COALESCE(SUM(cost_usd),0) FROM model_call_usage WHERE created_at >= ?`, since).Scan(&v)
+	err := db.QueryRow(`SELECT COALESCE(SUM(cost_usd),0) FROM model_call_usage WHERE COALESCE(cost_source, CASE WHEN cost_usd IS NOT NULL THEN 'provider' END) = 'provider' AND created_at >= ?`, since).Scan(&v)
 	return v, err
 }

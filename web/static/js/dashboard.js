@@ -2740,25 +2740,67 @@ function liveFmtInt(n) {
     return Number(n || 0).toLocaleString();
 }
 
+function liveT(key, params, fallback) {
+    if (typeof window.t === 'function') {
+        var v = window.t(key, params);
+        if (v && v !== key) return v;
+    }
+    var out = fallback || key;
+    Object.keys(params || {}).forEach(function (k) { out = out.replace('{{' + k + '}}', params[k]); });
+    return out;
+}
+
+// Navbar cost: USD and KSh as two separate items; partial = lower bound (some models unpriced).
+function renderHeaderCost(d) {
+    var box = document.getElementById('header-token-usage');
+    var usdEl = document.getElementById('header-cost-usd');
+    var kshEl = document.getElementById('header-cost-ksh');
+    if (!usdEl || !kshEl || !window.VeritySecUsageDisplay) return;
+    var s = window.VeritySecUsageDisplay.usageDisplay(d);
+    var fmt = window.VeritySecUsageDisplay;
+    usdEl.textContent = s.usdText;
+    if (s.rateSet) {
+        kshEl.textContent = s.kshText;
+        kshEl.classList.remove('is-unset');
+        kshEl.removeAttribute('title');
+    } else {
+        kshEl.textContent = liveT('header.kshRateNotSet', null, 'KSh rate not set');
+        kshEl.classList.add('is-unset');
+        kshEl.title = liveT('header.kshRateNotSetHint', null, 'Set ai.kes_per_usd in the configuration to show KSh');
+    }
+    var lines = [];
+    lines.push(liveT('header.costSinceStart', null, 'Since server start') + ': ' + s.usdText + (s.rateSet ? ' / ' + s.kshText : ''));
+    if (s.todayUSD != null) lines.push(liveT('header.costToday', null, 'Today') + ': ' + (s.todayPartial ? '\u2265 ' : '') + fmt.fmtUSD(s.todayUSD));
+    lines.push(liveT('header.costAllTime', null, 'All recorded time') + ': ' + (s.allPartial ? '\u2265 ' : '') + fmt.fmtUSD(s.allUSD));
+    if (s.rateSet) lines.push(liveT('header.costRate', { rate: s.rate }, '1 USD = KSh {{rate}}'));
+    s.groups.forEach(function (g) {
+        var tag = g.usd == null ? liveT('header.costNoPrice', null, 'no price') : fmt.fmtUSD(g.usd) + (g.estimated ? ' ~' : '');
+        lines.push('  ' + g.model + (g.channel ? ' [' + g.channel + ']' : '') + ': ' + tag);
+    });
+    if (s.partial) {
+        lines.push(liveT('header.costPartial', null, 'Lower bound: some calls have no price'));
+        lines.push(liveT('header.costUnpriced', { models: s.unpricedModels.join(', ') || '-' }, 'Unpriced models (excluded from the total): {{models}}'));
+    }
+    if (s.estimated) lines.push(liveT('header.costEstimated', null, 'Includes estimates for older calls priced from the current table'));
+    var text = lines.join('\n');
+    if (box) {
+        box.title = text;
+        box.setAttribute('aria-label', text.replace(/\n/g, '. '));
+        box.classList.toggle('is-partial', s.partial);
+    }
+}
+
 function renderLiveUsage(d) {
     var today = d.today || {}, since = d.since_start || {};
     var hdrCount = document.getElementById('header-token-count');
-    var hdrCost = document.getElementById('header-token-cost');
     if (hdrCount) hdrCount.textContent = liveFmtInt(since.total_tokens || today.total_tokens || 0);
-    if (hdrCost) {
-        var usd = Number(d.total_usd || d.total_usdt || 0);
-        if (d.rate_set && d.total_ksh != null) {
-            hdrCost.textContent = 'KSh ' + Number(d.total_ksh).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
-        } else {
-            hdrCost.textContent = '$' + usd.toFixed(4);
-        }
-    }
+    renderHeaderCost(d);
     var el = document.getElementById('dashboard-live-models');
     if (el) {
         var models = d.models || [];
         var html = models.length ? models.map(function (m) {
             return '<div>' + liveEsc(m.model) + ': ' + liveEsc(liveFmtInt(m.total_tokens)) + ' tokens' +
-                (m.price_set ? '' : ' (no price set)') + '</div>';
+                (m.price_set ? '' : ' (no price set)') + (m.cost_usd != null ? ' $' + Number(m.cost_usd).toFixed(4) : '') + (m.estimated ? ' ~est' : '') + '</div>';
         }).join('') : '';
         var rec = d.cost_usd_recorded || {};
         html += '<div>' + liveEsc('Provider cost (recorded calls): $' + Number(rec.since_start || 0).toFixed(4)) + '</div>';

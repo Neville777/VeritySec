@@ -7,8 +7,10 @@ type ConversationCreateMeta struct {
 	ProjectID            string
 	RoleName             string
 	AgentMode            string
-	ClientIP             string
-	SessionHint          string
+	// AgentPhase is "light" or "investigation"; empty means "investigation" (unchanged legacy behaviour).
+	AgentPhase  string
+	ClientIP    string
+	SessionHint string
 }
 
 // ConversationCreateHook is invoked after a conversation row is inserted.

@@ -1020,9 +1020,30 @@ html[data-theme="dark"] .content-area:has(#page-mcp-monitor.active) {
 .header-token-usage .header-token-sep {
     opacity: 0.4;
 }
-#header-token-cost {
+.header-token-usage .header-cost-usd {
+    color: var(--text-primary, #e2e8f0);
+    font-weight: 600;
+}
+.header-token-usage .header-cost-ksh {
     color: var(--text-secondary, #94a3b8);
     font-weight: 400;
+}
+.header-token-usage .header-cost-ksh.is-unset {
+    font-size: 11px;
+    text-decoration: underline dotted;
+}
+.header-token-usage.is-partial .header-cost-usd,
+.header-token-usage.is-partial .header-cost-ksh:not(.is-unset) {
+    font-style: italic;
+}
+/* Crowded header: drop KSh first (still in the tooltip), then the token count; USD always stays. */
+@media (max-width: 1100px) {
+    .header-token-usage .header-cost-ksh,
+    .header-token-usage .header-token-sep-ksh { display: none; }
+}
+@media (max-width: 720px) {
+    .header-token-usage #header-token-count,
+    .header-token-usage .header-token-sep-count { display: none; }
 }
 
 /* ========================================================================

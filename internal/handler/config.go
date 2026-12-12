@@ -2227,6 +2227,12 @@ func updateAIConfig(doc *yaml.Node, cfg config.AIConfig) {
 		setStringInMap(channelNode, "api_key", ch.APIKey)
 		setStringInMap(channelNode, "base_url", ch.BaseURL)
 		setStringInMap(channelNode, "model", ch.Model)
+		if strings.TrimSpace(ch.DefaultRole) != "" {
+			setStringInMap(channelNode, "default_role", strings.TrimSpace(ch.DefaultRole))
+		}
+		if strings.TrimSpace(ch.InvestigationRole) != "" {
+			setStringInMap(channelNode, "investigation_role", strings.TrimSpace(ch.InvestigationRole))
+		}
 		setStringMapInMap(channelNode, "headers", ch.Headers)
 		if ch.MaxTotalTokens > 0 {
 			setIntInMap(channelNode, "max_total_tokens", ch.MaxTotalTokens)

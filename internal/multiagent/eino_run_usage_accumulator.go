@@ -24,6 +24,8 @@ type einoRunUsageAccumulator struct {
 	emitted        bool
 	costSlot       *runCostSlot
 	budgetCommit   *runBudgetCommit
+	// model/provider identify the channel that serves this run (resolved per request).
+	info ModelCallInfo
 }
 
 func newEinoRunUsageAccumulator(conversationID string) *einoRunUsageAccumulator {
@@ -55,7 +57,7 @@ func (a *einoRunUsageAccumulator) AddUsage(usage *schema.TokenUsage) bool {
 	a.summary.CacheWriteTokens += usage.PromptTokenDetails.CacheWriteTokens
 	a.summary.ReasoningTokens += usage.CompletionTokensDetails.ReasoningTokens
 	if ModelCallUsageSink != nil {
-		ModelCallUsageSink(a.conversationID, a.summary.ModelCalls, usage, popPendingManifest(a.conversationID), a.costSlot.take())
+		ModelCallUsageSink(a.conversationID, a.summary.ModelCalls, usage, popPendingManifest(a.conversationID), a.costSlot.take(), a.info)
 	}
 	return true
 }

@@ -279,13 +279,25 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 
 	mcpServer.RegisterTool(mcp.Tool{
 		Name:             builtin.ToolEnvironmentInvestigations,
-		Description:      "List the investigations of the current environment and resume one in this conversation. action=list returns id, case, status and checklist progress. action=resume with investigation_id attaches the case to this conversation (any model can continue it; the original conversation is kept as provenance). action=status shows the active checklist of this conversation.",
-		ShortDescription: "List or resume environment investigations",
+		Description:      "List, open and resume investigations of the current environment. action=open creates an investigation case with a checklist (title, optional case_id, checks=[{check_id, question, required}]) bound to this conversation; repeating the same case_id returns the existing case. Opening is planning/tracking only: it runs no tool, touches no target and makes no authorization or scope claim. action=list returns id, case, status and checklist progress. action=resume with investigation_id attaches the case to this conversation (any model can continue it; the original conversation is kept as provenance). action=status shows the active checklist of this conversation.",
+		ShortDescription: "List, open or resume environment investigations",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"action":           map[string]interface{}{"type": "string", "enum": []string{"list", "resume", "status"}, "description": "Default list."},
+				"action":           map[string]interface{}{"type": "string", "enum": []string{"list", "resume", "status", "open"}, "description": "Default list."},
 				"investigation_id": map[string]interface{}{"type": "string", "description": "Investigation ID required for action=resume."},
+				"case_id":          map[string]interface{}{"type": "string", "description": "action=open: optional stable case identifier (generated when empty); a repeat with the same case_id is idempotent."},
+				"title":            map[string]interface{}{"type": "string", "description": "action=open: case title (required)."},
+				"objective":        map[string]interface{}{"type": "string", "description": "action=open: optional objective text."},
+				"checks": map[string]interface{}{"type": "array", "description": "action=open: checklist, 1-25 items.", "items": map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"check_id": map[string]interface{}{"type": "string"},
+						"question": map[string]interface{}{"type": "string"},
+						"required": map[string]interface{}{"type": "boolean", "description": "Default true."},
+					},
+					"required": []string{"check_id", "question"},
+				}},
 			},
 		},
 	}, func(ctx context.Context, args map[string]interface{}) (*mcp.ToolResult, error) {
@@ -305,6 +317,29 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 				return textResult("No investigation is active for this conversation. Use action=list to find one in this environment, then action=resume.", true), nil
 			}
 			return textResult(formatInvestigationChecklist(db, inv.ID), false), nil
+		case "open":
+			raw, _ := args["checks"].([]interface{})
+			specs := make([]database.CheckSpec, 0, len(raw))
+			for _, item := range raw {
+				m, ok := item.(map[string]interface{})
+				if !ok {
+					return textResult("Error: every check must be an object with check_id and question", true), nil
+				}
+				required := true
+				if v, ok := m["required"].(bool); ok {
+					required = v
+				}
+				specs = append(specs, database.CheckSpec{CheckID: strArg(m, "check_id"), Question: strArg(m, "question"), Required: required})
+			}
+			inv, created, err := db.OpenEnvironmentInvestigation(env.ID, convID, strArg(args, "case_id"), strArg(args, "title"), strArg(args, "objective"), specs)
+			if err != nil {
+				return textResult("Error: "+err.Error(), true), nil
+			}
+			head := "Opened investigation " + inv.ID + " (case " + inv.CaseID + ") in this conversation. This only recorded the checklist; nothing was run."
+			if !created {
+				head = "Investigation case " + inv.CaseID + " already exists (id " + inv.ID + "); no new case was created."
+			}
+			return textResult(head+"\n\n"+formatInvestigationChecklist(db, inv.ID), false), nil
 		case "resume":
 			invID := strings.TrimSpace(strArg(args, "investigation_id"))
 			if invID == "" {

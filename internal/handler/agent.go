@@ -21,6 +21,7 @@ import (
 	"veritysec/internal/authctx"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
+	"veritysec/internal/escalation"
 	"veritysec/internal/mcp/builtin"
 	"veritysec/internal/multiagent"
 	"veritysec/internal/openai"
@@ -182,6 +183,7 @@ func discardPlanningIfEchoesToolResult(respPlan *responsePlanAgg, toolData inter
 
 // AgentHandler is the Agent handler
 type AgentHandler struct {
+	escalator        *escalation.Escalator // light-phase start_investigation tool (SetEscalator)
 	asyncWorkers     sync.WaitGroup
 	asyncSubmitMu    sync.Mutex
 	agent            *agent.Agent

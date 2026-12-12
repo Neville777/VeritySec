@@ -2,6 +2,7 @@ package database
 
 import (
 	"database/sql"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,6 +37,17 @@ func (db *DB) ensureModelCallUsage() error {
 		}
 		if err == nil {
 			err = db.ensureModelCallUsageCostColumn()
+		}
+		if err == nil {
+			err = db.ensureModelCallUsageColumn("model")
+		}
+		if err == nil {
+			err = db.ensureModelCallUsageColumn("provider")
+		}
+		for _, col := range []struct{ n, t string }{{"channel_id", "TEXT"}, {"cost_source", "TEXT"}, {"rate_input_usd_per_million", "REAL"}, {"rate_output_usd_per_million", "REAL"}, {"rate_cached_usd_per_million", "REAL"}} {
+			if err == nil {
+				err = db.ensureModelCallUsageColumnType(col.n, col.t)
+			}
 		}
 	}
 	if err == nil {
@@ -87,6 +99,23 @@ func (db *DB) ensureModelCallUsageCostColumn() error {
 	return err
 }
 
+// ensureModelCallUsageColumn adds a nullable TEXT column when missing (old rows keep NULL).
+func (db *DB) ensureModelCallUsageColumn(name string) error {
+	return db.ensureModelCallUsageColumnType(name, "TEXT")
+}
+
+func (db *DB) ensureModelCallUsageColumnType(name, typ string) error {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('model_call_usage') WHERE name=?`, name).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := db.Exec(`ALTER TABLE model_call_usage ADD COLUMN ` + name + " " + typ)
+	return err
+}
+
 // RecordModelCallUsage stores the token counts reported by the provider for one model call.
 func (db *DB) RecordModelCallUsage(conversationID string, callIndex int, usage *schema.TokenUsage, manifestJSON string) error {
 	return db.RecordModelCallUsageCost(conversationID, callIndex, usage, manifestJSON, nil)
@@ -94,6 +123,26 @@ func (db *DB) RecordModelCallUsage(conversationID string, callIndex int, usage *
 
 // RecordModelCallUsageCost is RecordModelCallUsage plus the provider-reported USD cost (nil stores NULL).
 func (db *DB) RecordModelCallUsageCost(conversationID string, callIndex int, usage *schema.TokenUsage, manifestJSON string, costUSD *float64) error {
+	rec := ModelCallRecord{CostUSD: costUSD}
+	if costUSD != nil {
+		rec.CostSource = "provider"
+	}
+	return db.RecordModelCallUsageFull(conversationID, callIndex, usage, manifestJSON, rec)
+}
+
+// ModelCallRecord is what is decided once, when a call happens, and stored with it: the channel/model/provider
+// that served it and its cost (CostUSD nil = unknown, with CostSource "unpriced"), plus a snapshot of the rates used
+// so later price edits never change history.
+type ModelCallRecord struct {
+	Model, Provider, ChannelID string
+	CostUSD                    *float64
+	CostSource                 string // provider | computed | free | unpriced ("" = legacy/unknown)
+	InputRate, OutputRate      float64
+	CachedRate                 float64
+}
+
+// RecordModelCallUsageFull stores one call with its serving model/provider/channel and its call-time cost.
+func (db *DB) RecordModelCallUsageFull(conversationID string, callIndex int, usage *schema.TokenUsage, manifestJSON string, rec ModelCallRecord) error {
 	if db == nil || usage == nil {
 		return nil
 	}
@@ -108,8 +157,11 @@ func (db *DB) RecordModelCallUsageCost(conversationID string, callIndex int, usa
 	cached.Int64 = int64(usage.PromptTokenDetails.CachedTokens)
 	cached.Valid = true
 	_, err := db.Exec(`INSERT INTO model_call_usage
-		(conversation_id, call_index, prompt_tokens, completion_tokens, cached_tokens, total_tokens, created_at, manifest_json, cost_usd)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		conversationID, callIndex, usage.PromptTokens, usage.CompletionTokens, cached.Int64, total, time.Now(), nullIfEmpty(manifestJSON), costUSD)
+		(conversation_id, call_index, prompt_tokens, completion_tokens, cached_tokens, total_tokens, created_at, manifest_json, cost_usd, model, provider, channel_id, cost_source,
+		rate_input_usd_per_million, rate_output_usd_per_million, rate_cached_usd_per_million)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		conversationID, callIndex, usage.PromptTokens, usage.CompletionTokens, cached.Int64, total, time.Now(), nullIfEmpty(manifestJSON), rec.CostUSD,
+		nullIfEmpty(strings.TrimSpace(rec.Model)), nullIfEmpty(strings.TrimSpace(rec.Provider)), nullIfEmpty(strings.TrimSpace(rec.ChannelID)),
+		nullIfEmpty(rec.CostSource), rec.InputRate, rec.OutputRate, rec.CachedRate)
 	return err
 }

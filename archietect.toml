@@ -129,3 +129,11 @@ because = "With an unreachable or unauthorised embedding endpoint the indexer re
 rejected = ["Retrying every item on every startup", "Disabling knowledge indexing permanently after a failure"]
 links = ["knowledge_index_failures", "internal/database/schemas/knowledge.sql"]
 proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "header-usd-ksh-and-agent-phase-ui"
+decision = "The navbar shows token count, USD cost and KSh cost as separate items, with a lower-bound marker when any call is unpriced and a visible 'KSh rate not set' state; the chat shows the conversation's agent phase and role (light chat vs investigation agent) with an explicit Start investigation action. All strings are localized (en-US, ru-RU, ar-SA) and states are conveyed with text and icons, never colour alone."
+because = "A single cost cell showed KSh only when a rate was set and USD otherwise, so USD correctness could not be seen, and costs were computed at query time from the startup default model. Cost is now decided once per call and stored with the call, so the header must be able to present USD and KSh independently and honestly (unpriced models make a total a lower bound). The phase indicator makes the light/investigation transition and the active role visible instead of implicit."
+rejected = ["One combined cost cell that hides USD when a KSh rate exists", "Showing a silent $0.00 for unpriced models", "Hard-coding provider colours or colour-only state"]
+links = ["web/static/css/style.css", "web/static/css/veritysec-identity.css", "web/templates/index.html", "web/static/i18n/en-US.json", "web/static/i18n/ru-RU.json", "web/static/i18n/ar-SA.json"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"

@@ -8,7 +8,9 @@ import (
 	"veritysec/internal/audit"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
+	"veritysec/internal/escalation"
 	"veritysec/internal/mcp/builtin"
+	"veritysec/internal/multiagent"
 	"veritysec/internal/security"
 
 	"github.com/gin-gonic/gin"
@@ -17,11 +19,16 @@ import (
 
 // multiAgentPrepared is the session and message preparation result of a multi-agent request before calling Eino.
 type multiAgentPrepared struct {
-	ConversationID     string
-	CreatedNew         bool
-	History            []agent.ChatMessage
-	FinalMessage       string
-	RoleTools          []string
+	ConversationID string
+	CreatedNew     bool
+	History        []agent.ChatMessage
+	FinalMessage   string
+	RoleTools      []string
+	RoleProfile    multiagent.RoleProfile
+	// RoleName / Phase are the conversation's EFFECTIVE role and phase for this turn (persisted values for an
+	// existing conversation). Phase "light" means the turn runs with the light role and only start_investigation.
+	RoleName           string
+	Phase              string
 	AssistantMessageID string
 	UserMessageID      string
 	OwnerUserID        string
@@ -32,6 +39,67 @@ func chatRequestAgentMode(req *ChatRequest, source string) string {
 		return config.NormalizeMultiAgentOrchestration(req.Orchestration)
 	}
 	return "eino_single"
+}
+
+// lightPhaseSource reports whether a request source can run light-phase turns. Only the interactive single-agent
+// chat endpoints implement the light turn and its escalation re-run; batch queues, robots, workflows, multi-agent
+// orchestration, async/continue/resume runs always start (and run) as investigations.
+func lightPhaseSource(source string) bool {
+	return source == "eino_agent" || source == "eino_agent_stream"
+}
+
+func (h *AgentHandler) roleUsable(name string) bool {
+	if h.config == nil || h.config.Roles == nil {
+		return false
+	}
+	r, ok := h.config.Roles[name]
+	return ok && r.Enabled
+}
+
+// initialRoleAndPhase decides the role and phase of a NEW conversation. It is evaluated once, at creation, and the
+// result is persisted; it is never recomputed for an existing conversation.
+//
+//   - A request with an EXPLICIT role (UI role selector: not empty, not "default") means the user chose an agent, so
+//     that role is honoured and the conversation starts in the investigation phase. The one exception is an explicit
+//     role equal to the channel's own default_role (the selector remembering the light role), which stays light.
+//   - Otherwise the channel's default_role (config ai.channels.<id>.default_role) starts the conversation in the
+//     light phase, provided that role exists and is enabled and the request source supports light turns.
+//   - A channel without default_role, a missing/disabled role, WebShell conversations and other sources behave exactly
+//     as before: role = request role, phase = investigation.
+func (h *AgentHandler) initialRoleAndPhase(req *ChatRequest, source string, webshell bool) (role, phase string) {
+	role, phase = req.Role, database.AgentPhaseInvestigation
+	if h.config == nil || webshell || !lightPhaseSource(source) {
+		return
+	}
+	chRole, chPhase := escalation.InitialPhase(h.config.AI, req.AIChannelID)
+	if chRole == "" {
+		return
+	}
+	explicit := strings.TrimSpace(req.Role) != "" && !strings.EqualFold(strings.TrimSpace(req.Role), "default")
+	if explicit && strings.TrimSpace(req.Role) != chRole {
+		return
+	}
+	if !h.roleUsable(chRole) {
+		h.logger.Warn("channel default_role is missing or disabled; starting the conversation as an investigation",
+			zap.String("channel", req.AIChannelID), zap.String("role", chRole))
+		return
+	}
+	return chRole, chPhase
+}
+
+// existingRoleAndPhase returns the role and phase an EXISTING conversation runs with. A light conversation always
+// uses its persisted role (the request role is ignored). An investigation conversation uses the request role, except
+// that an empty/"default" request role never replaces a persisted channel-managed role (see IsChannelManagedRole).
+func (h *AgentHandler) existingRoleAndPhase(reqRole string, conv *database.Conversation) (role, phase string) {
+	phase = database.NormalizeAgentPhase(conv.AgentPhase)
+	if phase == database.AgentPhaseLight {
+		return conv.RoleName, phase
+	}
+	r := strings.TrimSpace(reqRole)
+	if (r == "" || strings.EqualFold(r, "default")) && h.config != nil && h.config.AI.IsChannelManagedRole(conv.RoleName) {
+		return conv.RoleName, phase
+	}
+	return reqRole, phase
 }
 
 func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context, source string) (*multiAgentPrepared, error) {
@@ -59,7 +127,9 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		return nil, fmt.Errorf("no permission to access this WebShell connection")
 	}
 	createdNew := false
+	effRole, phase := req.Role, database.AgentPhaseInvestigation
 	if conversationID == "" {
+		effRole, phase = h.initialRoleAndPhase(req, source, webshellID != "")
 		title := safeTruncateString(req.Message, 50)
 		var conv *database.Conversation
 		var err error
@@ -73,7 +143,8 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		}
 		meta := audit.ConversationCreateMetaFromGin(c, source)
 		meta.ProjectID = projectID
-		meta.RoleName = req.Role
+		meta.RoleName = effRole
+		meta.AgentPhase = phase
 		meta.AgentMode = chatRequestAgentMode(req, source)
 		if webshellID != "" {
 			meta.Source = source + "_webshell"
@@ -92,8 +163,13 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 			_ = h.db.AssignResourceToUser(session.UserID, "conversation", conversationID)
 		}
 	} else {
-		if _, err := h.db.GetConversation(conversationID); err != nil {
+		existing, err := h.db.GetConversation(conversationID)
+		if err != nil {
 			return nil, fmt.Errorf("conversation not found")
+		}
+		effRole, phase = h.existingRoleAndPhase(req.Role, existing)
+		if phase == database.AgentPhaseLight && !lightPhaseSource(source) {
+			return nil, fmt.Errorf("this conversation is in the light phase; send a message in the chat or press Start investigation to continue")
 		}
 		if !canAccess("conversation", conversationID) {
 			return nil, fmt.Errorf("no permission to access this conversation")
@@ -102,8 +178,11 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 	if h.tasks != nil && h.tasks.GetTask(conversationID) != nil {
 		return nil, ErrTaskAlreadyRunning
 	}
-	if err := h.db.SetConversationRoleName(conversationID, req.Role); err != nil {
-		h.logger.Warn("failed to update conversation role", zap.String("conversationId", conversationID), zap.String("role", req.Role), zap.Error(err))
+	req.Role = effRole
+	if phase != database.AgentPhaseLight { // a light conversation's persisted role is never rewritten by a request
+		if err := h.db.SetConversationRoleName(conversationID, effRole); err != nil {
+			h.logger.Warn("failed to update conversation role", zap.String("conversationId", conversationID), zap.String("role", effRole), zap.Error(err))
+		}
 	}
 	if err := h.db.SetConversationAgentMode(conversationID, chatRequestAgentMode(req, source)); err != nil {
 		h.logger.Warn("failed to update conversation mode", zap.String("conversationId", conversationID), zap.String("source", source), zap.String("orchestration", req.Orchestration), zap.Error(err))
@@ -126,6 +205,7 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 	req.Message = resolvedMessage
 	finalMessage := req.Message
 	var roleTools []string
+	var roleProfile multiagent.RoleProfile
 	if webshellID != "" {
 		conn, errConn := h.db.GetWebshellConnection(webshellID)
 		if errConn != nil || conn == nil {
@@ -162,12 +242,23 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 			builtin.ToolListKnowledgeRiskTypes,
 			builtin.ToolSearchKnowledgeBase,
 		}
+	} else if phase == database.AgentPhaseLight {
+		// Light phase: the persisted role's system prompt only; NO role tools (the runner gives the model just
+		// start_investigation) and no user_prompt prefix (it is applied from the investigation role after escalation).
+		prompt := lightFallbackPrompt
+		if h.config != nil && h.config.Roles != nil {
+			if role, exists := h.config.Roles[req.Role]; exists && role.Enabled && strings.TrimSpace(role.SystemPrompt) != "" {
+				prompt = role.SystemPrompt
+			}
+		}
+		roleProfile = multiagent.RoleProfile{SystemPrompt: prompt, DisableFrameworkTools: true}
 	} else if req.Role != "" && req.Role != "default" && h.config != nil && h.config.Roles != nil {
 		if role, exists := h.config.Roles[req.Role]; exists && role.Enabled {
 			if role.UserPrompt != "" {
 				finalMessage = role.UserPrompt + "\n\n" + req.Message
 			}
 			roleTools = role.Tools
+			roleProfile = multiagent.RoleProfile{SystemPrompt: role.SystemPrompt, DisableFrameworkTools: role.DisableFrameworkTools}
 		}
 	}
 
@@ -226,6 +317,9 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		History:            agentHistoryMessages,
 		FinalMessage:       finalMessage,
 		RoleTools:          roleTools,
+		RoleProfile:        roleProfile,
+		RoleName:           req.Role,
+		Phase:              phase,
 		AssistantMessageID: assistantMessageID,
 		UserMessageID:      userMessageID,
 		OwnerUserID:        session.UserID,

@@ -143,9 +143,12 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		}
 	}
 	db.SetSecretKey(cfg.Security.SecretKey)
-	multiagent.ModelCallUsageSink = func(conversationID string, callIndex int, usage *schema.TokenUsage, manifestJSON string, costUSD *float64) {
-		if err := db.RecordModelCallUsageCost(conversationID, callIndex, usage, manifestJSON, costUSD); err != nil {
-			log.Logger.Warn("failed to record model call usage", zap.Error(err))
+	multiagent.ModelCallUsageSink = func(conversationID string, callIndex int, usage *schema.TokenUsage, manifestJSON string, costUSD *float64, info multiagent.ModelCallInfo) {
+		model, provider := info.Model, info.Provider
+		// Cost is decided once, now, with the pricing in effect at this moment, and stored with the call.
+		callCost, recErr := multiagent.RecordModelCall(db, cfg.AI, conversationID, callIndex, usage, manifestJSON, costUSD, info)
+		if recErr != nil {
+			log.Logger.Warn("failed to record model call usage", zap.Error(recErr))
 		}
 		inputCap := cfg.Agent.MaxInputTokensPerCall
 		if inputCap <= 0 {
@@ -162,8 +165,8 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 			reasoning = usage.CompletionTokensDetails.ReasoningTokens
 		}
 		cost := 0.0
-		if costUSD != nil {
-			cost = *costUSD
+		if callCost.USD != nil {
+			cost = *callCost.USD
 		}
 		var manifest struct {
 			SystemChars      int            `json:"system_chars"`
@@ -184,8 +187,10 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		log.Logger.Info("model call usage",
 			zap.String("conversation_id", conversationID),
 			zap.Int("call_index", callIndex),
-			zap.String("model", cfg.OpenAI.Model),
-			zap.String("provider", cfg.OpenAI.Provider),
+			zap.String("model", model),
+			zap.String("provider", provider),
+			zap.String("channel_id", info.ChannelID),
+			zap.String("cost_source", callCost.Source),
 			zap.Int("prompt_tokens", prompt),
 			zap.Int("cached_input_tokens", cached),
 			zap.Int("completion_tokens", completion),
@@ -748,6 +753,9 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 
 	// create OpenAPI handler
 	conversationHandler := handler.NewConversationHandler(db, log.Logger)
+	escalator := configHandler.NewEscalator(db, auditSvc)
+	agentHandler.SetEscalator(escalator)
+	conversationHandler.SetEscalator(escalator)
 	conversationHandler.SetAudit(auditSvc)
 	conversationHandler.SetTaskStopper(agentHandler)
 	conversationHandler.SetTaskStateProvider(agentHandler)
@@ -1437,6 +1445,8 @@ func setupRoutes(
 		protected.DELETE("/conversations/:id", conversationHandler.DeleteConversation)
 		protected.POST("/conversations/:id/delete-turn", conversationHandler.DeleteConversationTurn)
 		protected.PUT("/conversations/:id/pinned", conversationHandler.UpdateConversationPinned)
+		// Light -> investigation escalation is decided server-side (internal/escalation).
+		protected.POST("/conversations/:id/start-investigation", security.RequirePermission("agent:execute"), conversationHandler.StartInvestigation)
 
 		// monitoring
 		protected.GET("/monitor", monitorHandler.Monitor)

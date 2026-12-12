@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"strings"
 	"time"
 
 	"veritysec/internal/projectprompt"
@@ -113,6 +114,17 @@ When a tool returns an error, the error message will be included in the tool res
 - If you need the full Skill workflow but no skill tool is currently available, confirm that multi_agent.eino_skills is enabled, or switch to a multi-agent orchestration such as Deep / Supervisor (/api/multi-agent/stream).
 
 ` + projectprompt.ShellExecExecuteGuidanceSection()
+}
+
+// RoleSystemInstruction builds the base instruction for a role that supplies its own system_prompt. It keeps only
+// a generic date line; the built-in security-testing persona, authorization, efficiency and methodology sections are
+// not included. Tool-usage rules (tool_search) are appended separately by the runner.
+func RoleSystemInstruction(rolePrompt string) string {
+	return genericDateLine() + strings.TrimSpace(rolePrompt)
+}
+
+func genericDateLine() string {
+	return "Today's date is " + time.Now().Format("2006-01-02") + ". Treat this as the current date and do not reason from the year your training ended.\n\n"
 }
 
 // currentDateLine tells the model today's date, so it does not reason from the year its training ended.

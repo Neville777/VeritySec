@@ -48659,3 +48659,10 @@ html[data-theme="light"] {
 .chat-readiness-test { align-self: flex-start; padding: 3px 9px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border-color, #cbd5e1); background: transparent; color: inherit; cursor: pointer; }
 .chat-readiness-test:disabled { opacity: 0.6; cursor: progress; }
 .chat-readiness-warning { margin: 0 12px 6px; padding: 6px 10px; border-radius: 8px; font-size: 12px; border: 1px solid var(--warning-color, #b7791f); color: var(--warning-color, #b7791f); }
+
+/* Agent phase indicator (light chat vs investigation agent): text + icon, never colour alone */
+.chat-agent-phase { margin: 0 12px 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary, #64748b); }
+.chat-agent-phase[hidden], .chat-agent-phase [hidden] { display: none; }
+.chat-agent-phase-label { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border-color, #cbd5e1); }
+.chat-agent-phase-msg:empty { display: none; }
+.chat-agent-phase-msg[data-severity="warn"] { color: var(--warning-color, #b7791f); }

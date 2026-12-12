@@ -332,6 +332,13 @@ func (db *DB) SetInvestigationCheck(investigationID, checkID, status, evidence, 
 	default:
 		return nil, fmt.Errorf("status must be pass, fail, inconclusive or not_tested")
 	}
+	cur, err := db.GetInvestigation(investigationID)
+	if err != nil {
+		return nil, err
+	}
+	if cur.Status != InvestigationStatusPending && cur.Status != InvestigationStatusRunning {
+		return nil, fmt.Errorf("investigation is already %s; its checklist is closed", cur.Status)
+	}
 	res, err := db.Exec(`UPDATE investigation_checks SET status=?, evidence=?, notes=?, updated_at=? WHERE investigation_id=? AND check_id=?`,
 		status, strings.TrimSpace(evidence), strings.TrimSpace(notes), time.Now().UTC(), investigationID, strings.TrimSpace(checkID))
 	if err != nil {
@@ -352,6 +359,11 @@ func (db *DB) SetInvestigationCheck(investigationID, checkID, status, evidence, 
 		PayloadJSON: fmt.Sprintf(`{"check_id":%q,"status":%q,"has_evidence":%t}`, c.CheckID, c.Status, strings.TrimSpace(c.Evidence) != "")})
 	if ready, rerr := db.InvestigationReadyToComplete(investigationID); rerr == nil && ready {
 		_ = db.RequestInvestigationCompletion(investigationID)
+		// Persist the terminal state with the last required check, independent of any agent run
+		// loop (direct MCP/tool calls never pass through the run finalizer). Idempotent.
+		if _, ferr := db.FinalizeInvestigation(investigationID, "checklist_complete"); ferr != nil {
+			return &c, ferr
+		}
 	}
 	return &c, nil
 }
@@ -413,12 +425,16 @@ func (db *DB) FinalizeInvestigation(investigationID, runStatus string) (*Investi
 		status = InvestigationStatusNeedsReview
 		evaluation = "checklist is terminal but the run stopped on a token budget; independent review is required"
 	}
-	_, err = db.Exec(`UPDATE investigations SET status=?, evaluation=?, updated_at=? WHERE id=?`, status, evaluation, time.Now().UTC(), investigationID)
+	// Conditional on still being open so concurrent finalizers conclude exactly once.
+	res, err := db.Exec(`UPDATE investigations SET status=?, evaluation=?, updated_at=? WHERE id=? AND status IN (?,?)`,
+		status, evaluation, time.Now().UTC(), investigationID, InvestigationStatusPending, InvestigationStatusRunning)
 	if err != nil {
 		return nil, err
 	}
-	_ = db.AppendInvestigationEvent(&InvestigationEvent{InvestigationID: investigationID, Type: "InvestigationConcluded", Source: "platform",
-		PayloadJSON: fmt.Sprintf(`{"status":%q,"evaluation":%q,"run_status":%q}`, status, evaluation, runStatus)})
+	if n, _ := res.RowsAffected(); n > 0 {
+		_ = db.AppendInvestigationEvent(&InvestigationEvent{InvestigationID: investigationID, Type: "InvestigationConcluded", Source: "platform",
+			PayloadJSON: fmt.Sprintf(`{"status":%q,"evaluation":%q,"run_status":%q}`, status, evaluation, runStatus)})
+	}
 	return db.GetInvestigation(investigationID)
 }
 

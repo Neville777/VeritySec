@@ -143,11 +143,13 @@
                             </svg>
                             <span data-i18n="header.apiDocs">API Docs</span>
                         </button>
-                        <div id="header-token-usage" class="header-token-usage" title="Token usage & cost">
+                        <div id="header-token-usage" class="header-token-usage" title="Token usage & cost" role="status" tabindex="0">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                             <span id="header-token-count">0</span>
-                            <span class="header-token-sep">·</span>
-                            <span id="header-token-cost">$0.00</span>
+                            <span class="header-token-sep header-token-sep-count">·</span>
+                            <span id="header-cost-usd" class="header-cost header-cost-usd">$0.0000</span>
+                            <span class="header-token-sep header-token-sep-ksh">·</span>
+                            <span id="header-cost-ksh" class="header-cost header-cost-ksh">KSh 0.00</span>
                         </div>
                         <button id="theme-toggle-btn" class="theme-toggle-btn" type="button" onclick="window.cycleThemePreference && window.cycleThemePreference()" data-i18n="theme.toggle" data-i18n-attr="title" title="Toggle theme" aria-label="Toggle theme">
                             <svg class="theme-toggle-icon theme-toggle-icon--system" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -1645,6 +1647,11 @@
                                         <textarea id="chat-input" data-i18n="chat.inputPlaceholder" data-i18n-attr="placeholder" data-i18n-skip-text="true" placeholder="Enter a target or command…  @ select tools" rows="1"></textarea>
                                         <div id="mention-suggestions" class="mention-suggestions" role="listbox" aria-label="Tool mention suggestions"></div>
                                     </div>
+                                </div>
+                                <div id="chat-agent-phase" class="chat-agent-phase" hidden>
+                                    <span id="chat-agent-phase-label" class="chat-agent-phase-label"></span>
+                                    <button type="button" id="chat-start-investigation" class="chat-readiness-test" onclick="startChatInvestigation(event)" data-i18n="chat.startInvestigation" title="Switch this conversation to the full investigation agent. The server checks your access, the environment and the model provider first." hidden>Start investigation</button>
+                                    <span id="chat-agent-phase-msg" class="chat-agent-phase-msg" role="status" aria-live="polite"></span>
                                 </div>
                                 <div id="chat-readiness-warning" class="chat-readiness-warning" role="status" aria-live="polite" hidden></div>
                                 <div class="chat-composer-footer">
@@ -8108,7 +8115,8 @@ Enumerate subdomains of example.com" style="font-family: 'Monaco', 'Menlo', 'Ubu
     <script src="/static/js/info-collect.js?v=20260717-1"></script>
     <script src="/static/js/assets.js?v=20260717-7"></script>
     <script src="/static/js/agents.js"></script>
-    <script src="/static/js/dashboard.js?v=20261201-7"></script>
+    <script src="/static/js/usage-display.js?v=20261212-1"></script>
+    <script src="/static/js/dashboard.js?v=20261212-1"></script>
     <script src="/static/js/dashboard-widgets.js?v=20261201-7"></script>
     <script src="/static/js/chat-scroll.js?v=20260815-1"></script>
     <script src="/static/js/monitor.js?v=20261201-usage-card"></script>
@@ -8117,6 +8125,7 @@ Enumerate subdomains of example.com" style="font-family: 'Monaco', 'Menlo', 'Ubu
     <!-- glitch-text: disabled — observes nonexistent #progress-timeline; cosmetic only -->
     <!-- <script src="/static/js/glitch-text.js?v=20261130-1"></script> -->
     <script src="/static/js/model-readiness.js?v=20261212-1"></script>
+    <script src="/static/js/agent-phase.js?v=20261212-1"></script>
     <script src="/static/js/chat.js?v=20261212-readiness"></script>
     <script src="/static/js/chat-plan-progress.js?v=20260815-1"></script>
     <script src="/static/js/hitl.js?v=20260819-1-pagination-20261027"></script>

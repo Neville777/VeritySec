@@ -3860,6 +3860,16 @@ function handleStreamEvent(event, progressElement, progressId,
         }
             
         case 'progress':
+            // The server escalated a light conversation mid-turn and re-runs the same message as an investigation.
+            if (event.data && event.data.source === 'agent_phase' && event.data.agentPhase && event.data.conversationId) {
+                try {
+                    if (typeof chatAgentPhaseState !== 'undefined' && typeof renderChatAgentPhase === 'function') {
+                        chatAgentPhaseState = { id: event.data.conversationId, phase: event.data.agentPhase, role: event.data.roleName || '' };
+                        if (typeof window.setCurrentRole === 'function' && event.data.roleName) window.setCurrentRole(event.data.roleName);
+                        renderChatAgentPhase();
+                    }
+                } catch (e) { /* indicator is cosmetic */ }
+            }
             const progressTitle = document.querySelector(`#${progressId} .progress-stage`);
             if (progressTitle) {
                 // Save the original text so translateProgressMessage can re-apply the current language on language switch

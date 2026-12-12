@@ -153,6 +153,7 @@ type einoADKRunLoopArgs struct {
 	ToolMaxBytes     int
 	ModelName        string
 	ProviderName     string
+	ChannelID        string
 	MiddlewareConfig *config.MultiAgentEinoMiddlewareConfig
 
 	// TurnLoopInterruptTimeout is only for test/special runtime overrides; 0 uses the EinoTurnLoopRuntime default.
@@ -253,6 +254,9 @@ func runEinoADKAgentLoop(ctx context.Context, args *einoADKRunLoopArgs, baseMsgs
 		StreamsMainAssistant:    streamsMainAssistant,
 		EinoRoleTag:             einoRoleTag,
 		MiddlewareConfig:        args.MiddlewareConfig,
+		ModelName:               args.ModelName,
+		ProviderName:            args.ProviderName,
+		ChannelID:               args.ChannelID,
 		FilesystemMonitorAgent:  args.FilesystemMonitorAgent,
 		FilesystemMonitorRecord: args.FilesystemMonitorRecord,
 		MCPExecutionBinder:      args.MCPExecutionBinder,

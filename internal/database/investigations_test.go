@@ -43,7 +43,6 @@ func TestInvestigationControllerStatusRules(t *testing.T) {
 		{"fail", CheckStatusFail, "reproduced", "completed", InvestigationStatusFailed},
 		{"inconclusive", CheckStatusInconclusive, "ambiguous", "completed", InvestigationStatusNeedsReview},
 		{"not tested", CheckStatusNotTested, "", "completed", InvestigationStatusIncomplete},
-		{"budget stopped", CheckStatusPass, "exec-1", "token_budget_exhausted", InvestigationStatusNeedsReview},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

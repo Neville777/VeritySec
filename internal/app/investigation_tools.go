@@ -41,7 +41,7 @@ func registerInvestigationTools(mcpServer *mcp.Server, db *database.DB) {
 		convID := conversationIDFromToolCtx(ctx)
 		inv, err := db.ActiveInvestigationForConversation(convID)
 		if err != nil || inv == nil {
-			return textResult("No active investigation is attached to this conversation.", true), nil
+			return textResult("No active investigation is attached to this conversation (it may already be concluded).", true), nil
 		}
 		checkID := strings.TrimSpace(strArg(args, "check_id"))
 		status := strings.TrimSpace(strArg(args, "status"))
@@ -54,7 +54,16 @@ func registerInvestigationTools(mcpServer *mcp.Server, db *database.DB) {
 		}
 		checklist := formatInvestigationChecklist(db, inv.ID)
 		if ready, rerr := db.InvestigationReadyToComplete(inv.ID); rerr == nil && ready {
-			checklist += "\n\nAll required checks are terminal. The platform is ending the investigation; do not start new tool work."
+			final, _ := db.GetInvestigation(inv.ID)
+			state := ""
+			if final != nil {
+				state = " Final status: " + final.Status + "."
+				if final.Evaluation != "" {
+					state += " " + final.Evaluation + "."
+				}
+			}
+			checklist = formatInvestigationChecklist(db, inv.ID)
+			checklist += "\n\nAll required checks are terminal; the investigation has been concluded." + state + " Do not start new tool work."
 			if investigationCompletionHook != nil {
 				go func() {
 					time.Sleep(400 * time.Millisecond)

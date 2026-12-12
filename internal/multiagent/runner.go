@@ -690,6 +690,7 @@ func RunDeepAgent(
 		ToolMaxBytes:            toolMaxBytesFromMW(&ma.EinoMiddleware),
 		ModelName:               appCfg.OpenAI.Model,
 		ProviderName:            appCfg.OpenAI.Provider,
+		ChannelID:               appCfg.OpenAI.ChannelID,
 		MiddlewareConfig:        &ma.EinoMiddleware,
 		EmptyResponseMessage: "(Eino multi-agent orchestration completed but no assistant text was captured. Check process details or logs.) " +
 			"(Eino multi-agent orchestration completed, but no assistant text output was captured. Check process details or logs.)",

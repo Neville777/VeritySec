@@ -50,6 +50,8 @@ Other built-in or external tools such as WebShell and batch tasks may be added a
 - **name**: role name (required)
 - **description**: role description (required)
 - **user_prompt**: user prompt, prepended to the user message to guide the AI to adopt specific testing methods and areas of focus (optional)
+- **system_prompt**: replaces the built-in single-agent base instruction for chats using this role (Eino single-agent path: `/api/eino-agent`, `/api/eino-agent/stream`; optional). A generic date line and the tool_search usage rules are kept; the built-in security-testing persona is not included. `user_prompt` is still added to the user message. Roles without it behave exactly as before. Multi-agent modes and batch/workflow runs ignore it. The web role editor does not show this field; edit the YAML file to change it (an editor save keeps an existing value).
+- **disable_framework_tools**: when true, the framework file/shell/skill tools (`ls`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `execute`, `skill`) and plan tasks are not mounted for this role (Eino single-agent path; optional). Use together with an explicit `tools` list. See `environment-continuity.yaml` for a non-offensive role that reads durable environment activity and verifies stored evidence.
 - **icon**: role icon, supports Unicode emoji (optional)
 - **tools**: tool list, specifies the tools available to this role (optional)
   - **If the `tools` field is not set**: all **tools enabled in MCP management** are selected by default

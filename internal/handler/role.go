@@ -114,6 +114,14 @@ func (h *RoleHandler) UpdateRole(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	// The web editor does not expose system_prompt/disable_framework_tools; an update that omits them must not
+	// silently turn a restricted role back into one that uses the built-in prompt.
+	if req.SystemPrompt == "" {
+		if existing, ok := h.config.Roles[roleName]; ok && existing.SystemPrompt != "" {
+			req.SystemPrompt = existing.SystemPrompt
+			req.DisableFrameworkTools = req.DisableFrameworkTools || existing.DisableFrameworkTools
+		}
+	}
 	if req.Name != roleName {
 		if _, exists := h.config.Roles[req.Name]; exists {
 			c.JSON(http.StatusConflict, gin.H{"error": "Role already exists"})
@@ -445,6 +453,12 @@ func updateRolesConfig(doc *yaml.Node, cfg config.RolesConfig) {
 			setStringInMap(roleNode, "name", role.Name)
 			setStringInMap(roleNode, "description", role.Description)
 			setStringInMap(roleNode, "user_prompt", role.UserPrompt)
+			if role.SystemPrompt != "" {
+				setStringInMap(roleNode, "system_prompt", role.SystemPrompt)
+			}
+			if role.DisableFrameworkTools {
+				setBoolInMap(roleNode, "disable_framework_tools", true)
+			}
 			if role.Icon != "" {
 				setStringInMap(roleNode, "icon", role.Icon)
 			}

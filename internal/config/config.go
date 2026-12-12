@@ -1035,6 +1035,8 @@ type MCPConfig struct {
 }
 
 type OpenAIConfig struct {
+	// ChannelID is the resolved ai.channels id this config was built from (runtime only, never serialized).
+	ChannelID           string `yaml:"-" json:"-"`
 	Provider            string `yaml:"provider,omitempty" json:"provider,omitempty"` // API provider: "openai" (default) or "claude"; claude uses Eino's native Anthropicc Messages API
 	APIKey              string `yaml:"api_key" json:"api_key"`
 	BaseURL             string `yaml:"base_url" json:"base_url"`
@@ -1068,6 +1070,47 @@ type ModelPricing struct {
 	InputUSDPerMillion       float64 `yaml:"input_usd_per_million" json:"input_usd_per_million"`
 	OutputUSDPerMillion      float64 `yaml:"output_usd_per_million" json:"output_usd_per_million"`
 	CachedInputUSDPerMillion float64 `yaml:"cached_input_usd_per_million,omitempty" json:"cached_input_usd_per_million,omitempty"`
+	// Free marks a model on a free plan: it counts as exactly $0 on purpose (not as "price missing").
+	Free bool `yaml:"free,omitempty" json:"free,omitempty"`
+	// Note is free text shown next to the model (e.g. the plan). An entry with zero prices and a note also counts as deliberately free.
+	Note string `yaml:"note,omitempty" json:"note,omitempty"`
+}
+
+// Priced reports whether the entry is a deliberate price: non-zero prices, free: true, or zero prices with a note.
+func (p ModelPricing) Priced() bool {
+	return p.Free || p.InputUSDPerMillion > 0 || p.OutputUSDPerMillion > 0 || p.CachedInputUSDPerMillion > 0 || strings.TrimSpace(p.Note) != ""
+}
+
+// LookupPricing finds the pricing entry for a model name. Order: exact key, trimmed key, case-insensitive key,
+// then the key equal to the id or name of a channel whose model is this model. Returns the matched key.
+func (c AIConfig) LookupPricing(model string) (ModelPricing, string, bool) {
+	if len(c.Pricing) == 0 {
+		return ModelPricing{}, "", false
+	}
+	if p, ok := c.Pricing[model]; ok {
+		return p, model, true
+	}
+	m := strings.TrimSpace(model)
+	if p, ok := c.Pricing[m]; ok {
+		return p, m, true
+	}
+	for k, p := range c.Pricing {
+		if strings.EqualFold(strings.TrimSpace(k), m) {
+			return p, k, true
+		}
+	}
+	for id, ch := range c.Channels {
+		if !strings.EqualFold(strings.TrimSpace(ExpandEnv(ch.Model)), m) {
+			continue
+		}
+		for k, p := range c.Pricing {
+			kk := strings.TrimSpace(k)
+			if strings.EqualFold(kk, id) || (strings.TrimSpace(ch.Name) != "" && strings.EqualFold(kk, strings.TrimSpace(ch.Name))) {
+				return p, k, true
+			}
+		}
+	}
+	return ModelPricing{}, "", false
 }
 
 // EffectiveCachedInputPrice returns the cached input price, defaulting to 10% of InputUSDPerMillion
@@ -1127,6 +1170,10 @@ type AIChannelConfig struct {
 	MaxCompletionTokens int                   `yaml:"max_completion_tokens,omitempty" json:"max_completion_tokens,omitempty"`
 	Headers             map[string]string     `yaml:"headers,omitempty" json:"headers,omitempty"`
 	Reasoning           OpenAIReasoningConfig `yaml:"reasoning,omitempty" json:"reasoning,omitempty"`
+	// DefaultRole: role a NEW conversation on this channel starts with (light phase). Empty = legacy behaviour.
+	DefaultRole string `yaml:"default_role,omitempty" json:"default_role,omitempty"`
+	// InvestigationRole: role granted when a light conversation escalates. Empty = the "default" role.
+	InvestigationRole string `yaml:"investigation_role,omitempty" json:"investigation_role,omitempty"`
 }
 
 func (c AIChannelConfig) ToOpenAIConfig() OpenAIConfig {
@@ -1211,7 +1258,9 @@ func (c AIConfig) ResolveChannel(channelID string) (OpenAIConfig, string, bool) 
 	}
 	if c.Channels != nil {
 		if ch, ok := c.Channels[id]; ok {
-			return ch.ToOpenAIConfig(), id, true
+			oa := ch.ToOpenAIConfig()
+			oa.ChannelID = id
+			return oa, id, true
 		}
 	}
 	return OpenAIConfig{}, id, false
@@ -2983,14 +3032,20 @@ type RolesConfig struct {
 
 // RoleConfig single role configuration
 type RoleConfig struct {
-	Name            string   `yaml:"name" json:"name"`                                             // role name
-	Description     string   `yaml:"description" json:"description"`                               // role description
-	UserPrompt      string   `yaml:"user_prompt" json:"user_prompt"`                               // user prompt (appended before the user message)
-	Icon            string   `yaml:"icon,omitempty" json:"icon,omitempty"`                         // role icon (optional)
-	Tools           []string `yaml:"tools,omitempty" json:"tools,omitempty"`                       // associated tool list (toolKey format, e.g. "toolName" or "mcpName::toolName")
-	MCPs            []string `yaml:"mcps,omitempty" json:"mcps,omitempty"`                         // backward compatibility: associated MCP server list (deprecated; use tools instead)
-	WorkflowID      string   `yaml:"workflow_id,omitempty" json:"workflow_id,omitempty"`           // optional: bind a workflow ID
-	WorkflowVersion string   `yaml:"workflow_version,omitempty" json:"workflow_version,omitempty"` // latest or a specific version number; empty means latest
-	WorkflowPolicy  string   `yaml:"workflow_policy,omitempty" json:"workflow_policy,omitempty"`   // auto | off; when empty and workflow_id is non-empty, auto is used
-	Enabled         bool     `yaml:"enabled" json:"enabled"`                                       // whether enabled
+	Name        string `yaml:"name" json:"name"`               // role name
+	Description string `yaml:"description" json:"description"` // role description
+	UserPrompt  string `yaml:"user_prompt" json:"user_prompt"` // user prompt (appended before the user message)
+	// SystemPrompt, when non-empty, REPLACES the built-in single-agent base instruction for chats using this role
+	// (Eino single-agent path only). Empty keeps the built-in prompt unchanged; user_prompt is still added on top.
+	SystemPrompt string `yaml:"system_prompt,omitempty" json:"system_prompt,omitempty"`
+	// DisableFrameworkTools drops the framework file/shell/skill tools (ls, read_file, write_file, edit_file, glob,
+	// grep, execute, skill) and plan tasks for this role (Eino single-agent path only).
+	DisableFrameworkTools bool     `yaml:"disable_framework_tools,omitempty" json:"disable_framework_tools,omitempty"`
+	Icon                  string   `yaml:"icon,omitempty" json:"icon,omitempty"`                         // role icon (optional)
+	Tools                 []string `yaml:"tools,omitempty" json:"tools,omitempty"`                       // associated tool list (toolKey format, e.g. "toolName" or "mcpName::toolName")
+	MCPs                  []string `yaml:"mcps,omitempty" json:"mcps,omitempty"`                         // backward compatibility: associated MCP server list (deprecated; use tools instead)
+	WorkflowID            string   `yaml:"workflow_id,omitempty" json:"workflow_id,omitempty"`           // optional: bind a workflow ID
+	WorkflowVersion       string   `yaml:"workflow_version,omitempty" json:"workflow_version,omitempty"` // latest or a specific version number; empty means latest
+	WorkflowPolicy        string   `yaml:"workflow_policy,omitempty" json:"workflow_policy,omitempty"`   // auto | off; when empty and workflow_id is non-empty, auto is used
+	Enabled               bool     `yaml:"enabled" json:"enabled"`                                       // whether enabled
 }

@@ -251,6 +251,7 @@ CREATE TABLE conversations (
     updated_at DATETIME NOT NULL,
     role_name TEXT NOT NULL DEFAULT 'default',
     agent_mode TEXT NOT NULL DEFAULT 'eino_single',
+    agent_phase TEXT NOT NULL DEFAULT 'investigation',
     last_react_input TEXT,
     last_react_output TEXT,
     pinned INTEGER DEFAULT 0,
@@ -1458,7 +1459,6 @@ CREATE TABLE IF NOT EXISTS cve_cache (
     fetched_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_cve_cache_category ON cve_cache(category);
 -- Durable last-attempt/last-success state for background feed syncs (NVD, breach intel feeds).
 CREATE TABLE IF NOT EXISTS feed_sync_state (
     feed_name TEXT PRIMARY KEY,
@@ -1469,6 +1469,7 @@ CREATE TABLE IF NOT EXISTS feed_sync_state (
     last_record_count INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE INDEX IF NOT EXISTS idx_cve_cache_category ON cve_cache(category);
 CREATE INDEX IF NOT EXISTS idx_cve_cache_vendor ON cve_cache(affected_vendor);
 CREATE INDEX IF NOT EXISTS idx_cve_cache_cvss ON cve_cache(cvss_score);
 

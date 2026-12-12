@@ -2,10 +2,11 @@ package handler
 
 import (
 	"context"
-	"veritysec/internal/agentfinalizer"
-	"veritysec/internal/multiagent"
 	"github.com/gin-gonic/gin"
 	"net/http"
+	"strings"
+	"veritysec/internal/agentfinalizer"
+	"veritysec/internal/multiagent"
 )
 
 func (h *AgentHandler) runSingleJSON(taskCtx, baseCtx context.Context, cancelWithCause context.CancelCauseFunc, req *ChatRequest, prep *multiAgentPrepared, status *string, respond func(int, interface{})) {
@@ -25,6 +26,7 @@ func (h *AgentHandler) runSingleJSON(taskCtx, baseCtx context.Context, cancelWit
 	}
 	h.applyBYOKOverrideForUser(runCfg, prep.OwnerUserID)
 
+	turnRole := newSingleTurnRole(prep, strings.TrimSpace(req.AIChannelID))
 	curHist := prep.History
 	curMsg := prep.FinalMessage
 	var result *multiagent.RunResult
@@ -36,21 +38,15 @@ func (h *AgentHandler) runSingleJSON(taskCtx, baseCtx context.Context, cancelWit
 	var decision agentfinalizer.Decision
 	var autoCancelledPendingExecutionIDs []string
 	for {
-		result, runErr = multiagent.RunEinoSingleChatModelAgent(
+		result, runErr = h.runEinoSingleTurn(
 			taskCtx,
 			runCfg,
-			&runCfg.MultiAgent,
-			h.agent,
-			h.db,
-			h.logger,
+			turnRole,
 			prep.ConversationID,
-			h.conversationProjectID(prep.ConversationID),
 			curMsg,
 			curHist,
-			prep.RoleTools,
 			progressCallback,
 			chatReasoningToClientIntent(req.Reasoning),
-			h.agentSessionContextBlock(prep.ConversationID),
 		)
 		if runErr != nil {
 			if shouldPersistEinoAgentTraceAfterRunError(baseCtx) {

@@ -6575,6 +6575,7 @@ async function loadConversation(conversationId) {
             window.setCurrentRole(conversationRoleName || 'default');
         }
         applyConversationAgentMode(conversationId, conversation);
+        setChatAgentPhaseState(conversationId, conversation);
         try {
             window.currentConversationId = conversationId;
         } catch (e) { /* ignore */ }
@@ -11616,6 +11617,81 @@ async function testChatModelCompatibility(event) {
     }
 }
 
+// ---- Agent profile + phase indicator and explicit "Start investigation" (server decides) ----
+let chatAgentPhaseState = null; // { id, phase, role }
+
+function setChatAgentPhaseState(conversationId, conversation) {
+    const mapper = window.VeritySecAgentPhase && window.VeritySecAgentPhase.agentPhaseIndicator;
+    if (!mapper || !conversation) { chatAgentPhaseState = null; renderChatAgentPhase(); return; }
+    const ind = mapper(conversation);
+    chatAgentPhaseState = { id: conversationId, phase: ind.phase, role: ind.role };
+    renderChatAgentPhase();
+}
+
+function renderChatAgentPhase(message, severity) {
+    const box = document.getElementById('chat-agent-phase');
+    if (!box) return;
+    const st = chatAgentPhaseState;
+    const visible = st && st.id && st.id === (typeof currentConversationId === 'string' ? currentConversationId : '');
+    box.hidden = !visible;
+    if (!visible) return;
+    const ind = window.VeritySecAgentPhase.agentPhaseIndicator({ agentPhase: st.phase, roleName: st.role });
+    const label = document.getElementById('chat-agent-phase-label');
+    if (label) {
+        let text = chatTranslate(ind.labelKey, ind.label);
+        if (ind.phase === 'investigation' && ind.role) text += ' \u00b7 ' + ind.role;
+        label.textContent = ind.icon + ' ' + text;
+        label.dataset.phase = ind.phase;
+    }
+    const btn = document.getElementById('chat-start-investigation');
+    if (btn) {
+        btn.hidden = !ind.showStart;
+        btn.title = chatTranslate('chat.startInvestigationTitle', btn.title);
+    }
+    const msg = document.getElementById('chat-agent-phase-msg');
+    if (msg) {
+        msg.textContent = message || '';
+        msg.dataset.severity = message ? (severity || 'info') : '';
+    }
+}
+
+async function startChatInvestigation(event) {
+    if (event) { event.preventDefault(); event.stopPropagation(); }
+    const id = typeof currentConversationId === 'string' ? currentConversationId.trim() : '';
+    const btn = document.getElementById('chat-start-investigation');
+    if (!id || (btn && btn.disabled)) return;
+    if (btn) btn.disabled = true;
+    renderChatAgentPhase(chatTranslate('chat.startingInvestigation', 'Starting investigation…'), 'info');
+    try {
+        const response = await apiFetch('/api/conversations/' + encodeURIComponent(id) + '/start-investigation', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ channel_id: chatReadinessChannelId() })
+        });
+        let decision = null;
+        try { decision = await response.json(); } catch (e) { decision = null; }
+        const outcome = window.VeritySecAgentPhase.escalationOutcome(decision && decision.reason ? decision : { allowed: false, reason: 'persistence_failed', detail: (decision && decision.error) || '' });
+        if (outcome.ok) {
+            chatAgentPhaseState = { id: id, phase: 'investigation', role: decision.role || (chatAgentPhaseState && chatAgentPhaseState.role) || '' };
+            if (typeof window.setCurrentRole === 'function' && decision.role) window.setCurrentRole(decision.role);
+            try { if (typeof conversationLiteCache !== 'undefined' && conversationLiteCache.delete) conversationLiteCache.delete(id); } catch (e) { /* ignore */ }
+            renderChatAgentPhase(outcome.changed
+                ? chatTranslate('chat.investigationStarted', 'Investigation started.')
+                : chatTranslate('chat.investigationAlready', 'This conversation is already an investigation.'), 'info');
+        } else {
+            // Non-blocking: the conversation stays usable as a light chat.
+            renderChatAgentPhase(outcome.messageKey ? chatTranslate(outcome.messageKey, outcome.message) : outcome.message, 'warn');
+        }
+    } catch (error) {
+        renderChatAgentPhase((error && error.message) || chatTranslate('chat.escalationNotStarted', 'The investigation was not started.'), 'warn');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
 if (typeof window !== 'undefined') {
+    window.startChatInvestigation = startChatInvestigation;
+    window.renderChatAgentPhase = renderChatAgentPhase;
+    window.addEventListener('conversation-changed', function () { renderChatAgentPhase(); });
     window.testChatModelCompatibility = testChatModelCompatibility;
 }

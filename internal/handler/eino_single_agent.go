@@ -126,7 +126,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 	var cancelWithCause context.CancelCauseFunc
 	curFinalMessage := prep.FinalMessage
 	curHistory := prep.History
-	roleTools := prep.RoleTools
+	turnRole := newSingleTurnRole(prep, "")
 
 	taskStatus := "completed"
 	// Call FinishTask only after StartTask succeeds. If StartTask fails with ErrTaskAlreadyRunning and FinishTask is still deferred,
@@ -154,6 +154,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 		return
 	}
 	runCfg, resolvedAIChannelID, err := h.configForAIChannel(req.AIChannelID)
+	turnRole.Channel = strings.TrimSpace(req.AIChannelID)
 	if err != nil {
 		taskStatus = "failed"
 		h.tasks.UpdateTaskStatus(conversationID, taskStatus)
@@ -250,21 +251,15 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 			return h.interceptHITLForEinoTool(ctx, cancelWithCause, conversationID, assistantMessageID, sendEvent, toolName, arguments)
 		})
 
-		result, runErr = multiagent.RunEinoSingleChatModelAgent(
+		result, runErr = h.runEinoSingleTurn(
 			taskCtxLoop,
 			runCfg,
-			&runCfg.MultiAgent,
-			h.agent,
-			h.db,
-			h.logger,
+			turnRole,
 			conversationID,
-			h.conversationProjectID(conversationID),
 			curFinalMessage,
 			curHistory,
-			roleTools,
 			progressCallback,
 			chatReasoningToClientIntent(req.Reasoning),
-			h.agentSessionContextBlock(conversationID),
 		)
 		_ = resolvedAIChannelID
 

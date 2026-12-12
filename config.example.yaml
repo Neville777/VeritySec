@@ -99,6 +99,22 @@ storage:
 # provider: openai_compatible (default) | claude (Eino native Anthropic Messages API) | a fixed provider key (e.g. silkcompute)
 # api_key, base_url, model support ${ENV_VAR} and ${ENV_VAR:-default}. Keeping the placeholder in this file
 # means the secret stays out of config.yaml, and saving settings from the Web UI writes the placeholder back.
+# Light phase / escalation (per channel):
+#   A new conversation starts in the "light" phase with the channel's default_role: a tiny prompt, no pentest persona,
+#   no tool catalog and ONE tool, start_investigation. When the user asks for real security work the model PROPOSES
+#   escalation; the server validates (permissions, environment, investigation_role, cached provider verdict) and, if
+#   allowed, persists phase "investigation" + investigation_role and re-runs the same user message once with the full
+#   agent. Role and phase are persisted per conversation; a later config change never alters existing conversations.
+#   A new conversation whose request names an explicit role (UI role selector) skips the light phase.
+#   Channels without default_role behave as before. Example (roles/light-chat.yaml ships with the project):
+#
+#     anthropic:                           # Anthropic channel: non-offensive continuity agent after escalation
+#       provider: claude
+#       default_role: light-chat
+#       investigation_role: environment-continuity
+#     deepseek:                            # deepseek / glm / other channels: the built-in full agent after escalation
+#       default_role: light-chat
+#       investigation_role: default
 ai:
   default_channel: qwen-max
   channels:
@@ -120,6 +136,13 @@ ai:
       model: qwen3-max
       max_total_tokens: 120000
       max_completion_tokens: 32768
+      # default_role: optional. Role (roles/*.yaml name) a NEW conversation on this channel starts with, in the
+      #   "light" phase. A conversation persists its role and phase: changing this later never alters existing
+      #   conversations. Omit it to keep the legacy behaviour (new conversations are full "investigation" ones).
+      # investigation_role: optional. Role granted when a light conversation is escalated to an investigation
+      #   (decided server-side after user authorization, role and provider checks). Omit = the "default" role.
+      # default_role: light-chat
+      # investigation_role: default
       # headers: optional. Append or override HTTP request headers sent to the model gateway; values support ${ENV_VAR} and ${ENV_VAR:-default}.
       # For compatibility with third-party OpenAI-compatible providers that require private auth headers, version headers, or organization headers (such as aggregation gateways like opencode).
       # Once configured, they override built-in headers of the same name (Authorization, User-Agent, etc.); entries with empty values are ignored.
@@ -147,6 +170,27 @@ ai:
     #   model: qwen-plus
     #   max_total_tokens: 120000
     #   max_completion_tokens: 32768
+  # Cost accounting. The cost of every model call is decided ONCE, when the call happens, and stored with the call
+  # (provider, channel, model, cost, cost_source and a snapshot of the rates), so editing prices later never changes
+  # history. This table is only the source used at call time. A cost reported by the provider (e.g. OpenRouter) always
+  # wins and is never added to a computed one. A model with no entry is "unpriced": its cost is unknown (not $0) and
+  # the navbar total becomes a lower bound ("≥") listing those models. Model names match exactly, trimmed,
+  # case-insensitively, or via a key equal to the id of a channel that uses the model.
+  # Prices are USD per million tokens. cached_input_usd_per_million defaults to 10% of the input price.
+  # kes_per_usd: KSh per USD for the navbar KSh figure; 0/unset shows "KSh rate not set" (USD is always shown).
+  # kes_per_usd: 129.0
+  # pricing:
+  #   claude-opus-5-5:
+  #     input_usd_per_million: 4.00
+  #     output_usd_per_million: 20.00
+  #     cached_input_usd_per_million: 0.20
+  #   claude-sonnet-5-5:
+  #     input_usd_per_million: 2.00
+  #     output_usd_per_million: 10.00
+  #     cached_input_usd_per_million: 0.10
+  #   "DeepSeek V4.1 Flash":   # free plan: counts as exactly $0 on purpose (not "missing")
+  #     free: true
+  #     note: FreeModel plan, 1M tokens / 30 days
 # Vision analysis (analyze_image MCP tool; images appear only within a single VL call, and the Agent context keeps only a text summary)
 vision:
   enabled: false # When true and model is non-empty, analyze_image is registered
