@@ -161,7 +161,7 @@ func TestCorruptArtifactFailsProcessingAndKeepsArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.OpenFile(abs, os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := tamperOpenFile(abs, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}

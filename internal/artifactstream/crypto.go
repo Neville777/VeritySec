@@ -13,14 +13,23 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/crypto/hkdf"
 )
 
 const (
-	encryptionMagic      = "VSA1"
-	encryptionTrailer    = "VSA1END!"
-	encryptionFlagSealed = 1
+	encryptionMagic       = "VSA1"
+	encryptionTrailer     = "VSA1END!"
+	encryptionFlagSealed  = 1
+	encryptionFlagDerived = 2
+	// encryptionFlagBound marks format v2: subkeys are derived per artifact and
+	// the MAC additionally covers the artifact identity as associated data.
+	encryptionFlagBound  = 4
+	encryptionKnownFlags = encryptionFlagSealed | encryptionFlagDerived | encryptionFlagBound
 	encryptionIVLen      = aes.BlockSize
 	encryptionTagLen     = len(encryptionTrailer) + sha256.Size
 	encryptionHeaderMin  = len(encryptionMagic) + 1 + 1 + encryptionIVLen
@@ -87,6 +96,86 @@ func (e Encryption) lookup(id string) ([]byte, bool) {
 	return key, ok
 }
 
+func deriveArtifactKeys(master []byte) (encKey, macKey []byte, err error) {
+	encKey = make([]byte, 32)
+	macKey = make([]byte, 32)
+	if _, err = io.ReadFull(hkdf.New(sha256.New, master, nil, []byte("veritysec artifact content key v1")), encKey); err != nil {
+		return nil, nil, err
+	}
+	if _, err = io.ReadFull(hkdf.New(sha256.New, master, nil, []byte("veritysec artifact mac key v1")), macKey); err != nil {
+		return nil, nil, err
+	}
+	return encKey, macKey, nil
+}
+
+// Identity scopes. A chunk belongs to exactly one artifact; a finalized object
+// is content-addressed (environment + plaintext SHA-256) and shared by every
+// artifact in that environment with identical content.
+const (
+	identityScopeChunk  = "chunk"
+	identityScopeObject = "object"
+)
+
+// artifactIdentity names what a sealed file is allowed to be. scope,
+// environmentID and artifactID select the HKDF subkeys; the full identity
+// (adding digest and part) is MAC'd as associated data.
+type artifactIdentity struct {
+	scope         string
+	environmentID string
+	artifactID    string
+	digest        string // plaintext SHA-256 (objects)
+	part          int    // chunk sequence (chunks)
+}
+
+func (id artifactIdentity) isZero() bool { return id.scope == "" || id.environmentID == "" }
+
+func lengthPrefixed(fields ...string) []byte {
+	var out []byte
+	for _, f := range fields {
+		var n [4]byte
+		binary.BigEndian.PutUint32(n[:], uint32(len(f)))
+		out = append(out, n[:]...)
+		out = append(out, f...)
+	}
+	return out
+}
+
+func (id artifactIdentity) salt() []byte {
+	return lengthPrefixed("veritysec artifact salt v2", id.scope, id.environmentID, id.artifactID)
+}
+
+// associatedData is appended to the MAC input after the ciphertext, followed by
+// its own length, so no (ciphertext, identity) pair can alias another.
+func (id artifactIdentity) associatedData() []byte {
+	ad := lengthPrefixed("veritysec artifact ad v2", id.scope, id.environmentID, id.artifactID, id.digest, strconv.Itoa(id.part))
+	var n [8]byte
+	binary.BigEndian.PutUint64(n[:], uint64(len(ad)))
+	return append(ad, n[:]...)
+}
+
+func chunkIdentity(envID, artifactID string, seq int) artifactIdentity {
+	return artifactIdentity{scope: identityScopeChunk, environmentID: envID, artifactID: artifactID, part: seq}
+}
+
+func objectIdentity(envID, digest string) artifactIdentity {
+	return artifactIdentity{scope: identityScopeObject, environmentID: envID, digest: digest}
+}
+
+func deriveBoundKeys(master []byte, id artifactIdentity) (encKey, macKey []byte, err error) {
+	if id.isZero() {
+		return nil, nil, errors.New("artifact identity is required to open an identity-bound file")
+	}
+	encKey = make([]byte, 32)
+	macKey = make([]byte, 32)
+	if _, err = io.ReadFull(hkdf.New(sha256.New, master, id.salt(), []byte("veritysec artifact content key v2")), encKey); err != nil {
+		return nil, nil, err
+	}
+	if _, err = io.ReadFull(hkdf.New(sha256.New, master, id.salt(), []byte("veritysec artifact mac key v2")), macKey); err != nil {
+		return nil, nil, err
+	}
+	return encKey, macKey, nil
+}
+
 func encryptionHeader(keyID string, iv []byte) ([]byte, error) {
 	if len(keyID) == 0 || len(keyID) > maxKeyIDLen {
 		return nil, fmt.Errorf("artifact encryption key id length %d is invalid", len(keyID))
@@ -96,7 +185,7 @@ func encryptionHeader(keyID string, iv []byte) ([]byte, error) {
 	}
 	header := make([]byte, 0, len(encryptionMagic)+1+1+len(keyID)+len(iv))
 	header = append(header, encryptionMagic...)
-	header = append(header, 0) // flags; bit 0 means the HMAC trailer is present
+	header = append(header, encryptionFlagDerived|encryptionFlagBound) // bit 0 seals, bit 1 derives subkeys, bit 2 binds identity
 	header = append(header, byte(len(keyID)))
 	header = append(header, keyID...)
 	header = append(header, iv...)
@@ -111,6 +200,7 @@ type encryptionInfo struct {
 	plainSize  int64
 	storedSize int64
 	tagged     bool
+	flags      byte
 }
 
 func inspectEncryptionFile(abs string) (*encryptionInfo, error) {
@@ -141,6 +231,9 @@ func inspectEncryptionReader(f *os.File, size int64) (*encryptionInfo, error) {
 		return &encryptionInfo{storedSize: size, plainSize: size}, nil
 	}
 	flags := head[len(encryptionMagic)]
+	if flags&^byte(encryptionKnownFlags) != 0 {
+		return nil, fmt.Errorf("artifact encryption header has unsupported flags %#x", flags)
+	}
 	idLen := int(head[len(encryptionMagic)+1])
 	headerLen := len(encryptionMagic) + 1 + 1 + idLen + encryptionIVLen
 	if idLen <= 0 || idLen > maxKeyIDLen || size < int64(headerLen) {
@@ -171,6 +264,7 @@ func inspectEncryptionReader(f *os.File, size int64) (*encryptionInfo, error) {
 		plainSize:  plainSize,
 		storedSize: size,
 		tagged:     tagged,
+		flags:      flags,
 	}, nil
 }
 
@@ -187,7 +281,7 @@ type encryptingFile struct {
 	finished bool
 }
 
-func newEncryptingFile(f *os.File, enc Encryption) (*encryptingFile, error) {
+func newEncryptingFile(f *os.File, enc Encryption, id artifactIdentity) (*encryptingFile, error) {
 	ew := &encryptingFile{file: f, writer: f}
 	keyID, key, ok := enc.active()
 	if !ok {
@@ -201,17 +295,21 @@ func newEncryptingFile(f *os.File, enc Encryption) (*encryptingFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	block, err := aes.NewCipher(key)
+	encKey, macKey, err := deriveBoundKeys(key, id)
 	if err != nil {
 		return nil, err
 	}
-	mac := hmac.New(sha256.New, key)
+	block, err := aes.NewCipher(encKey)
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, macKey)
 	if _, err := f.Write(header); err != nil {
 		return nil, err
 	}
 	// The trailer authenticates the header as it will look when sealed.
 	macHeader := append([]byte(nil), header...)
-	macHeader[len(encryptionMagic)] = encryptionFlagSealed
+	macHeader[len(encryptionMagic)] |= encryptionFlagSealed
 	if _, err := mac.Write(macHeader); err != nil {
 		return nil, err
 	}
@@ -235,23 +333,30 @@ func (ew *encryptingFile) Seal() error {
 		return nil
 	}
 	ew.sealed = true
-	_, err := ew.file.WriteAt([]byte{encryptionFlagSealed}, int64(len(encryptionMagic)))
+	flags := ew.header[len(encryptionMagic)] | encryptionFlagSealed
+	_, err := ew.file.WriteAt([]byte{flags}, int64(len(encryptionMagic)))
 	return err
 }
 
-func (ew *encryptingFile) Finish() error {
+// Finish appends the trailer. id is the full identity (including the plaintext
+// digest for objects, which is only known once all content has been written).
+func (ew *encryptingFile) Finish(id artifactIdentity) error {
 	if !ew.enabled || ew.finished {
 		return nil
 	}
 	ew.finished = true
+	if _, err := ew.mac.Write(id.associatedData()); err != nil {
+		return err
+	}
 	trailer := append([]byte(encryptionTrailer), ew.mac.Sum(nil)...)
 	_, err := ew.file.Write(trailer)
 	return err
 }
 
 // encryptedFile reads an encrypted artifact file at arbitrary plaintext
-// offsets. HMAC is verified on the first read that reaches the end; reads that
-// only request a range are decrypted but not fully authenticated.
+// offsets. For sealed (tagged) artifacts the whole file is authenticated once, before the first
+// plaintext byte is released; the outcome is remembered, so a failed check keeps failing every
+// later (and concurrent) ReadAt instead of letting a retry through.
 type encryptedFile struct {
 	f          *os.File
 	block      cipher.Block
@@ -261,16 +366,26 @@ type encryptedFile struct {
 	plainSize  int64
 	storedSize int64
 	tagged     bool
-	verified   bool
+	ad         []byte // identity associated data (v2); nil for legacy files
+
+	verifyMu   sync.Mutex // serializes verification; ReadAt may be called concurrently
+	verifyDone bool
 	verifyErr  error
+	stamp      fileStamp // file state observed when verification started
 }
 
-func openEncryptionFileReader(abs string, enc Encryption) (contentFile, error) {
-	return openEncryptionFileReaderMode(abs, enc, false)
+// openOptions describes what the caller expects to find. id is mandatory for
+// identity-bound (v2) files. requireBound rejects legacy v1 files; it is set for
+// rows recorded under the v2 scheme so a legacy file cannot be substituted.
+type openOptions struct {
+	id               artifactIdentity
+	forceUntagged    bool
+	requireEncrypted bool
+	requireBound     bool
 }
 
-func openEncryptionFileReaderMode(abs string, enc Encryption, forceUntagged bool) (contentFile, error) {
-	f, err := os.Open(abs)
+func openEncryptionFileReaderMode(abs string, enc Encryption, o openOptions) (contentFile, error) {
+	f, err := os.Open(abs) // O_RDONLY: finalized objects are never opened for writing
 	if err != nil {
 		return nil, err
 	}
@@ -285,9 +400,13 @@ func openEncryptionFileReaderMode(abs string, enc Encryption, forceUntagged bool
 		return nil, err
 	}
 	if !info.encrypted {
+		if o.requireEncrypted {
+			_ = f.Close()
+			return nil, errors.New("artifact is recorded as encrypted but has no encryption header")
+		}
 		return &plainFile{f: f, size: info.plainSize, mod: st.ModTime(), name: f.Name()}, nil
 	}
-	if forceUntagged && info.tagged {
+	if o.forceUntagged && info.tagged {
 		info.plainSize = info.storedSize - int64(len(info.header))
 		info.tagged = false
 	}
@@ -296,13 +415,33 @@ func openEncryptionFileReaderMode(abs string, enc Encryption, forceUntagged bool
 		_ = f.Close()
 		return nil, fmt.Errorf("artifact encryption key %q is not configured", info.keyID)
 	}
-	block, err := aes.NewCipher(key)
+	bound := info.flags&encryptionFlagBound != 0
+	if o.requireBound && !bound {
+		_ = f.Close()
+		return nil, errors.New("artifact is not identity-bound but its record requires it")
+	}
+	encKey, macKey := key, key
+	switch {
+	case bound:
+		encKey, macKey, err = deriveBoundKeys(key, o.id)
+	case info.flags&encryptionFlagDerived != 0:
+		encKey, macKey, err = deriveArtifactKeys(key)
+	}
 	if err != nil {
 		_ = f.Close()
 		return nil, err
 	}
+	block, err := aes.NewCipher(encKey)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	var ad []byte
+	if bound {
+		ad = o.id.associatedData()
+	}
 	return &encryptedFile{
-		f: f, block: block, key: key, header: info.header, iv: info.iv,
+		f: f, block: block, key: macKey, header: info.header, iv: info.iv, ad: ad,
 		plainSize: info.plainSize, storedSize: info.storedSize, tagged: info.tagged,
 	}, nil
 }
@@ -314,6 +453,13 @@ func (r *encryptedFile) Name() string       { return r.f.Name() }
 func (r *encryptedFile) Close() error { return r.f.Close() }
 
 func (r *encryptedFile) ReadAt(p []byte, off int64) (int, error) {
+	// Authenticate the entire file before releasing any plaintext. AES-CTR
+	// is malleable, so a range read without the HMAC would return tampered data.
+	if r.tagged {
+		if err := r.verify(); err != nil {
+			return 0, err
+		}
+	}
 	if off >= r.plainSize {
 		if err := r.verify(); err != nil {
 			return 0, err
@@ -334,6 +480,14 @@ func (r *encryptedFile) ReadAt(p []byte, off int64) (int, error) {
 			return 0, err
 		}
 	}
+	// Authenticated bytes must still be the bytes on disk: an in-place write after
+	// verification changes the inode's ctime/mtime/size, so refuse to release them.
+	if r.tagged {
+		if err := r.checkStamp(); err != nil {
+			clear(buf)
+			return 0, err
+		}
+	}
 	stream.XORKeyStream(buf, buf)
 	if off+want == r.plainSize {
 		if err := r.verify(); err != nil {
@@ -346,30 +500,93 @@ func (r *encryptedFile) ReadAt(p []byte, off int64) (int, error) {
 	return len(buf), nil
 }
 
+// verify authenticates the whole file exactly once and returns the same result to every caller.
+// The lock is held for the entire check, so a concurrent caller waits for the outcome rather than
+// observing a half-finished "verified" state, and a failure is never forgotten.
 func (r *encryptedFile) verify() error {
-	if r.verified || !r.tagged {
+	if !r.tagged {
+		return nil
+	}
+	r.verifyMu.Lock()
+	defer r.verifyMu.Unlock()
+	if r.verifyDone {
 		return r.verifyErr
 	}
-	r.verified = true
+	r.verifyErr = r.computeVerify()
+	r.verifyDone = true
+	return r.verifyErr
+}
+
+func (r *encryptedFile) computeVerify() error {
+	before, err := stampOf(r.f)
+	if err != nil {
+		return err
+	}
+	if before.size != r.storedSize {
+		return errors.New("artifact changed size after it was opened")
+	}
 	mac := hmac.New(sha256.New, r.key)
 	if _, err := mac.Write(r.header); err != nil {
-		r.verifyErr = err
 		return err
 	}
 	sr := io.NewSectionReader(r.f, int64(len(r.header)), r.plainSize)
 	if _, err := io.Copy(mac, sr); err != nil {
-		r.verifyErr = err
 		return err
+	}
+	if len(r.ad) > 0 {
+		if _, err := mac.Write(r.ad); err != nil {
+			return err
+		}
 	}
 	tail := make([]byte, encryptionTagLen)
 	if _, err := r.f.ReadAt(tail, r.storedSize-int64(encryptionTagLen)); err != nil {
-		r.verifyErr = err
 		return err
 	}
 	if string(tail[:len(encryptionTrailer)]) != encryptionTrailer || !hmac.Equal(tail[len(encryptionTrailer):], mac.Sum(nil)) {
-		r.verifyErr = errors.New("artifact encryption authentication failed")
+		return errors.New("artifact encryption authentication failed")
 	}
-	return r.verifyErr
+	after, err := stampOf(r.f)
+	if err != nil {
+		return err
+	}
+	if after != before {
+		return errors.New("artifact was modified while it was being authenticated")
+	}
+	r.stamp = before
+	return nil
+}
+
+// checkStamp fails if the file was modified in place since it was verified.
+func (r *encryptedFile) checkStamp() error {
+	if err := r.verify(); err != nil {
+		return err
+	}
+	now, err := stampOf(r.f)
+	if err != nil {
+		return err
+	}
+	if now != r.stamp {
+		return errors.New("artifact was modified after it was authenticated")
+	}
+	return nil
+}
+
+// fileStamp identifies the state of an open file. ctime cannot be set from user
+// space, so an in-place write is visible even if mtime is restored.
+type fileStamp struct {
+	size  int64
+	mtime int64
+	ctime int64
+	ino   uint64
+}
+
+func stampOf(f *os.File) (fileStamp, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return fileStamp{}, err
+	}
+	ct, ino := statExtra(st)
+	return fileStamp{size: st.Size(), mtime: st.ModTime().UnixNano(), ctime: ct, ino: ino}, nil
 }
 
 // ctrAt returns a CTR stream positioned at plaintext offset off. The offset is

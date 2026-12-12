@@ -40,6 +40,7 @@ type EnvironmentArtifact struct {
 	StoragePath    string     `json:"storage_path,omitempty"`
 	ObjectPath     string     `json:"object_path,omitempty"`
 	SHA256         string     `json:"sha256,omitempty"`
+	Encryption     string     `json:"encryption,omitempty"`
 	SizeBytes      int64      `json:"size_bytes"`
 	ReceivedBytes  int64      `json:"received_bytes"`
 	DurableBytes   int64      `json:"durable_bytes"`
@@ -132,6 +133,7 @@ func (db *DB) initEnvironmentArtifacts() error {
 		storage_path TEXT NOT NULL DEFAULT '',
 		object_path TEXT NOT NULL DEFAULT '',
 		sha256 TEXT NOT NULL DEFAULT '',
+		encryption TEXT NOT NULL DEFAULT '',
 		size_bytes INTEGER NOT NULL DEFAULT 0,
 		bytes_written INTEGER NOT NULL DEFAULT 0,
 		truncated INTEGER NOT NULL DEFAULT 0,
@@ -145,6 +147,9 @@ func (db *DB) initEnvironmentArtifacts() error {
 		return err
 	}
 	if err := db.ensureColumn("environment_artifacts", "object_path", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := db.ensureColumn("environment_artifacts", "encryption", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := db.ensureColumn("environment_artifacts", "format", "TEXT NOT NULL DEFAULT ''"); err != nil {
@@ -253,10 +258,10 @@ func (db *DB) BeginEnvironmentArtifact(a *EnvironmentArtifact) error {
 		a.Sensitivity = EnvironmentArtifactSensitivityInternal
 	}
 	_, err := db.Exec(`INSERT INTO environment_artifacts
-		(id, environment_id, project_id, conversation_id, execution_id, tool_name, title, kind, format, sensitivity, content_type, state, storage_path, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(id, environment_id, project_id, conversation_id, execution_id, tool_name, title, kind, format, sensitivity, content_type, state, storage_path, encryption, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.EnvironmentID, a.ProjectID, a.ConversationID, a.ExecutionID, a.ToolName, a.Title,
-		a.Kind, a.Format, a.Sensitivity, a.ContentType, a.State, a.StoragePath, a.CreatedAt, a.UpdatedAt)
+		a.Kind, a.Format, a.Sensitivity, a.ContentType, a.State, a.StoragePath, a.Encryption, a.CreatedAt, a.UpdatedAt)
 	return err
 }
 
@@ -313,7 +318,7 @@ func boolInt(v bool) int {
 }
 
 const environmentArtifactColumns = `id, environment_id, COALESCE(project_id,''), COALESCE(conversation_id,''), COALESCE(execution_id,''),
-	COALESCE(tool_name,''), COALESCE(title,''), kind, COALESCE(format,''), COALESCE(sensitivity,'internal'), content_type, state, COALESCE(storage_path,''), COALESCE(object_path,''), COALESCE(sha256,''),
+	COALESCE(tool_name,''), COALESCE(title,''), kind, COALESCE(format,''), COALESCE(sensitivity,'internal'), content_type, state, COALESCE(storage_path,''), COALESCE(object_path,''), COALESCE(sha256,''), COALESCE(encryption,''),
 	size_bytes, COALESCE(received_bytes,0), COALESCE(durable_bytes,0), bytes_written, COALESCE(truncated,0), COALESCE(error,''), created_at, updated_at, completed_at`
 
 func scanEnvironmentArtifact(r rowScanner) (*EnvironmentArtifact, error) {
@@ -321,7 +326,7 @@ func scanEnvironmentArtifact(r rowScanner) (*EnvironmentArtifact, error) {
 	var truncated int
 	var completed sql.NullTime
 	err := r.Scan(&a.ID, &a.EnvironmentID, &a.ProjectID, &a.ConversationID, &a.ExecutionID,
-		&a.ToolName, &a.Title, &a.Kind, &a.Format, &a.Sensitivity, &a.ContentType, &a.State, &a.StoragePath, &a.ObjectPath, &a.SHA256,
+		&a.ToolName, &a.Title, &a.Kind, &a.Format, &a.Sensitivity, &a.ContentType, &a.State, &a.StoragePath, &a.ObjectPath, &a.SHA256, &a.Encryption,
 		&a.SizeBytes, &a.ReceivedBytes, &a.DurableBytes, &a.BytesWritten, &truncated, &a.Error, &a.CreatedAt, &a.UpdatedAt, &completed)
 	a.Truncated = truncated != 0
 	if completed.Valid {

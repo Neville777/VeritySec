@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -99,6 +100,10 @@ func (h *ProjectHandler) DownloadEnvironmentArtifact(c *gin.Context) {
 		return
 	}
 	defer content.Close()
+	if err := authenticateContentBeforeServe(content); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "artifact content failed authentication: " + err.Error()})
+		return
+	}
 	name := artifactFilename(a)
 	contentType := a.ContentType
 	if contentType == "" {
@@ -163,7 +168,7 @@ func (h *ProjectHandler) DownloadEnvironmentArtifactChunk(c *gin.Context) {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "artifact store is not configured"})
 			return
 		}
-		content, oerr := h.artifacts.Open(&database.EnvironmentArtifact{StoragePath: ch.StorageKey})
+		content, oerr := h.artifacts.OpenChunk(a, ch)
 		if errors.Is(oerr, os.ErrNotExist) {
 			c.JSON(http.StatusGone, gin.H{"error": "segment was consolidated into the final object", "chunk": ch})
 			return
@@ -173,6 +178,10 @@ func (h *ProjectHandler) DownloadEnvironmentArtifactChunk(c *gin.Context) {
 			return
 		}
 		defer content.Close()
+		if err := authenticateContentBeforeServe(content); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "artifact chunk failed authentication: " + err.Error()})
+			return
+		}
 		c.Header("Content-Type", "application/octet-stream")
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("Content-Disposition", `attachment; filename="chunk-`+strconv.Itoa(seq)+`.part"`)
@@ -228,6 +237,22 @@ func (h *ProjectHandler) VerifyEnvironmentArtifact(c *gin.Context) {
 		"durable_bytes":  a.DurableBytes,
 		"received_bytes": a.ReceivedBytes,
 	})
+}
+
+// authenticateContentBeforeServe forces the content's authentication (decryption
+// MAC or plaintext hash path) before the handler writes status or bytes. A
+// tampered artifact must fail as an error response, never as a short body.
+func authenticateContentBeforeServe(content *artifactstream.Content) error {
+	if content == nil || content.Size() == 0 {
+		return nil
+	}
+	// Full authentication: every file's MAC and, for finalized artifacts, the
+	// recorded plaintext digest and size. The result is cached on the Content.
+	if err := content.Authenticate(); err != nil {
+		return err
+	}
+	_, err := content.Seek(0, io.SeekStart)
+	return err
 }
 
 // artifactForRequest resolves the environment, checks membership and loads the

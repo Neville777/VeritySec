@@ -41,6 +41,12 @@ func TestObservationPolicyGatesSensitiveAccess(t *testing.T) {
 	if !access.CanSensitive {
 		t.Fatal("scope-all admin must retain access")
 	}
+	if admin, err := db.GetRBACUserByUsername("admin"); err == nil {
+		access, _ = db.ObservationAccess(env.ID, admin.ID, "")
+		if !access.CanSensitive {
+			t.Fatal("admin scope must be resolved when the caller does not pass one")
+		}
+	}
 	if _, err := db.SetObservationPolicy(env.ID, ObservationAccessDisabled, ObservationAccessDisabled, "owner-policy"); err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +79,9 @@ func TestObservationReviewRequiresTransitionAndEvidence(t *testing.T) {
 	}
 	if _, err := db.ReviewEnvironmentObservation(env.ID, obs[0].ID, EpistemicValidated, "artifact:missing", "", "owner-review"); err == nil {
 		t.Fatal("cross/missing evidence was accepted")
+	}
+	if _, err := db.ReviewEnvironmentObservation(env.ID, obs[0].ID, EpistemicValidated, "observation:"+obs[0].ID, "", "owner-review"); err == nil {
+		t.Fatal("self-evidence was accepted")
 	}
 	updated, err := db.ReviewEnvironmentObservation(env.ID, obs[0].ID, EpistemicValidated, "artifact:"+art.ID, "verified", "owner-review")
 	if err != nil || updated.EpistemicState != EpistemicValidated {

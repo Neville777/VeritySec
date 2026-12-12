@@ -98,24 +98,6 @@ func (s *Store) ProcessPending(ctx context.Context, limit int) (processed, faile
 		if processorFor(format) == "" {
 			format = a.Format
 		}
-		// Evidence validation before interpretation: never derive observations
-		// from bytes that no longer match the recorded hash and size.
-		if a.SHA256 != "" {
-			content, sha, size, verr := s.Verify(a)
-			if content != nil {
-				_ = content.Close()
-			}
-			if verr != nil {
-				_ = s.db.FinishEnvironmentArtifactProcessing(p.ID, database.EnvironmentArtifactProcessingFailed, "", "artifact integrity check failed: "+verr.Error())
-				failed++
-				continue
-			}
-			if sha != a.SHA256 || size != a.SizeBytes {
-				_ = s.db.FinishEnvironmentArtifactProcessing(p.ID, database.EnvironmentArtifactProcessingFailed, "", "artifact integrity check failed: content no longer matches the recorded hash")
-				failed++
-				continue
-			}
-		}
 		res, candidates, perr := s.parseArtifact(a, format)
 		if perr != nil {
 			_ = s.db.FinishEnvironmentArtifactProcessing(p.ID, database.EnvironmentArtifactProcessingFailed, "", perr.Error())
@@ -234,6 +216,11 @@ func (s *Store) parseArtifact(a *database.EnvironmentArtifact, format string) (P
 		return res, nil, fmt.Errorf("open artifact content: %w", err)
 	}
 	defer content.Close()
+	// Evidence validation before interpretation: never derive observations from
+	// bytes that fail authentication or no longer match the recorded digest/size.
+	if aerr := content.Authenticate(); aerr != nil {
+		return res, nil, fmt.Errorf("artifact integrity check failed: %w", aerr)
+	}
 	data, readErr := io.ReadAll(io.LimitReader(content, s.cfg.ProcessMaxBytes))
 	if readErr != nil {
 		return res, nil, fmt.Errorf("read artifact content: %w", readErr)

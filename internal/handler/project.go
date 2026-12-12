@@ -36,6 +36,7 @@ type ProjectHandler struct {
 	artifacts interface {
 		Open(*database.EnvironmentArtifact) (*artifactstream.Content, error)
 		Verify(*database.EnvironmentArtifact) (*artifactstream.Content, string, int64, error)
+		OpenChunk(*database.EnvironmentArtifact, *database.EnvironmentArtifactChunk) (*artifactstream.Content, error)
 	}
 }
 

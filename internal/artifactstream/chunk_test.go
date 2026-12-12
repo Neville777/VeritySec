@@ -159,7 +159,7 @@ func TestRecoveryTrustsOnlyVerifiedSealedChunks(t *testing.T) {
 		t.Fatalf("chunks = %d", len(chunks))
 	}
 	mid, _ := store.abs(chunks[1].StorageKey)
-	f, err := os.OpenFile(mid, os.O_WRONLY, 0o600)
+	f, err := tamperOpenFile(mid, os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestVerifyDetectsChangedContent(t *testing.T) {
 		t.Fatalf("sha/size = %s/%d", sha, size)
 	}
 	objAbs, _ := store.abs(a.StoragePath)
-	f, err := os.OpenFile(objAbs, os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := tamperOpenFile(objAbs, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}

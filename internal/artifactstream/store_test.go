@@ -249,7 +249,7 @@ func TestIngestFileCreatesTypedArtifact(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "dump.sql")
 	body := "CREATE TABLE users (id int);\nINSERT INTO users VALUES (1);\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+	if err := tamperWriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.IngestFile(ctxFor("env-file", "exec-file"), "sqlmap", "file: dump.sql", path); err != nil {
@@ -282,7 +282,7 @@ func TestRecoverLinksObjectRenamedBeforeCompletionRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chunks := listChunkFiles(filepath.Join(dirAbs, chunksDir), Encryption{})
+	chunks := listChunkFiles(filepath.Join(dirAbs, chunksDir), Encryption{}, "", "", false, false, 0)
 	if len(chunks) != 1 {
 		t.Fatalf("chunks = %d", len(chunks))
 	}

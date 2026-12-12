@@ -212,6 +212,11 @@ func (db *DB) ObservationAccess(environmentID, userID, scope string) (*Observati
 	if err != nil {
 		return nil, err
 	}
+	if scope == "" && userID != "" {
+		if resolved, rerr := db.ResolveRBACAccess(userID); rerr == nil {
+			scope = resolved.Scope
+		}
+	}
 	access := &ObservationAccess{Policy: *policy}
 	accessible := userID == "" || db.EnvironmentAccessibleBy(environmentID, userID, scope)
 	manage := userID != "" && db.UserCanManageEnvironment(environmentID, userID, scope)
@@ -267,6 +272,9 @@ func (db *DB) ReviewEnvironmentObservation(environmentID, observationID, toState
 		}
 		if err := observationEvidence(db, environmentID, evidenceRef); err != nil {
 			return nil, fmt.Errorf("evidence_ref: %w", err)
+		}
+		if strings.TrimSpace(evidenceRef) == "observation:"+observationID {
+			return nil, errors.New("evidence_ref cannot be the observation itself")
 		}
 	}
 	now := time.Now().UTC()

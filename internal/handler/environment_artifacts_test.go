@@ -85,6 +85,7 @@ func TestArtifactDownloadIsAttachmentAndEnvScoped(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(objectAbs), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	tamperChmod(objectAbs)
 	if err := os.WriteFile(objectAbs, []byte("<html>target</html>"), 0o600); err != nil {
 		t.Fatal(err)
 	}

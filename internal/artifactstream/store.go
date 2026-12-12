@@ -37,14 +37,18 @@ import (
 )
 
 const (
-	headSniffBytes   = 4096
-	incomingDir      = "incoming"
-	objectsDir       = "objects"
-	objectsTmpDir    = "tmp"
-	chunksDir        = "chunks"
-	manifestName     = "manifest.json"
-	defaultChunkSize = 8 << 20
-	minChunkSize     = 64 << 10
+	headSniffBytes = 4096
+	incomingDir    = "incoming"
+	objectsDir     = "objects"
+	objectsTmpDir  = "tmp"
+	chunksDir      = "chunks"
+	manifestName   = "manifest.json"
+	// encryptionSchemeLegacy rows were written before identity binding; they stay
+	// readable. New rows record encryptionScheme and require identity-bound files.
+	encryptionSchemeLegacy = "aes-256-ctr-hmac-sha256"
+	encryptionScheme       = "aes-256-ctr-hmac-sha256+bound-v2"
+	defaultChunkSize       = 8 << 20
+	minChunkSize           = 64 << 10
 )
 
 // Config controls durability and size limits for streamed artifacts.
@@ -160,6 +164,9 @@ func (s *Store) NewSinkWithTitle(ctx context.Context, toolName, title string) to
 		ContentType:    "application/octet-stream",
 		State:          database.EnvironmentArtifactStreaming,
 		StoragePath:    dirRel,
+	}
+	if s.enc.Enabled() {
+		row.Encryption = encryptionScheme
 	}
 	if err := s.db.BeginEnvironmentArtifact(row); err != nil {
 		if s.logger != nil {
@@ -317,6 +324,7 @@ type segment struct {
 	sha256     string
 	sealed     bool
 	untagged   bool
+	id         artifactIdentity // expected identity of the segment file
 }
 
 // Writer is one in-flight artifact stream. It never fails the tool pipe: write
@@ -368,7 +376,7 @@ func (w *Writer) openChunkLocked() error {
 	if err != nil {
 		return err
 	}
-	data, err := newEncryptingFile(f, w.store.enc)
+	data, err := newEncryptingFile(f, w.store.enc, chunkIdentity(w.envID, w.artifactID, w.seq))
 	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(abs)
@@ -464,7 +472,7 @@ func (w *Writer) sealChunkLocked() error {
 		if err := w.data.Seal(); err != nil {
 			return err
 		}
-		if err := w.data.Finish(); err != nil {
+		if err := w.data.Finish(chunkIdentity(w.envID, w.artifactID, w.seq)); err != nil {
 			return err
 		}
 	}
@@ -498,7 +506,7 @@ func (w *Writer) sealChunkLocked() error {
 	if err := w.store.db.AppendEnvironmentArtifactChunk(chunk); err != nil {
 		return err
 	}
-	w.sealed = append(w.sealed, segment{abs: abs, size: size, storedSize: st.Size(), sha256: sum, sealed: true})
+	w.sealed = append(w.sealed, segment{abs: abs, size: size, storedSize: st.Size(), sha256: sum, sealed: true, id: chunkIdentity(w.envID, w.artifactID, w.seq)})
 	w.sealedBytes += size
 	w.chunkOffset += size
 	w.chunkBytes = 0
@@ -687,7 +695,7 @@ func (s *Store) buildObject(envID string, segs []segment) (sha, objectRel string
 	if err != nil {
 		return "", "", 0, false, err
 	}
-	encOut, err := newEncryptingFile(out, s.enc)
+	encOut, err := newEncryptingFile(out, s.enc, objectIdentity(envID, ""))
 	if err != nil {
 		_ = out.Close()
 		_ = os.Remove(tmpAbs)
@@ -705,7 +713,7 @@ func (s *Store) buildObject(envID string, segs []segment) (sha, objectRel string
 			_ = os.Remove(tmpAbs)
 			return "", "", 0, false, fmt.Errorf("segment %s is missing or changed size", seg.abs)
 		}
-		in, oerr := openEncryptionFileReaderMode(seg.abs, s.enc, seg.untagged)
+		in, oerr := openEncryptionFileReaderMode(seg.abs, s.enc, openOptions{id: seg.id, forceUntagged: seg.untagged})
 		if oerr != nil {
 			_ = out.Close()
 			_ = os.Remove(tmpAbs)
@@ -737,7 +745,8 @@ func (s *Store) buildObject(envID string, segs []segment) (sha, objectRel string
 		_ = os.Remove(tmpAbs)
 		return "", "", 0, mismatch, err
 	}
-	if err := encOut.Finish(); err != nil {
+	sum := hex.EncodeToString(h.Sum(nil))
+	if err := encOut.Finish(objectIdentity(envID, sum)); err != nil {
 		_ = out.Close()
 		_ = os.Remove(tmpAbs)
 		return "", "", 0, mismatch, err
@@ -747,12 +756,17 @@ func (s *Store) buildObject(envID string, segs []segment) (sha, objectRel string
 		_ = os.Remove(tmpAbs)
 		return "", "", 0, mismatch, err
 	}
+	// Finalized objects are immutable: drop write permission before publishing.
+	if err := out.Chmod(0o400); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpAbs)
+		return "", "", 0, mismatch, err
+	}
 	if err := out.Close(); err != nil {
 		_ = os.Remove(tmpAbs)
 		return "", "", 0, mismatch, err
 	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	objectRel = objectPath(envID, sum)
+	objectRel = s.objectPath(envID, sum)
 	objectAbs, err := s.abs(objectRel)
 	if err != nil {
 		_ = os.Remove(tmpAbs)
@@ -762,8 +776,8 @@ func (s *Store) buildObject(envID string, segs []segment) (sha, objectRel string
 		_ = os.Remove(tmpAbs)
 		return "", "", 0, mismatch, err
 	}
-	if _, statErr := os.Stat(objectAbs); statErr == nil {
-		_ = os.Remove(tmpAbs)
+	if s.existingObjectIsValid(objectAbs, envID, sum, size) {
+		_ = os.Remove(tmpAbs) // identical content already stored and authentic
 	} else if err := os.Rename(tmpAbs, objectAbs); err != nil {
 		_ = os.Remove(tmpAbs)
 		return "", "", 0, mismatch, err
@@ -771,6 +785,28 @@ func (s *Store) buildObject(envID string, segs []segment) (sha, objectRel string
 		syncDir(filepath.Dir(objectAbs))
 	}
 	return sum, objectRel, size, mismatch, nil
+}
+
+// existingObjectIsValid reports whether an object already at the content address
+// is an authentic, identity-bound copy of exactly this content. Anything else
+// (corrupt, foreign, legacy-format or plaintext) is atomically replaced.
+func (s *Store) existingObjectIsValid(objAbs, envID, sum string, size int64) bool {
+	if _, err := os.Stat(objAbs); err != nil {
+		return false
+	}
+	f, err := openEncryptionFileReaderMode(objAbs, s.enc, openOptions{id: objectIdentity(envID, sum), requireEncrypted: s.enc.Enabled(), requireBound: s.enc.Enabled()})
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if f.Size() != size {
+		return false
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, io.NewSectionReader(f, 0, f.Size())); err != nil {
+		return false
+	}
+	return hex.EncodeToString(h.Sum(nil)) == sum
 }
 
 // Recover finalizes rows left in "streaming" by a previous process. Sealed,
@@ -808,6 +844,7 @@ func (s *Store) recoverArtifact(a *database.EnvironmentArtifact) bool {
 		}
 	}
 	sealed, _ := s.db.ListEnvironmentArtifactChunks(a.ID)
+	sealedCount := len(sealed)
 	var segs []segment
 	for _, c := range sealed {
 		abs, e := s.abs(c.StorageKey)
@@ -815,22 +852,41 @@ func (s *Store) recoverArtifact(a *database.EnvironmentArtifact) bool {
 			break
 		}
 		info, e := inspectEncryptionFile(abs)
-		if e != nil || info.plainSize != c.SizeBytes {
+		if e != nil || info.plainSize != c.SizeBytes && !(info.encrypted && info.tagged && !trailerMagicPresent(abs, info.storedSize) && info.storedSize-int64(len(info.header)) == c.SizeBytes) {
 			break
+		}
+		if a.Encryption != "" && !info.encrypted {
+			break
+		}
+		if info.encrypted && !info.tagged {
+			break
+		}
+		if info.encrypted && info.tagged && !trailerMagicPresent(abs, info.storedSize) {
+			// Seal flag persisted but the trailer write was lost mid-write. The
+			// recorded size still matches the decryptable prefix, so keep the
+			// chunk as untagged trailing bytes rather than dropping it.
+			segs = append(segs, segment{abs: abs, size: c.SizeBytes, storedSize: info.storedSize, sha256: c.SHA256, sealed: true, untagged: true, id: chunkIdentity(a.EnvironmentID, a.ID, c.Sequence)})
+			continue
 		}
 		sum, e := hashFile(abs)
 		if e != nil || sum != c.SHA256 {
 			break
 		}
-		segs = append(segs, segment{abs: abs, size: c.SizeBytes, storedSize: info.storedSize, sha256: c.SHA256, sealed: true})
+		segs = append(segs, segment{abs: abs, size: c.SizeBytes, storedSize: info.storedSize, sha256: c.SHA256, sealed: true, id: chunkIdentity(a.EnvironmentID, a.ID, c.Sequence)})
 	}
+	sealedFailure := sealedCount > 0 && len(segs) < sealedCount
 	unsealed := 0
-	if isDir {
-		for _, f := range listChunkFiles(filepath.Join(dirAbs, chunksDir), s.enc) {
-			if f.seq < len(sealed) || f.size <= 0 {
+	if isDir && !sealedFailure {
+		for _, f := range listChunkFiles(filepath.Join(dirAbs, chunksDir), s.enc, a.EnvironmentID, a.ID, a.Encryption != "", a.Encryption == encryptionScheme, len(segs)) {
+			if f.invalidTag {
+				// Only the verified prefix may be consolidated; a chunk that
+				// was sealed and now fails authentication ends the trust chain.
+				break
+			}
+			if f.seq < len(segs) || f.size <= 0 {
 				continue
 			}
-			segs = append(segs, segment{abs: f.abs, size: f.size, storedSize: f.storedSize, untagged: f.untagged})
+			segs = append(segs, segment{abs: f.abs, size: f.size, storedSize: f.storedSize, untagged: f.untagged, id: chunkIdentity(a.EnvironmentID, a.ID, f.seq)})
 			unsealed++
 		}
 	}
@@ -840,12 +896,15 @@ func (s *Store) recoverArtifact(a *database.EnvironmentArtifact) bool {
 			_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "consolidate recovered chunks: "+err.Error())
 			return false
 		}
-		head, _ := s.readArtifactHead(segs[0].abs, headSniffBytes)
+		head, _ := s.readArtifactHead(segs[0].abs, headSniffBytes, openOptions{id: segs[0].id, requireEncrypted: a.Encryption != ""})
 		kind, format, contentType := ClassifyArtifact(head, a.ToolName, a.Title)
 		sensitivity := sensitivityFor(kind, format, a.Title, head)
 		note := "recovered after restart; stream ended without a completion record"
 		if unsealed > 0 || mismatch {
 			note = "recovered after restart; kept the verified prefix and any bytes written after the last seal"
+		}
+		if sealedFailure {
+			note = "recovered after restart; a sealed chunk failed verification, so only the verified prefix was kept"
 		}
 		_ = s.db.StageEnvironmentArtifactObject(a.ID, sha, objectRel, size)
 		if ferr := s.db.FinishEnvironmentArtifact(a.ID, sha, objectRel, kind, format, sensitivity, contentType, database.EnvironmentArtifactPartial, note, size, false); ferr != nil {
@@ -898,7 +957,7 @@ func (s *Store) linkStagedObject(a *database.EnvironmentArtifact) bool {
 	}
 	kind, format, contentType := a.Kind, a.Format, a.ContentType
 	if kind == "" || kind == database.EnvironmentArtifactKindUnknown {
-		head, _ := s.readArtifactHead(objAbs, headSniffBytes)
+		head, _ := s.readArtifactHead(objAbs, headSniffBytes, openOptions{id: objectIdentity(a.EnvironmentID, a.SHA256), requireEncrypted: a.Encryption != "", requireBound: a.Encryption == encryptionScheme})
 		kind, format, contentType = ClassifyArtifact(head, a.ToolName, a.Title)
 	}
 	sensitivity := a.Sensitivity
@@ -915,7 +974,7 @@ func (s *Store) recoverLegacyFile(a *database.EnvironmentArtifact, abs string, s
 		_ = s.db.MarkEnvironmentArtifactState(a.ID, database.EnvironmentArtifactFailed, "promote recovered file: "+err.Error())
 		return false
 	}
-	head, _ := s.readArtifactHead(abs, headSniffBytes)
+	head, _ := s.readArtifactHead(abs, headSniffBytes, openOptions{requireEncrypted: a.Encryption != ""})
 	kind, format, contentType := ClassifyArtifact(head, a.ToolName, a.Title)
 	sensitivity := sensitivityFor(kind, format, a.Title, head)
 	_ = os.Remove(abs)
@@ -934,9 +993,14 @@ type chunkFile struct {
 	size       int64
 	storedSize int64
 	untagged   bool
+	// invalidTag marks a chunk whose writer sealed it (header flag or trailer)
+	// but whose authentication now fails. It must never be reinterpreted as
+	// untagged trailing bytes: the seal proves the file was finalized, so the
+	// damage is corruption, not an interrupted write.
+	invalidTag bool
 }
 
-func listChunkFiles(dir string, enc Encryption) []chunkFile {
+func listChunkFiles(dir string, enc Encryption, envID, artifactID string, requireEncrypted, requireBound bool, sealedCount int) []chunkFile {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -956,149 +1020,41 @@ func listChunkFiles(dir string, enc Encryption) []chunkFile {
 		if eerr != nil || encInfo.plainSize <= 0 {
 			continue
 		}
-		untagged := false
-		if encInfo.tagged {
-			r, rerr := openEncryptionFileReaderMode(full, enc, false)
-			if rerr == nil {
-				_, rerr = io.Copy(io.Discard, io.NewSectionReader(r, 0, r.Size()))
-				_ = r.Close()
+		if requireEncrypted && !encInfo.encrypted {
+			continue
+		}
+		untagged := encInfo.encrypted && !encInfo.tagged
+		invalidTag := false
+		size := encInfo.plainSize
+		if encInfo.tagged && seq >= sealedCount {
+			if !trailerMagicPresent(full, encInfo.storedSize) {
+				// Seal flag persisted but the trailer write was lost: this is an
+				// interrupted write, not corruption, so keep the decryptable
+				// prefix like any other untagged trailing chunk.
+				untagged = true
+				size = encInfo.storedSize - int64(len(encInfo.header))
+			} else {
+				r, rerr := openEncryptionFileReaderMode(full, enc, openOptions{id: chunkIdentity(envID, artifactID, seq), requireBound: requireBound})
+				if rerr == nil {
+					_, rerr = io.Copy(io.Discard, io.NewSectionReader(r, 0, r.Size()))
+					_ = r.Close()
+				}
 				if rerr != nil {
-					encInfo.plainSize = encInfo.storedSize - int64(len(encInfo.header))
-					untagged = true
+					invalidTag = true
 				}
 			}
 		}
-		out = append(out, chunkFile{seq: seq, abs: full, size: encInfo.plainSize, storedSize: encInfo.storedSize, untagged: untagged})
+		out = append(out, chunkFile{seq: seq, abs: full, size: size, storedSize: encInfo.storedSize, untagged: untagged, invalidTag: invalidTag})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
 	return out
 }
 
-type contentFile interface {
-	io.ReaderAt
-	io.Closer
-	Size() int64
-	ModTime() time.Time
-	Name() string
-}
-
-type plainFile struct {
-	f    *os.File
-	size int64
-	mod  time.Time
-	name string
-}
-
-func (p *plainFile) ReadAt(b []byte, off int64) (int, error) { return p.f.ReadAt(b, off) }
-func (p *plainFile) Close() error                            { return p.f.Close() }
-func (p *plainFile) Size() int64                             { return p.size }
-func (p *plainFile) ModTime() time.Time                      { return p.mod }
-func (p *plainFile) Name() string                            { return p.name }
-
-// Content serves an artifact as one readable stream whether it is a finalized
-// object or a set of live chunks, decrypting at rest content transparently.
-type Content struct {
-	files   []contentFile
-	offsets []int64
-	sizes   []int64
-	size    int64
-	pos     int64
-	mod     time.Time
-	name    string
-}
-
-func newFileContent(f contentFile) *Content {
-	return &Content{files: []contentFile{f}, offsets: []int64{0}, sizes: []int64{f.Size()}, size: f.Size(), mod: f.ModTime(), name: f.Name()}
-}
-
-func (c *Content) Name() string       { return c.name }
-func (c *Content) Size() int64        { return c.size }
-func (c *Content) ModTime() time.Time { return c.mod }
-func (c *Content) Close() error {
-	var first error
-	for _, f := range c.files {
-		if err := f.Close(); err != nil && first == nil {
-			first = err
-		}
-	}
-	return first
-}
-
-func (c *Content) indexAt(off int64) int {
-	idx := sort.Search(len(c.offsets), func(i int) bool {
-		return c.offsets[i]+c.sizes[i] > off
-	})
-	if idx >= len(c.offsets) {
-		return len(c.offsets) - 1
-	}
-	return idx
-}
-
-func (c *Content) Read(p []byte) (int, error) {
-	if c.pos >= c.size {
-		return 0, io.EOF
-	}
-	idx := c.indexAt(c.pos)
-	n, err := c.files[idx].ReadAt(p, c.pos-c.offsets[idx])
-	c.pos += int64(n)
-	if c.pos < c.size {
-		// Crossing a segment boundary is not end of stream.
-		if errors.Is(err, io.EOF) {
-			err = nil
-		}
-		if n == 0 && err == nil {
-			err = io.EOF
-		}
-		return n, err
-	}
-	if n == 0 {
-		return 0, io.EOF
-	}
-	return n, err
-}
-
-func (c *Content) ReadAt(p []byte, off int64) (int, error) {
-	if off >= c.size {
-		return 0, io.EOF
-	}
-	total := 0
-	for total < len(p) && off < c.size {
-		idx := c.indexAt(off)
-		n, err := c.files[idx].ReadAt(p[total:], off-c.offsets[idx])
-		total += n
-		off += int64(n)
-		if err != nil {
-			if total > 0 && errors.Is(err, io.EOF) {
-				return total, nil
-			}
-			return total, err
-		}
-	}
-	return total, nil
-}
-
-func (c *Content) Seek(offset int64, whence int) (int64, error) {
-	switch whence {
-	case io.SeekStart:
-		c.pos = offset
-	case io.SeekCurrent:
-		c.pos += offset
-	case io.SeekEnd:
-		c.pos = c.size + offset
-	default:
-		return 0, errors.New("artifactstream: invalid seek origin")
-	}
-	if c.pos < 0 {
-		c.pos = 0
-	}
-	if c.pos > c.size {
-		c.pos = c.size
-	}
-	return c.pos, nil
-}
-
 // Open returns the stored content for serving. For a streaming artifact it
 // serves the chunk files in order; for a finalized artifact it serves the object.
+// The artifact row supplies the identity the file must be bound to: a sealed file
+// copied from another artifact or environment fails authentication. For finalized
+// artifacts the row's plaintext SHA-256 and size are checked by Content.Authenticate.
 func (s *Store) Open(a *database.EnvironmentArtifact) (*Content, error) {
 	if s == nil || a == nil || strings.TrimSpace(a.StoragePath) == "" {
 		return nil, errors.New("artifact has no stored content")
@@ -1107,43 +1063,94 @@ func (s *Store) Open(a *database.EnvironmentArtifact) (*Content, error) {
 	if err != nil {
 		return nil, err
 	}
+	requireEncrypted := a.Encryption != ""
+	requireBound := a.Encryption == encryptionScheme
+	requireTagged := requireEncrypted && a.State != database.EnvironmentArtifactStreaming
+	finalized := a.State != database.EnvironmentArtifactStreaming
+	objOpts := openOptions{id: objectIdentity(a.EnvironmentID, a.SHA256), requireEncrypted: requireEncrypted, requireBound: requireBound}
+	withExpectation := func(c *Content) *Content {
+		if finalized && a.SHA256 != "" {
+			c.expectSHA, c.expectSize, c.hasExpect = a.SHA256, a.SizeBytes, true
+		}
+		return c
+	}
 	st, err := os.Stat(abs)
 	if err == nil && st.Mode().IsRegular() {
-		f, oerr := openEncryptionFileReader(abs, s.enc)
+		f, oerr := openFinalContentFile(abs, s.enc, objOpts, requireTagged)
 		if oerr != nil {
 			return nil, oerr
 		}
-		return newFileContent(f), nil
+		return withExpectation(newFileContent(f)), nil
 	}
 	if err == nil && st.IsDir() {
-		chunks := listChunkFiles(filepath.Join(abs, chunksDir), s.enc)
+		chunks := listChunkFiles(filepath.Join(abs, chunksDir), s.enc, a.EnvironmentID, a.ID, requireEncrypted, requireBound, 0)
 		if len(chunks) > 0 {
-			return openChunkContent(chunks, s.enc)
+			return openChunkContent(chunks, s.enc, a, requireTagged)
 		}
 	}
 	if a.ObjectPath != "" {
 		if objAbs, oerr := s.abs(a.ObjectPath); oerr == nil {
 			if ost, serr := os.Stat(objAbs); serr == nil && ost.Mode().IsRegular() {
-				f, ferr := openEncryptionFileReader(objAbs, s.enc)
+				f, ferr := openFinalContentFile(objAbs, s.enc, objOpts, requireTagged)
 				if ferr != nil {
 					return nil, ferr
 				}
-				_ = ost
-				return newFileContent(f), nil
+				return withExpectation(newFileContent(f)), nil
 			}
 		}
 	}
 	return nil, os.ErrNotExist
 }
 
-func openChunkContent(chunks []chunkFile, enc Encryption) (*Content, error) {
+// OpenChunk opens one retained, sealed chunk of an artifact, bound to the
+// artifact's identity and the chunk's sequence number.
+func (s *Store) OpenChunk(a *database.EnvironmentArtifact, ch *database.EnvironmentArtifactChunk) (*Content, error) {
+	if s == nil || a == nil || ch == nil {
+		return nil, errors.New("artifact chunk is not available")
+	}
+	if ch.ArtifactID != a.ID {
+		return nil, errors.New("chunk does not belong to this artifact")
+	}
+	abs, err := s.abs(ch.StorageKey)
+	if err != nil {
+		return nil, err
+	}
+	requireEncrypted := a.Encryption != ""
+	f, err := openFinalContentFile(abs, s.enc, openOptions{
+		id:               chunkIdentity(a.EnvironmentID, a.ID, ch.Sequence),
+		requireEncrypted: requireEncrypted,
+		requireBound:     a.Encryption == encryptionScheme,
+	}, requireEncrypted)
+	if err != nil {
+		return nil, err
+	}
+	return newFileContent(f), nil
+}
+
+func openFinalContentFile(abs string, enc Encryption, o openOptions, requireTagged bool) (contentFile, error) {
+	f, err := openEncryptionFileReaderMode(abs, enc, o)
+	if err != nil {
+		return nil, err
+	}
+	if ef, ok := f.(*encryptedFile); ok && requireTagged && !ef.tagged {
+		_ = f.Close()
+		return nil, errors.New("encrypted artifact has no authenticated trailer")
+	}
+	return f, nil
+}
+
+func openChunkContent(chunks []chunkFile, enc Encryption, a *database.EnvironmentArtifact, requireTagged bool) (*Content, error) {
 	c := &Content{name: chunks[0].abs}
 	var off int64
 	for _, ch := range chunks {
 		if ch.size <= 0 {
 			continue
 		}
-		f, err := openEncryptionFileReader(ch.abs, enc)
+		if ch.invalidTag {
+			_ = c.Close()
+			return nil, errors.New("artifact chunk failed authentication")
+		}
+		f, err := openFinalContentFile(ch.abs, enc, openOptions{id: chunkIdentity(a.EnvironmentID, a.ID, ch.seq), requireBound: a.Encryption == encryptionScheme}, requireTagged)
 		if err != nil {
 			_ = c.Close()
 			return nil, err
@@ -1170,7 +1177,9 @@ func (s *Store) Verify(a *database.EnvironmentArtifact) (content *Content, sha s
 		return nil, "", 0, err
 	}
 	h := sha256.New()
-	size, err = io.Copy(h, content)
+	// Raw read: Verify reports the observed digest even when it differs from the
+	// row, so it must bypass the fail-closed gate that Read/ReadAt enforce.
+	size, err = io.Copy(h, io.NewSectionReader(rawContent{content}, 0, content.Size()))
 	if err != nil {
 		_ = content.Close()
 		return nil, "", size, err
@@ -1211,12 +1220,41 @@ func safeSegment(v string) string {
 	return v
 }
 
-func objectPath(envID, sum string) string {
-	prefix := "00"
-	if len(sum) >= 2 {
-		prefix = sum[:2]
+func (s *Store) objectPath(envID, sum string) string {
+	if s.enc.Enabled() {
+		return filepath.ToSlash(filepath.Join(safeSegment(envID), objectsDir, "enc", objectPrefix(sum), sum))
 	}
-	return filepath.ToSlash(filepath.Join(safeSegment(envID), objectsDir, prefix, sum))
+	return objectPath(envID, sum)
+}
+
+func objectPrefix(sum string) string {
+	if len(sum) >= 2 {
+		return sum[:2]
+	}
+	return "00"
+}
+
+func objectPath(envID, sum string) string {
+	return filepath.ToSlash(filepath.Join(safeSegment(envID), objectsDir, objectPrefix(sum), sum))
+}
+
+// trailerMagicPresent reports whether the authenticated trailer bytes exist at
+// the end of the file. A sealed flag without these bytes is an interrupted
+// write; the bytes present with a failed MAC are corruption.
+func trailerMagicPresent(path string, storedSize int64) bool {
+	if storedSize < int64(encryptionTagLen) {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	tail := make([]byte, len(encryptionTrailer))
+	if _, err := f.ReadAt(tail, storedSize-int64(encryptionTagLen)); err != nil {
+		return false
+	}
+	return string(tail) == encryptionTrailer
 }
 
 func hashFile(path string) (string, error) {
@@ -1248,8 +1286,8 @@ func readHead(path string, n int) ([]byte, error) {
 
 // readArtifactHead returns a plaintext prefix whether the file is encrypted or
 // legacy plaintext. Classification must never inspect ciphertext.
-func (s *Store) readArtifactHead(path string, n int) ([]byte, error) {
-	r, err := openEncryptionFileReader(path, s.enc)
+func (s *Store) readArtifactHead(path string, n int, o openOptions) ([]byte, error) {
+	r, err := openEncryptionFileReaderMode(path, s.enc, o)
 	if err != nil {
 		return nil, err
 	}
