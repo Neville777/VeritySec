@@ -246,6 +246,7 @@ func (h *AgentHandler) resumeRunWithExecutor(c *gin.Context, execute acceptedRun
 	ctx = h.tasks.BindProcessScope(ctx, prep.ConversationID, task.RunID)
 	ctx = mcp.WithMCPConversationID(ctx, prep.ConversationID)
 	ctx = mcp.WithMCPParticipantID(ctx, prep.ParticipantID)
+	ctx = mcp.WithMCPActingParticipantID(ctx, prep.ActingParticipantID)
 	ctx = mcp.WithToolRunRegistry(ctx, h.tasks)
 	ctx = mcp.WithEinoExecuteRunRegistry(ctx, h.tasks)
 

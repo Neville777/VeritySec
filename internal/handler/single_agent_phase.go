@@ -76,6 +76,7 @@ func (h *AgentHandler) runEinoSingleTurn(
 		if st.Escalated && st.Prep != nil {
 			// The re-run is a different phase/role: it gets its own participant workspace id (or none).
 			rctx = mcp.WithMCPParticipantID(rctx, st.Prep.ParticipantID)
+			rctx = mcp.WithMCPActingParticipantID(rctx, st.Prep.ActingParticipantID)
 		}
 		return multiagent.RunEinoSingleChatModelAgent(rctx, runCfg, &runCfg.MultiAgent, h.agent, h.db, h.logger,
 			conversationID, h.conversationProjectID(conversationID), message, history, st.Tools, progress, reasoningClient, sessionBlock)
@@ -141,6 +142,7 @@ func (h *AgentHandler) applyEscalatedAuthor(st *singleTurnRole) {
 	if err := h.db.SetMessageAuthorRole(prep.AssistantMessageID, displayRole(st.Name)); err != nil && h.logger != nil {
 		h.logger.Warn("failed to update the author role after escalation", zap.String("messageId", prep.AssistantMessageID), zap.Error(err))
 	}
+	prep.ActingParticipantID = h.db.MessageParticipantID(prep.AssistantMessageID)
 	if !st.Profile.DisableFrameworkTools {
 		prep.ParticipantID = h.db.MessageParticipantID(prep.AssistantMessageID)
 	}

@@ -116,6 +116,7 @@ func (h *AgentHandler) submitAgentRunWithExecutor(c *gin.Context, multi bool, ex
 	ctx = h.tasks.BindProcessScope(ctx, prep.ConversationID, task.RunID)
 	ctx = mcp.WithMCPConversationID(ctx, prep.ConversationID)
 	ctx = mcp.WithMCPParticipantID(ctx, prep.ParticipantID)
+	ctx = mcp.WithMCPActingParticipantID(ctx, prep.ActingParticipantID)
 	ctx = mcp.WithToolRunRegistry(ctx, h.tasks)
 	ctx = mcp.WithEinoExecuteRunRegistry(ctx, h.tasks)
 	h.asyncWorkers.Add(1)

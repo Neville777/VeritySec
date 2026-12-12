@@ -3505,6 +3505,13 @@ function handleStreamEvent(event, progressElement, progressId,
             } catch (e) {}
             break;
         }
+        case 'delegation_requested':
+        case 'delegation_pending_approval':
+        case 'delegation_started':
+        case 'delegation_result': {
+            if (window.VeritySecDelegationUI) window.VeritySecDelegationUI.handleStreamEvent(event.type, event.data || {});
+            break;
+        }
         case 'hitl_resumed': {
             hitlPendingInterruptTracker.remove(event.data && event.data.interruptId);
             hitlPendingInterruptTracker.ready = true;
@@ -4740,6 +4747,9 @@ function buildInlineHitlApprovalHtml(data, opts) {
             </div>
             <p class="hitl-codex-explainer">${escapeHtml(explanation)}</p>
         `;
+    }
+    if (window.VeritySecDelegationUI && window.VeritySecDelegationUI.isDelegationHitl(data)) {
+        return toolHeading + window.VeritySecDelegationUI.buildHitlHtml(data, buildHitlCountdownHtml(data));
     }
     const pendingStatus = allowEdit
         ? tr('hitl.waitingHumanReview', 'Awaiting manual review')

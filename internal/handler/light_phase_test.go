@@ -431,9 +431,37 @@ func TestEscalationUpdatesAuthorRoleAndGivesRerunItsParticipantWorkspace(t *test
 		if !framework && prep.ParticipantID != "" {
 			t.Fatalf("role without framework tools must not get a workspace id, got %q", prep.ParticipantID)
 		}
+		// The ACTING participant is independent of file tools: it must follow the escalated turn either way.
+		if prep.ActingParticipantID == "" || prep.ActingParticipantID != a.ParticipantID {
+			t.Fatalf("acting participant id after escalation = %q, want %q (framework=%v)", prep.ActingParticipantID, a.ParticipantID, framework)
+		}
 		parts, err := f.db.ListParticipants(prep.ConversationID)
 		if err != nil || len(parts) != 1 || parts[0].RoleName != "inv-role" {
 			t.Fatalf("participants = %+v err=%v (role_name follows the last role used)", parts, err)
 		}
+	}
+}
+
+// Regression: delegation denied every request from a role without framework tools because it read the
+// FILE-workspace participant id (empty for such roles). The acting participant must be set whenever the turn has an
+// assistant author, whatever the role's file tools.
+func TestActingParticipantIsSetForRolesWithoutFrameworkTools(t *testing.T) {
+	f := newPhaseFixture(t)
+	inv := f.cfg.Roles["inv-role"]
+	inv.DisableFrameworkTools = true
+	f.cfg.Roles["inv-role"] = inv
+	prep := f.prepare(ChatRequest{Message: "review the environment", Role: "inv-role", AIChannelID: "light"}, "eino_agent")
+	if prep.Phase != database.AgentPhaseInvestigation {
+		t.Fatalf("an explicit role must start in the investigation phase, got %q", prep.Phase)
+	}
+	if prep.ParticipantID != "" {
+		t.Fatalf("no framework tools means no file workspace id, got %q", prep.ParticipantID)
+	}
+	a := f.h.authorForMessage(prep.AssistantMessageID)
+	if a == nil || a.ParticipantID == "" {
+		t.Fatalf("assistant author missing: %+v", a)
+	}
+	if prep.ActingParticipantID != a.ParticipantID {
+		t.Fatalf("acting participant id = %q, want the author's %q", prep.ActingParticipantID, a.ParticipantID)
 	}
 }

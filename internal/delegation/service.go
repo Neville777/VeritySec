@@ -191,7 +191,7 @@ func (s *Service) Delegate(ctx context.Context, args Args) *Outcome {
 	if err != nil || env == nil {
 		return &Outcome{Status: database.DelegationDenied, Code: CodeNotPermitted, Message: "this conversation is not attached to an environment"}
 	}
-	pid := strings.TrimSpace(mcp.MCPParticipantIDFromContext(ctx))
+	pid := strings.TrimSpace(mcp.MCPActingParticipantIDFromContext(ctx))
 	turnKey, msgID := "", ""
 	if turn != nil {
 		turnKey, msgID = turn.Key, turn.MessageID
@@ -511,7 +511,7 @@ func (s *Service) staleReason(ctx context.Context, p authctx.Principal, convID, 
 		return "limits: " + dn.Code
 	}
 	budget := s.baseBudget(envID, cfg)
-	requester, _ := s.DB.GetParticipant(mcp.MCPParticipantIDFromContext(ctx))
+	requester, _ := s.DB.GetParticipant(mcp.MCPActingParticipantIDFromContext(ctx))
 	policy := cfg.Policy(requester != nil && sameProvider(requester.Provider, t.Provider))
 	if requestDigest(args.Objective, *t, ev, perms, budget, s.policyVersion(envID, cfg, policy)) != digest {
 		return "target, evidence, limits or policy"

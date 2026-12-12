@@ -124,7 +124,7 @@ func (f *fx) ctx(opts ...func(*Turn)) context.Context {
 	p := authctx.NewPrincipal("u1", "user", database.RBACScopeAll, map[string]bool{"chat:write": true})
 	ctx := authctx.WithPrincipal(context.Background(), p)
 	ctx = mcp.WithMCPConversationID(ctx, f.conv)
-	ctx = mcp.WithMCPParticipantID(ctx, f.req.ID)
+	ctx = mcp.WithMCPActingParticipantID(ctx, f.req.ID)
 	turn := Turn{Key: "turn-1", MessageID: "", Emit: func(e, m string, d interface{}) {
 		f.events = append(f.events, e)
 		if mm, ok := d.(map[string]interface{}); ok {

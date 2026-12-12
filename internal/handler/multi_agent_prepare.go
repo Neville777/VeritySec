@@ -41,6 +41,8 @@ type multiAgentPrepared struct {
 	// path of the run (private workspace, spill, sandbox). Empty for light-phase turns, roles without framework tools
 	// and runs where no participant could be resolved: those keep the shared legacy layout.
 	ParticipantID string
+	// ActingParticipantID is the participant serving this turn regardless of role or phase (delegation uses it).
+	ActingParticipantID string
 }
 
 func chatRequestAgentMode(req *ChatRequest, source string) string {
@@ -377,6 +379,7 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 	assistantMsg, aerr := h.db.AddMessage(conversationID, "assistant", "Processing...", nil)
 	var assistantMessageID string
 	var participantID string
+	var actingParticipantID string
 	if aerr != nil {
 		h.logger.Warn("failed to create assistant message placeholder", zap.Error(aerr))
 	} else if assistantMsg != nil {
@@ -385,8 +388,11 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		if turnChan.ID != "" || turnChan.Model != "" {
 			if part, perr := h.db.AssignAssistantAuthor(assistantMessageID, conversationID, curParticipant); perr != nil {
 				h.logger.Warn("failed to record assistant message author", zap.String("messageId", assistantMessageID), zap.Error(perr))
-			} else if part != nil && phase != database.AgentPhaseLight && !roleProfile.DisableFrameworkTools {
-				participantID = part.ID
+			} else if part != nil {
+				actingParticipantID = part.ID
+				if phase != database.AgentPhaseLight && !roleProfile.DisableFrameworkTools {
+					participantID = part.ID
+				}
 			}
 		}
 		if retry != nil {
@@ -420,6 +426,7 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		Channel:            turnChan,
 		RetryOfMessageID:   retryOfID(retry),
 		ParticipantID:      participantID,
+		ActingParticipantID: actingParticipantID,
 	}, nil
 }
 

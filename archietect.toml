@@ -161,3 +161,11 @@ because = "Delegation sends evidence and context to another model, possibly anot
 rejected = ["Storing delegation only as a tool call in the message trace", "Letting the model supply budget or permission arguments", "Treating a delegate's answer as verified evidence", "Auto-approving cross-provider delegation"]
 links = ["delegations", "internal/database/schemas/application.sql"]
 proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "delegation-card-approval-and-unverified-contribution-ui"
+decision = "A delegation is shown as its own card, visually distinct from a chat message, with the requesting and target participants, the task, the evidence shared and with which provider, a status stepper (text and icons, never colour alone), cost and tokens, an Inspect view of the exact context sent and returned, and a Cancel action only while pending or running. The approval prompt for a delegation names the data egress, the target model and provider, the objective and the evidence, with 'Approve and send' and 'Reject'. A policy denial is labelled 'Not allowed' with the reason and 'Nothing was sent', never 'Rejected', which is reserved for the user's own decision. The delegate's answer is a separate bubble marked 'Unverified contribution'."
+because = "A delegation sends evidence and context to another model, possibly another provider, so the user must see exactly what would leave and decide explicitly; the card, approval wording and Inspect view make the decision and its outcome auditable from the conversation itself. Distinguishing the user's rejection from a policy denial avoids implying the user declined something the server blocked. Marking the contribution unverified keeps a model's claim from being mistaken for evidence."
+rejected = ["Rendering a delegation as an ordinary assistant message", "Labelling a policy denial 'Rejected'", "Showing a delegate's answer without an unverified marker", "Colour-only status or participant indication"]
+links = ["web/static/css/style.css", "web/templates/index.html", "web/static/i18n/en-US.json", "web/static/i18n/ru-RU.json", "web/static/i18n/ar-SA.json"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"

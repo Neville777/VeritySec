@@ -266,3 +266,28 @@ func IsCompletedToolName(ctx context.Context, toolName string) (executionID stri
 	}
 	return "", false
 }
+
+type mcpActingParticipantIDCtxKey struct{}
+
+// WithMCPActingParticipantID injects the AI participant (conversation_participants.id) that is acting in this run,
+// whatever its role or phase. Unlike WithMCPParticipantID (which scopes FILE paths and is only set for runs that have
+// file tools), this identifies WHO is acting, for authorization-sensitive features such as delegation.
+func WithMCPActingParticipantID(ctx context.Context, participantID string) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	id := strings.TrimSpace(participantID)
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, mcpActingParticipantIDCtxKey{}, id)
+}
+
+// MCPActingParticipantIDFromContext returns the acting participant id ("" when none).
+func MCPActingParticipantIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(mcpActingParticipantIDCtxKey{}).(string)
+	return v
+}

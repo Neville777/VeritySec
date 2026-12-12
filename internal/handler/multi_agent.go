@@ -255,6 +255,7 @@ func (h *AgentHandler) MultiAgentLoopStream(c *gin.Context) {
 		}
 		taskCtxLoop := mcp.WithMCPConversationID(taskCtx, conversationID)
 		taskCtxLoop = mcp.WithMCPParticipantID(taskCtxLoop, prep.ParticipantID)
+		taskCtxLoop = mcp.WithMCPActingParticipantID(taskCtxLoop, prep.ActingParticipantID)
 		taskCtxLoop = mcp.WithToolRunRegistry(taskCtxLoop, h.tasks)
 		taskCtxLoop = mcp.WithEinoExecuteRunRegistry(taskCtxLoop, h.tasks)
 		taskCtxLoop = multiagent.WithAgentRuntimeCancelRegistrar(taskCtxLoop, func(cancel func(error) bool) func() {
@@ -510,6 +511,7 @@ func (h *AgentHandler) MultiAgentLoop(c *gin.Context) {
 	taskCtx = h.tasks.BindProcessScope(taskCtx, prep.ConversationID, jsonTask.RunID)
 	taskCtx = mcp.WithMCPConversationID(taskCtx, prep.ConversationID)
 	taskCtx = mcp.WithMCPParticipantID(taskCtx, prep.ParticipantID)
+	taskCtx = mcp.WithMCPActingParticipantID(taskCtx, prep.ActingParticipantID)
 	taskCtx = mcp.WithToolRunRegistry(taskCtx, h.tasks)
 	taskCtx = mcp.WithEinoExecuteRunRegistry(taskCtx, h.tasks)
 	jsonTaskStatus := "failed"

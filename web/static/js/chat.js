@@ -6783,6 +6783,9 @@ async function loadConversation(conversationId) {
             if (currentConversationId === conversationId && typeof window.restoreHitlInlineForConversation === 'function') {
                 await window.restoreHitlInlineForConversation(conversationId);
             }
+            if (currentConversationId === conversationId && window.VeritySecDelegationUI) {
+                window.VeritySecDelegationUI.loadForConversation(conversationId, conversation);
+            }
             if (
                 window.VeritySecChatScroll &&
                 typeof window.VeritySecChatScroll.settleConversationRestoreToBottom === 'function'
