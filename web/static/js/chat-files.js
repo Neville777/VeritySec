@@ -2362,8 +2362,10 @@ if (_origLoadChatFilesPage) {
 
 async function refreshChatFilesBadge() {
     if (typeof apiFetch === 'undefined') return;
+    var convId = (typeof currentConversationId !== 'undefined' && currentConversationId) ? currentConversationId : '';
+    if (!convId) { updateChatFilesBadge(0); return; }
     try {
-        var res = await apiFetch('/api/chat-uploads?pageSize=1');
+        var res = await apiFetch('/api/chat-uploads?pageSize=1&conversation=' + encodeURIComponent(convId) + '&source=upload');
         if (!res || !res.ok) return;
         var data = await res.json();
         updateChatFilesBadge(data.total || 0);
@@ -2374,3 +2376,15 @@ setInterval(refreshChatFilesBadge, 60000);
 document.addEventListener('DOMContentLoaded', function() {
     setTimeout(refreshChatFilesBadge, 2000);
 });
+
+var _chatFilesBadgeLastConv = '';
+(function hookConversationSwitch() {
+    setInterval(function() {
+        var cid = (typeof currentConversationId !== 'undefined' && currentConversationId) ? String(currentConversationId) : '';
+        if (cid !== _chatFilesBadgeLastConv) {
+            _chatFilesBadgeLastConv = cid;
+            _fvLastKnownCount = -1;
+            refreshChatFilesBadge();
+        }
+    }, 500);
+})();
