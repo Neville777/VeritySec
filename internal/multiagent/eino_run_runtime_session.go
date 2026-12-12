@@ -409,6 +409,7 @@ func (s *einoRunRuntimeSession) initResultRuntime(emptyHint string, snapshotMCPI
 		AssistantOutput:  assistantOutput,
 		SnapshotMCPIDs:   snapshotMCPIDs,
 		ModelFacingTrace: func() []adk.Message { return modelFacingTraceSnapshot(s.args) },
+		Producer:         runProducerFromArgs(s.args),
 	})
 	s.streamErrorHandler = newEinoStreamErrorHandler(
 		s.ctx,

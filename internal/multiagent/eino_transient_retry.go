@@ -34,6 +34,10 @@ func isEinoTransientRunError(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	// A provider policy refusal is a decision, not an outage: never retried and never failed over to another model.
+	if IsProviderRefusal(err) {
+		return false
+	}
 	if errors.Is(err, adk.ErrExceedMaxRetries) {
 		return false
 	}

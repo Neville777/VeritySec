@@ -12,6 +12,8 @@ type ModelCallInfo struct {
 	Model     string
 	Provider  string
 	ChannelID string
+	// MessageID is the assistant message the call is attributed to (empty = unknown).
+	MessageID string
 }
 
 // ModelCallUsageSink receives the token usage of every model call, in order, within a run, plus
@@ -30,7 +32,7 @@ func RecordModelCall(db *database.DB, ai config.AIConfig, conversationID string,
 	}
 	cc := ai.CostForCall(info.Model, pu, pc, pcached, providerCost)
 	err := db.RecordModelCallUsageFull(conversationID, callIndex, usage, manifestJSON, database.ModelCallRecord{
-		Model: info.Model, Provider: info.Provider, ChannelID: info.ChannelID,
+		Model: info.Model, Provider: info.Provider, ChannelID: info.ChannelID, MessageID: info.MessageID,
 		CostUSD: cc.USD, CostSource: cc.Source,
 		InputRate: cc.InputRate, OutputRate: cc.OutputRate, CachedRate: cc.CachedRate,
 	})

@@ -151,3 +151,50 @@ func TestFromRunResultDoesNotReusePreviousFinalizationStatusAsRunStatus(t *testi
 		t.Fatalf("second decision should ignore previous result status after pending cleanup: decision=%+v result=%+v", second, result)
 	}
 }
+
+func TestDecideRefusalIsTerminalAndNeverVerified(t *testing.T) {
+	d := Decide(nil, Input{
+		Response: "refusal notice text", Refusal: NewRefusal("cyber", "blocked"), MCPExecutionIDs: []string{"e1"},
+		RequireExecutionEvidence: false,
+	})
+	if d.Status != StatusRefused || d.CompletionReason != ReasonProviderPolicyRefusal {
+		t.Fatalf("status/reason = %q/%q", d.Status, d.CompletionReason)
+	}
+	if d.Finalized || d.Finalizable || d.EvidenceVerified {
+		t.Fatalf("a refusal must never be finalized or verified: %+v", d)
+	}
+	if d.CompletionStatus() != CompletionRefused {
+		t.Fatalf("completionStatus = %q", d.CompletionStatus())
+	}
+	if d.Refusal == nil || d.Refusal.Reason != "provider_policy_refusal" || *d.Refusal.Category != "cyber" || *d.Refusal.Explanation != "blocked" {
+		t.Fatalf("refusal = %+v", d.Refusal)
+	}
+	p := ResponsePayload(d, nil)
+	if p["completionStatus"] != CompletionRefused || p["refusal"] == nil || p["finalized"] != false || p["evidenceVerified"] != false {
+		t.Fatalf("payload = %+v", p)
+	}
+}
+
+func TestCompletionStatusMapping(t *testing.T) {
+	cases := map[string]Decision{
+		CompletionCompleted:  {Status: StatusCompleted, Finalizable: true},
+		CompletionIncomplete: {Status: StatusInProgress},
+		CompletionFailed:     {Status: StatusFailed},
+		CompletionCancelled:  {Status: StatusCancelled},
+	}
+	for want, d := range cases {
+		if got := d.CompletionStatus(); got != want {
+			t.Errorf("%+v -> %q, want %q", d, got, want)
+		}
+	}
+	if (Decision{Status: StatusBlocked}).CompletionStatus() != CompletionIncomplete {
+		t.Error("blocked must be incomplete")
+	}
+}
+
+func TestNewRefusalEmptyFieldsAreNull(t *testing.T) {
+	r := NewRefusal("", "  ")
+	if r.Category != nil || r.Explanation != nil {
+		t.Fatalf("%+v", r)
+	}
+}

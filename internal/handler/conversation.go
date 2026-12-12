@@ -37,6 +37,7 @@ type ConversationHandler struct {
 	taskStopper ConversationTaskStopper
 	taskState   ConversationTaskStateProvider
 	escalator   *escalation.Escalator // light -> investigation decisions (start_investigation.go)
+	catalog     *ChannelCatalog      // channel catalog for switch candidates (model_switch.go)
 }
 
 // SetAudit wires platform audit logging.

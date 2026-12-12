@@ -73,7 +73,7 @@ func (h *AgentHandler) submitAgentRunWithExecutor(c *gin.Context, multi bool, ex
 		return
 	}
 	if _, _, err := h.configForAIChannel(req.AIChannelID); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+		c.JSON(400, turnErrorBody(err, err.Error()))
 		return
 	}
 	if id := strings.TrimSpace(req.ConversationID); id != "" {
@@ -93,7 +93,7 @@ func (h *AgentHandler) submitAgentRunWithExecutor(c *gin.Context, multi bool, ex
 	prep, err := h.prepareMultiAgentSession(&req, c, source)
 	if err != nil {
 		code, msg := multiAgentHTTPErrorStatus(err)
-		c.JSON(code, gin.H{"error": msg})
+		c.JSON(code, turnErrorBody(err, msg))
 		return
 	}
 	base, cancel := context.WithCancelCause(detachedAgentContext(c.Request.Context()))

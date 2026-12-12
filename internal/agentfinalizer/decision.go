@@ -15,6 +15,8 @@ const (
 	StatusFailed       = "failed"
 	StatusCancelled    = "cancelled"
 	StatusAwaitingHITL = "awaiting_hitl"
+	// StatusRefused: the provider refused the turn on policy grounds (typed refusal). It is never a verified answer.
+	StatusRefused = "refused"
 
 	ReasonVerified        = "verified"
 	ReasonPendingTools    = "pending_tool_executions"
@@ -24,7 +26,37 @@ const (
 	ReasonCancelled       = "cancelled"
 	ReasonMissingEvidence = "missing_execution_evidence"
 	ReasonAnnouncedWork   = "announced_work_not_done"
+	// ReasonProviderPolicyRefusal: the provider ended the turn with a policy refusal.
+	ReasonProviderPolicyRefusal = "provider_policy_refusal"
 )
+
+// Completion statuses exposed to clients (messages[].completionStatus and the SSE response payload).
+const (
+	CompletionCompleted  = "completed"
+	CompletionRefused    = "refused"
+	CompletionFailed     = "failed"
+	CompletionIncomplete = "incomplete"
+	CompletionCancelled  = "cancelled"
+)
+
+// Refusal is the provider's reason for refusing a turn.
+type Refusal struct {
+	Reason      string  `json:"reason"`
+	Category    *string `json:"category"`
+	Explanation *string `json:"explanation"`
+}
+
+// NewRefusal builds a provider_policy_refusal; empty strings become null.
+func NewRefusal(category, explanation string) *Refusal {
+	r := &Refusal{Reason: ReasonProviderPolicyRefusal}
+	if c := strings.TrimSpace(category); c != "" {
+		r.Category = &c
+	}
+	if e := strings.TrimSpace(explanation); e != "" {
+		r.Explanation = &e
+	}
+	return r
+}
 
 // Decision is the single contract that may promote an agent run to a final
 // user-facing answer. Natural-language assistant text is only a candidate until
@@ -44,6 +76,25 @@ type Decision struct {
 	ConversationID       string   `json:"conversationId,omitempty"`
 	AssistantMessageID   string   `json:"messageId,omitempty"`
 	CandidateResponseLen int      `json:"candidateResponseLen,omitempty"`
+	Refusal              *Refusal `json:"refusal,omitempty"`
+}
+
+// CompletionStatus maps the decision onto the client-facing completion status.
+func (d Decision) CompletionStatus() string {
+	switch d.Status {
+	case StatusCompleted:
+		if d.Finalizable {
+			return CompletionCompleted
+		}
+		return CompletionIncomplete
+	case StatusRefused:
+		return CompletionRefused
+	case StatusFailed:
+		return CompletionFailed
+	case StatusCancelled:
+		return CompletionCancelled
+	}
+	return CompletionIncomplete
 }
 
 type Input struct {
@@ -56,6 +107,9 @@ type Input struct {
 	CompletionReason         string
 	AwaitingHITL             bool
 	RequireExecutionEvidence bool
+	// Refusal is set when the run ended with a typed provider policy refusal. The decision is then terminal and
+	// never finalized: no verified claim, no evidence verification.
+	Refusal *Refusal
 }
 
 func FromRunResult(db *database.DB, result *multiagent.RunResult, in Input) Decision {
@@ -102,6 +156,16 @@ func Decide(db *database.DB, in Input) Decision {
 		CandidateResponseLen: len([]rune(text)),
 	}
 
+	if in.Refusal != nil {
+		d.Status = StatusRefused
+		d.CompletionReason = ReasonProviderPolicyRefusal
+		d.Finalizable = false
+		d.Finalized = false
+		d.EvidenceVerified = false
+		d.Refusal = in.Refusal
+		d.MissingChecks = append(d.MissingChecks, "the provider refused this request on policy grounds; the user must choose another model to continue")
+		return d
+	}
 	if in.AwaitingHITL {
 		d.Status = StatusAwaitingHITL
 		d.CompletionReason = ReasonAwaitingHITL
@@ -174,6 +238,10 @@ func ResponsePayload(d Decision, extra map[string]interface{}) map[string]interf
 		"pendingExecutionIds": d.PendingExecutionIDs,
 		"pendingToolRuns":     d.PendingToolRuns,
 		"missingChecks":       d.MissingChecks,
+		"completionStatus":    d.CompletionStatus(),
+	}
+	if d.Refusal != nil {
+		out["refusal"] = d.Refusal
 	}
 	if d.ConversationID != "" {
 		out["conversationId"] = d.ConversationID

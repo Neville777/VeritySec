@@ -18,6 +18,8 @@ type einoRunResultBuilderConfig struct {
 	AssistantOutput  *einoAssistantOutputAccumulator
 	SnapshotMCPIDs   func() []string
 	ModelFacingTrace func() []adk.Message
+	// Producer (agent.Producer.String()) labels the assistant messages written during this run in the persisted trace.
+	Producer string
 }
 
 type einoRunResultBuilder struct {
@@ -29,7 +31,12 @@ func newEinoRunResultBuilder(cfg einoRunResultBuilderConfig) *einoRunResultBuild
 }
 
 func (b *einoRunResultBuilder) BuildPartial(runErr error) (*RunResult, error) {
-	if b == nil || b.cfg.RunMessages == nil || !b.cfg.RunMessages.HasNewMessages() {
+	if b == nil || b.cfg.RunMessages == nil {
+		return nil, runErr
+	}
+	// A provider refusal usually arrives on the first model call, before any new message exists. The model-facing
+	// trace (history + the user message) is still needed so the user turn is kept for the next run.
+	if !b.cfg.RunMessages.HasNewMessages() && !IsProviderRefusal(runErr) {
 		return nil, runErr
 	}
 	return b.build(true), runErr
@@ -57,6 +64,7 @@ func (b *einoRunResultBuilder) build(partial bool) *RunResult {
 	if b.cfg.ModelFacingTrace != nil {
 		modelFacing = b.cfg.ModelFacingTrace()
 	}
+	tagAssistantProducer(modelFacing, b.cfg.Producer)
 	var ids []string
 	if b.cfg.SnapshotMCPIDs != nil {
 		ids = b.cfg.SnapshotMCPIDs()
@@ -289,4 +297,25 @@ func einoParseExitFinalResultArguments(arguments string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// tagAssistantProducer labels every assistant message that has no producer yet with the model of this run.
+// Replayed history messages already carry their original producer (or "unknown"), so only messages written
+// during this run receive the label.
+func tagAssistantProducer(msgs []adk.Message, producer string) {
+	if producer == "" {
+		return
+	}
+	for _, m := range msgs {
+		if m == nil || m.Role != schema.Assistant {
+			continue
+		}
+		if existing, _ := m.Extra[agent.TraceProducerKey].(string); existing != "" {
+			continue
+		}
+		if m.Extra == nil {
+			m.Extra = make(map[string]any, 1)
+		}
+		m.Extra[agent.TraceProducerKey] = producer
+	}
 }

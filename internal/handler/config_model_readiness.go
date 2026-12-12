@@ -90,3 +90,24 @@ func (h *ConfigHandler) GetModelReadiness(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, checker.Check(ctx, cfg, opts))
 }
+
+// CachedCompatibility implements ModelReadinessSource: the fresh cached compatibility verdict of a channel for the
+// single-agent workload. It never contacts a provider; ok is false when nothing fresh is cached.
+func (h *ConfigHandler) CachedCompatibility(ctx context.Context, channelID string) (modelready.CheckResult, bool) {
+	h.mu.RLock()
+	checker := h.readiness
+	builder := h.workloadBuilder
+	cfg, id, found := h.config.ResolveAIChannel(channelID)
+	h.mu.RUnlock()
+	if !found || checker == nil || builder == nil {
+		return modelready.CheckResult{}, false
+	}
+	cfg.APIKey = config.ExpandEnv(cfg.APIKey)
+	cfg.BaseURL = config.ExpandEnv(cfg.BaseURL)
+	cfg.Model = config.ExpandEnv(cfg.Model)
+	w, err := builder(ctx, "single")
+	if err != nil || w == nil {
+		return modelready.CheckResult{}, false
+	}
+	return checker.CachedCompatibility(cfg, id, w)
+}

@@ -195,7 +195,7 @@ func (h *AgentHandler) resumeRunWithExecutor(c *gin.Context, execute acceptedRun
 	prep, err := h.prepareMultiAgentSession(&chatReq, c, source)
 	if err != nil {
 		code, msg := multiAgentHTTPErrorStatus(err)
-		c.JSON(code, gin.H{"error": msg})
+		c.JSON(code, turnErrorBody(err, msg))
 		return
 	}
 	base, cancel := context.WithCancelCause(detachedAgentContext(c.Request.Context()))

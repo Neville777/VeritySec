@@ -21,6 +21,7 @@ import (
 	"veritysec/internal/authctx"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
+	"veritysec/internal/llm"
 	"veritysec/internal/escalation"
 	"veritysec/internal/mcp/builtin"
 	"veritysec/internal/multiagent"
@@ -206,6 +207,7 @@ type AgentHandler struct {
 	auditLLM                 *openai.Client
 	audit                    *audit.Service
 	byokHandler              *BYOKHandler
+	catalog                  *ChannelCatalog // channel lookup/permission/readiness for model switching (model_switch.go)
 }
 
 // SetAudit wires platform audit logging.
@@ -410,13 +412,15 @@ type ChatFinalizationRequest struct {
 
 // ChatRequest is a chat request
 type ChatRequest struct {
-	Message              string                  `json:"message" binding:"required"`
+	Message              string                  `json:"message" binding:"required_without=RetryOfMessageID"`
 	ConversationID       string                  `json:"conversationId,omitempty"`
 	ProjectID            string                  `json:"projectId,omitempty"` // project bound to a new conversation (optional; if unspecified, config.project.default_project_id）
 	Role                 string                  `json:"role,omitempty"`      // role name
 	Attachments          []ChatAttachment        `json:"attachments,omitempty"`
 	WebShellConnectionID string                  `json:"webshellConnectionId,omitempty"` // WebShell management - AI assistant: currently selected connection ID; only webshell_* tools are used
 	AIChannelID          string                  `json:"aiChannelId,omitempty"`          // session-level AI channel; if empty, ai.default_channel
+	// RetryOfMessageID is the ASSISTANT message whose turn is redone on the channel named by AIChannelID (single-agent endpoints only).
+	RetryOfMessageID string `json:"retryOfMessageId,omitempty"`
 	Hitl                 *HITLRequest            `json:"hitl,omitempty"`
 	Reasoning            *ChatReasoningRequest   `json:"reasoning,omitempty"`
 	Finalization         ChatFinalizationRequest `json:"finalization,omitempty"`
@@ -428,13 +432,14 @@ func (h *AgentHandler) configForAIChannel(channelID string) (*config.Config, str
 	if h == nil || h.config == nil {
 		return nil, "", fmt.Errorf("server configuration not loaded")
 	}
-	oa, resolvedID, ok := h.config.ResolveAIChannel(channelID)
-	if !ok {
-		return nil, resolvedID, fmt.Errorf("AI channel does not exist: %s", resolvedID)
+	// An unknown non-empty channel id is an error; it never silently falls back to the default channel.
+	tc, terr := h.channelCatalogOrDefault().Lookup(channelID)
+	if terr != nil {
+		return nil, strings.TrimSpace(channelID), terr
 	}
 	cfgCopy := *h.config
-	cfgCopy.OpenAI = oa
-	return &cfgCopy, resolvedID, nil
+	cfgCopy.OpenAI = tc.Config
+	return &cfgCopy, tc.ID, nil
 }
 
 func (h *AgentHandler) applyBYOKOverride(cfg *config.Config, c *gin.Context) {
@@ -2575,6 +2580,7 @@ func (h *AgentHandler) loadHistoryFromAgentTrace(conversationID string) ([]agent
 		}
 	}
 
+	agentMessages = dropRefusalDisplayMessages(agentMessages)
 	if len(agentMessages) == 0 {
 		return nil, fmt.Errorf("messages parsed from agent trace are empty")
 	}
@@ -2603,6 +2609,10 @@ func dbMessagesToAgentChatMessages(msgs []database.Message) []agent.ChatMessage 
 	out := make([]agent.ChatMessage, 0, len(msgs))
 	for i := range msgs {
 		m := msgs[i]
+		// Refused, superseded and other excluded assistant messages are display-only: never model context.
+		if m.Role == "assistant" && (m.ExcludedFromContext || m.CompletionStatus == database.CompletionRefused || llm.IsRefusalDisplayText(m.Content)) {
+			continue
+		}
 		out = append(out, agent.ChatMessage{
 			Role:             m.Role,
 			Content:          m.Content,

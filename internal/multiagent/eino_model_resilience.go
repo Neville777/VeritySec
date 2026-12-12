@@ -389,6 +389,7 @@ func newEinoAgenticModelFailoverConfig(
 			mu.Lock()
 			cached := cache[ch.id]
 			mu.Unlock()
+			runAttributionFrom(ctx).noteFailover(ModelCallInfo{Model: ch.cfg.Model, Provider: ch.cfg.Provider, ChannelID: ch.id})
 			if cached != nil {
 				emitEinoModelFailoverEvent(progress, conversationID, orchestration, scope, ch.id, ch.cfg.Model, failoverCtx.FailoverAttempt)
 				if logger != nil {
@@ -408,6 +409,7 @@ func newEinoAgenticModelFailoverConfig(
 			mu.Lock()
 			cache[ch.id] = m
 			mu.Unlock()
+			runAttributionFrom(ctx).noteFailover(ModelCallInfo{Model: ch.cfg.Model, Provider: ch.cfg.Provider, ChannelID: ch.id})
 			emitEinoModelFailoverEvent(progress, conversationID, orchestration, scope, ch.id, ch.cfg.Model, failoverCtx.FailoverAttempt)
 			if logger != nil {
 				logger.Warn("eino native agentic model failover",

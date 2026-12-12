@@ -432,8 +432,37 @@ CREATE TABLE messages (
     updated_at DATETIME NOT NULL,
     reasoning_content TEXT,
     reasoning_signature TEXT,
+    channel_id TEXT,
+    provider TEXT,
+    model TEXT,
+    participant_id TEXT,
+    completion_status TEXT,
+    refusal_json TEXT,
+    excluded_from_context INTEGER NOT NULL DEFAULT 0,
+    retry_of_message_id TEXT,
+    superseded_by TEXT,
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 );
+
+-- One row per (conversation, channel, model) that has written an assistant message. color_index is assigned
+-- incrementally per conversation (0,1,2,...) when the participant first appears and never changes.
+CREATE TABLE conversation_participants (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL DEFAULT '',
+    channel_name TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    role_name TEXT NOT NULL DEFAULT '',
+    color_index INTEGER NOT NULL DEFAULT 0,
+    first_seen_at DATETIME NOT NULL,
+    last_seen_at DATETIME NOT NULL,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (conversation_id, channel_id, model),
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_conversation_participants_conversation ON conversation_participants(conversation_id);
 
 CREATE TABLE model_token_usage (
     id TEXT PRIMARY KEY,

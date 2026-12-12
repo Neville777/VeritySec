@@ -91,6 +91,7 @@ func newEinoRunEventDrain(cfg einoRunEventDrainConfig) *einoRunEventDrain {
 	stdoutSuppressor := newEinoExecuteStdoutSuppressor()
 	usage := newEinoRunUsageAccumulator(cfg.ConversationID)
 	usage.info = ModelCallInfo{Model: cfg.ModelName, Provider: cfg.ProviderName, ChannelID: cfg.ChannelID}
+	usage.attr = runAttributionFrom(cfg.Context)
 	usage.costSlot = runCostSlotFrom(cfg.Context)
 	usage.budgetCommit = runBudgetCommitFrom(cfg.Context)
 	toolResultEmitter := newEinoToolResultProgressEmitter(einoToolResultProgressEmitterConfig{

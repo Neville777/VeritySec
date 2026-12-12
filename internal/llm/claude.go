@@ -2,6 +2,8 @@ package llm
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -96,8 +98,10 @@ func (m *claudeRefusalDetector) Generate(ctx context.Context, input []*schema.Ag
 	if err != nil {
 		return nil, err
 	}
-	if agenticOutputIsEmpty(out) {
-		return synthesizeRefusalMessage(), nil
+	// Only the provider's own stop_reason == "refusal" is a refusal. An empty result is NOT converted into one:
+	// it stays an empty output so the normal empty-response handling (retry/continue) applies.
+	if ref, ok := RefusalFromMessage(out); ok {
+		return nil, ref
 	}
 	return out, nil
 }
@@ -110,23 +114,20 @@ func (m *claudeRefusalDetector) Stream(ctx context.Context, input []*schema.Agen
 	sr, sw := schema.Pipe[*schema.AgenticMessage](1)
 	go func() {
 		defer sw.Close()
-		hasContent := false
+		defer stream.Close()
 		for {
 			chunk, recvErr := stream.Recv()
 			if recvErr != nil {
-				if !hasContent {
-					msg := synthesizeRefusalMessage()
-					sw.Send(msg, nil)
+				if errors.Is(recvErr, io.EOF) {
+					return
 				}
+				// Network errors, timeouts and unexpected EOFs are ordinary errors with their own error kind.
+				sw.Send(nil, recvErr)
 				return
 			}
-			if chunk != nil && !hasContent {
-				for _, block := range chunk.ContentBlocks {
-					if block != nil {
-						hasContent = true
-						break
-					}
-				}
+			if ref, ok := RefusalFromMessage(chunk); ok {
+				sw.Send(nil, ref)
+				return
 			}
 			if sw.Send(chunk, nil) {
 				return
@@ -136,15 +137,59 @@ func (m *claudeRefusalDetector) Stream(ctx context.Context, input []*schema.Agen
 	return sr, nil
 }
 
-func synthesizeRefusalMessage() *schema.AgenticMessage {
-	return &schema.AgenticMessage{
-		Role: schema.AgenticRoleTypeAssistant,
-		ContentBlocks: []*schema.ContentBlock{
-			schema.NewContentBlock(&schema.AssistantGenText{
-				Text: anthropicRefusalMessage,
-			}),
-		},
+// RefusalError is returned (typed) when the provider ended the turn with stop_reason == "refusal". It is a
+// policy decision of the provider, not an outage: it must never be retried, failed over or routed to another
+// model automatically. The user decides whether another model should take the turn.
+type RefusalError struct {
+	Category    string
+	Explanation string
+}
+
+func (e *RefusalError) Error() string {
+	if e == nil {
+		return "provider policy refusal"
 	}
+	msg := "the provider refused this request on policy grounds (stop_reason=refusal)"
+	if e.Category != "" {
+		msg += " category=" + e.Category
+	}
+	return msg
+}
+
+// AsRefusal reports whether err is (or wraps) a provider policy refusal.
+func AsRefusal(err error) (*RefusalError, bool) {
+	var ref *RefusalError
+	if errors.As(err, &ref) && ref != nil {
+		return ref, true
+	}
+	return nil, false
+}
+
+// RefusalFromMessage returns the typed refusal carried by a message whose Anthropic stop_reason is "refusal".
+func RefusalFromMessage(msg *schema.AgenticMessage) (*RefusalError, bool) {
+	if msg == nil || msg.ResponseMeta == nil || msg.ResponseMeta.ClaudeExtension == nil {
+		return nil, false
+	}
+	ext := msg.ResponseMeta.ClaudeExtension
+	if ext.StopReason != "refusal" {
+		return nil, false
+	}
+	ref := &RefusalError{}
+	if ext.StopDetails != nil {
+		ref.Category = strings.TrimSpace(ext.StopDetails.Category)
+		ref.Explanation = strings.TrimSpace(ext.StopDetails.Explanation)
+	}
+	return ref, true
+}
+
+// RefusalUserMessage is the explanatory text shown in the assistant bubble of a refused turn. It is display
+// text only and is never part of the model-facing history.
+func RefusalUserMessage(ref *RefusalError) string {
+	msg := anthropicRefusalMessage
+	if ref != nil && ref.Explanation != "" {
+		msg += "\n\nProvider explanation: " + ref.Explanation
+	}
+	return msg
 }
 
 // ensureThinkingBlockBinding injects thinking.block_binding into extraFields
@@ -162,29 +207,16 @@ func ensureThinkingBlockBinding(fields map[string]any) map[string]any {
 	return fields
 }
 
-func agenticOutputIsEmpty(msg *schema.AgenticMessage) bool {
-	if msg == nil {
-		return true
-	}
-	for _, block := range msg.ContentBlocks {
-		if block != nil {
-			return false
-		}
-	}
-	return true
+// IsRefusalMessage reports whether msg is a raw message whose stop_reason is "refusal".
+func IsRefusalMessage(msg *schema.AgenticMessage) bool {
+	_, ok := RefusalFromMessage(msg)
+	return ok
 }
 
-// IsRefusalMessage reports whether msg is an Anthropic safety refusal: either the
-// synthesized refusal notice produced by the refusal detector, or a raw message whose
-// stop_reason is "refusal". Callers use it to tell a policy block from an outage.
-func IsRefusalMessage(msg *schema.AgenticMessage) bool {
-	if msg == nil {
-		return false
-	}
-	if msg.ResponseMeta != nil && msg.ResponseMeta.ClaudeExtension != nil &&
-		msg.ResponseMeta.ClaudeExtension.StopReason == "refusal" {
-		return true
-	}
-	text, _ := AgenticText(msg)
-	return text == anthropicRefusalMessage
+// IsRefusalDisplayText reports whether text is (or starts with) the user-facing refusal notice, including the
+// notice stored by older versions as an ordinary assistant answer. Such text is display-only and must never be
+// replayed to a model as its own words.
+func IsRefusalDisplayText(text string) bool {
+	const prefix = "⚠ The AI model's safety filter blocked this request."
+	return strings.HasPrefix(strings.TrimSpace(text), prefix)
 }

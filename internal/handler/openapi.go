@@ -35,6 +35,39 @@ func (h *OpenAPIHandler) GetOpenAPISpec(c *gin.Context) {
 		scheme = "https"
 	}
 
+	authorSchema := map[string]interface{}{
+		"type":        "object",
+		"nullable":    true,
+		"description": "Who wrote an assistant message (participant of the conversation). Omitted for user messages and legacy rows.",
+		"properties": map[string]interface{}{
+			"participantId": map[string]interface{}{"type": "string"},
+			"channelId":     map[string]interface{}{"type": "string"},
+			"channelName":   map[string]interface{}{"type": "string"},
+			"provider":      map[string]interface{}{"type": "string"},
+			"model":         map[string]interface{}{"type": "string"},
+			"roleName":      map[string]interface{}{"type": "string"},
+			"colorIndex":    map[string]interface{}{"type": "integer", "description": "Stable per-conversation colour index (0,1,2,...); map it modulo a palette"},
+		},
+	}
+	refusalSchema := map[string]interface{}{
+		"type":        "object",
+		"nullable":    true,
+		"description": "Set when the provider refused the turn on policy grounds. The refusal text is never replayed to a model.",
+		"properties": map[string]interface{}{
+			"reason":      map[string]interface{}{"type": "string", "enum": []string{"provider_policy_refusal"}},
+			"category":    map[string]interface{}{"type": "string", "nullable": true},
+			"explanation": map[string]interface{}{"type": "string", "nullable": true},
+		},
+	}
+	completionStatusSchema := map[string]interface{}{
+		"type":        "string",
+		"description": "How the assistant turn ended (absent on legacy rows)",
+		"enum":        []string{"completed", "refused", "failed", "incomplete", "cancelled"},
+	}
+	switchRequestProps := map[string]interface{}{
+		"aiChannelId":      map[string]interface{}{"type": "string", "description": "AI channel for this turn. Empty = default channel; an unknown id is rejected with code unknown_ai_channel (it never falls back to the default). Required when retryOfMessageId is set (and then `message` may be omitted)."},
+		"retryOfMessageId": map[string]interface{}{"type": "string", "description": "ID of the LAST ASSISTANT message whose turn is redone on aiChannelId (single-agent endpoints only; the multi-agent endpoints return 400 retry_not_supported). The existing user message is reused, a new assistant message is created with retryOfMessageId set and, once it completes, the old one gets supersededBy and stays visible but excluded from model context. Only the user may start a retry; a refusal is never routed around automatically. Errors are JSON {error, code}: unknown_ai_channel (400), channel_not_permitted (403), provider_policy_restricted (409), channel_unavailable (409), retry_target_invalid (400/404), conversation_busy (409); all are returned before any write."},
+	}
 	finalizationRequestSchema := map[string]interface{}{
 		"type":        "object",
 		"description": "Final reply delivery policy. The backend does not infer execution intent from natural language; execution entry points must explicitly declare whether completed tool evidence is required.",
@@ -112,6 +145,10 @@ func (h *OpenAPIHandler) GetOpenAPISpec(c *gin.Context) {
 							"type":        "string",
 							"description": "Assistant message ID (returned by some endpoints)",
 						},
+						"author":           authorSchema,
+						"completionStatus": completionStatusSchema,
+						"refusal":          refusalSchema,
+						"retryOfMessageId": map[string]interface{}{"type": "string", "description": "Set when this turn is a retry of another assistant message"},
 						"mcpExecutionIds": map[string]interface{}{
 							"type":        "array",
 							"description": "MCP tool execution IDs associated with this turn",
@@ -132,7 +169,7 @@ func (h *OpenAPIHandler) GetOpenAPISpec(c *gin.Context) {
 						"status": map[string]interface{}{
 							"type":        "string",
 							"description": "Finalization status",
-							"enum":        []string{"completed", "in_progress", "blocked", "failed", "cancelled", "awaiting_hitl"},
+							"enum":        []string{"completed", "in_progress", "blocked", "failed", "cancelled", "awaiting_hitl", "refused"},
 						},
 						"completionReason": map[string]interface{}{
 							"type":        "string",
@@ -253,6 +290,15 @@ func (h *OpenAPIHandler) GetOpenAPISpec(c *gin.Context) {
 							"format":      "date-time",
 							"description": "Creation time",
 						},
+						"author":           authorSchema,
+						"completionStatus": completionStatusSchema,
+						"refusal":          refusalSchema,
+						"excludedFromContext": map[string]interface{}{
+							"type":        "boolean",
+							"description": "True when the message is display-only and never part of the model-facing context (refused or superseded turns)",
+						},
+						"retryOfMessageId": map[string]interface{}{"type": "string", "nullable": true, "description": "Set on the NEW assistant message created by a retry"},
+						"supersededBy":     map[string]interface{}{"type": "string", "nullable": true, "description": "Set on the OLD assistant message after a successful retry"},
 					},
 				},
 				"ConversationResults": map[string]interface{}{
@@ -1494,6 +1540,84 @@ func (h *OpenAPIHandler) GetOpenAPISpec(c *gin.Context) {
 					},
 				},
 			},
+			"/api/conversations/{id}/participants": map[string]interface{}{
+				"get": map[string]interface{}{
+					"tags":        []string{"Conversation management"},
+					"summary":     "List the models that wrote in a conversation",
+					"description": "A participant is unique per (conversation, channelId, model). colorIndex is assigned incrementally per conversation starting at 0 and never changes.",
+					"operationId": "getConversationParticipants",
+					"parameters":  []map[string]interface{}{{"name": "id", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}},
+					"responses": map[string]interface{}{
+						"200": map[string]interface{}{
+							"description": "Participants in colour order",
+							"content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{
+								"type": "object",
+								"properties": map[string]interface{}{"participants": map[string]interface{}{
+									"type": "array",
+									"items": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+										"id":           map[string]interface{}{"type": "string"},
+										"channelId":    map[string]interface{}{"type": "string"},
+										"channelName":  map[string]interface{}{"type": "string"},
+										"provider":     map[string]interface{}{"type": "string"},
+										"model":        map[string]interface{}{"type": "string"},
+										"roleName":     map[string]interface{}{"type": "string"},
+										"colorIndex":   map[string]interface{}{"type": "integer"},
+										"firstSeenAt":  map[string]interface{}{"type": "string", "format": "date-time"},
+										"lastSeenAt":   map[string]interface{}{"type": "string", "format": "date-time"},
+										"messageCount": map[string]interface{}{"type": "integer"},
+									}},
+								}},
+							}}},
+						},
+						"401": map[string]interface{}{"description": "Unauthorized"},
+						"404": map[string]interface{}{"description": "Conversation not found"},
+					},
+				},
+			},
+			"/api/conversations/{id}/switch-candidates": map[string]interface{}{
+				"get": map[string]interface{}{
+					"tags":        []string{"Conversation management"},
+					"summary":     "List the models the user may switch this conversation to",
+					"description": "Only channels the user may use are returned. Readiness comes ONLY from the model-readiness cache (a provider is never called). blockedReason is set (provider_policy_restricted, no_api_key, channel_not_permitted) when a switch would be refused. A refusal is never routed around automatically: the user picks the model and retries via POST /api/eino-agent(/stream) with retryOfMessageId + aiChannelId, or continues via POST /api/messages/{id}/continue with aiChannelId.",
+					"operationId": "getConversationSwitchCandidates",
+					"parameters":  []map[string]interface{}{{"name": "id", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}},
+					"responses": map[string]interface{}{
+						"200": map[string]interface{}{
+							"description": "Current model and candidates",
+							"content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{
+								"type": "object",
+								"properties": map[string]interface{}{
+									"current": map[string]interface{}{"type": "object", "nullable": true, "properties": map[string]interface{}{
+										"channelId": map[string]interface{}{"type": "string"}, "model": map[string]interface{}{"type": "string"}}},
+									"candidates": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+										"channelId":   map[string]interface{}{"type": "string"},
+										"channelName": map[string]interface{}{"type": "string"},
+										"provider":    map[string]interface{}{"type": "string"},
+										"model":       map[string]interface{}{"type": "string"},
+										"isCurrent":   map[string]interface{}{"type": "boolean"},
+										"isDefault":   map[string]interface{}{"type": "boolean"},
+										"readiness": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+											"overall":   map[string]interface{}{"type": "string", "enum": []string{"ready", "degraded", "unavailable", "policy_restricted", "unverified", "not_checked"}},
+											"reason":    map[string]interface{}{"type": "string", "nullable": true},
+											"checkedAt": map[string]interface{}{"type": "string", "nullable": true},
+										}},
+										"pricing": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+											"priceKnown":          map[string]interface{}{"type": "boolean"},
+											"free":                map[string]interface{}{"type": "boolean"},
+											"inputUsdPerMillion":  map[string]interface{}{"type": "number", "nullable": true},
+											"outputUsdPerMillion": map[string]interface{}{"type": "number", "nullable": true},
+										}},
+										"roleAfterSwitch": map[string]interface{}{"type": "string", "description": "The conversation's persisted role; a switch never changes it"},
+										"blockedReason":   map[string]interface{}{"type": "string", "nullable": true},
+									}}},
+								},
+							}}},
+						},
+						"401": map[string]interface{}{"description": "Unauthorized"},
+						"404": map[string]interface{}{"description": "Conversation not found"},
+					},
+				},
+			},
 			"/api/conversations/{id}/project": map[string]interface{}{
 				"put": map[string]interface{}{
 					"tags":        []string{"Conversation management"},
@@ -1580,6 +1704,8 @@ func (h *OpenAPIHandler) GetOpenAPISpec(c *gin.Context) {
 										"role":                 map[string]interface{}{"type": "string"},
 										"webshellConnectionId": map[string]interface{}{"type": "string"},
 										"finalization":         finalizationRequestSchema,
+										"aiChannelId":          switchRequestProps["aiChannelId"],
+										"retryOfMessageId":     switchRequestProps["retryOfMessageId"],
 									},
 									"required": []string{"message"},
 								},
@@ -1619,6 +1745,8 @@ func (h *OpenAPIHandler) GetOpenAPISpec(c *gin.Context) {
 										"role":                 map[string]interface{}{"type": "string"},
 										"webshellConnectionId": map[string]interface{}{"type": "string"},
 										"finalization":         finalizationRequestSchema,
+										"aiChannelId":          switchRequestProps["aiChannelId"],
+										"retryOfMessageId":     switchRequestProps["retryOfMessageId"],
 									},
 									"required": []string{"message"},
 								},

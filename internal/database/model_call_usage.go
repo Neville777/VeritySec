@@ -44,7 +44,7 @@ func (db *DB) ensureModelCallUsage() error {
 		if err == nil {
 			err = db.ensureModelCallUsageColumn("provider")
 		}
-		for _, col := range []struct{ n, t string }{{"channel_id", "TEXT"}, {"cost_source", "TEXT"}, {"rate_input_usd_per_million", "REAL"}, {"rate_output_usd_per_million", "REAL"}, {"rate_cached_usd_per_million", "REAL"}} {
+		for _, col := range []struct{ n, t string }{{"channel_id", "TEXT"}, {"message_id", "TEXT"}, {"cost_source", "TEXT"}, {"rate_input_usd_per_million", "REAL"}, {"rate_output_usd_per_million", "REAL"}, {"rate_cached_usd_per_million", "REAL"}} {
 			if err == nil {
 				err = db.ensureModelCallUsageColumnType(col.n, col.t)
 			}
@@ -135,10 +135,12 @@ func (db *DB) RecordModelCallUsageCost(conversationID string, callIndex int, usa
 // so later price edits never change history.
 type ModelCallRecord struct {
 	Model, Provider, ChannelID string
-	CostUSD                    *float64
-	CostSource                 string // provider | computed | free | unpriced ("" = legacy/unknown)
-	InputRate, OutputRate      float64
-	CachedRate                 float64
+	// MessageID is the assistant message the call belongs to (empty = unknown; stored as NULL).
+	MessageID             string
+	CostUSD               *float64
+	CostSource            string // provider | computed | free | unpriced ("" = legacy/unknown)
+	InputRate, OutputRate float64
+	CachedRate            float64
 }
 
 // RecordModelCallUsageFull stores one call with its serving model/provider/channel and its call-time cost.
@@ -158,10 +160,10 @@ func (db *DB) RecordModelCallUsageFull(conversationID string, callIndex int, usa
 	cached.Valid = true
 	_, err := db.Exec(`INSERT INTO model_call_usage
 		(conversation_id, call_index, prompt_tokens, completion_tokens, cached_tokens, total_tokens, created_at, manifest_json, cost_usd, model, provider, channel_id, cost_source,
-		rate_input_usd_per_million, rate_output_usd_per_million, rate_cached_usd_per_million)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rate_input_usd_per_million, rate_output_usd_per_million, rate_cached_usd_per_million, message_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		conversationID, callIndex, usage.PromptTokens, usage.CompletionTokens, cached.Int64, total, time.Now(), nullIfEmpty(manifestJSON), rec.CostUSD,
 		nullIfEmpty(strings.TrimSpace(rec.Model)), nullIfEmpty(strings.TrimSpace(rec.Provider)), nullIfEmpty(strings.TrimSpace(rec.ChannelID)),
-		nullIfEmpty(rec.CostSource), rec.InputRate, rec.OutputRate, rec.CachedRate)
+		nullIfEmpty(rec.CostSource), rec.InputRate, rec.OutputRate, rec.CachedRate, nullIfEmpty(strings.TrimSpace(rec.MessageID)))
 	return err
 }

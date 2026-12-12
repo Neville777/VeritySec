@@ -29,6 +29,10 @@ func (h *AgentHandler) agentSessionContextBlock(conversationID string) string {
 	if rb := resumeSystemBlock(conversationID); rb != "" {
 		parts = append(parts, rb)
 	}
+	// One-shot: present only for the first run after the serving model changed (see turn_retry.go).
+	if hb := takeHandoverBrief(conversationID); hb != "" {
+		parts = append(parts, hb)
+	}
 	if ib := investigationContextBlock(h.db, conversationID); ib != "" {
 		parts = append(parts, ib)
 	}

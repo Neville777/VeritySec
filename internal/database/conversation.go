@@ -45,6 +45,13 @@ type Message struct {
 	ProcessDetails     []map[string]interface{} `json:"processDetails,omitempty"`
 	CreatedAt          time.Time                `json:"createdAt"`
 	UpdatedAt          time.Time                `json:"updatedAt"`
+	// Assistant-message authorship and outcome (omitted for user messages and legacy rows).
+	Author              *MessageAuthor  `json:"author,omitempty"`
+	CompletionStatus    string          `json:"completionStatus,omitempty"`
+	Refusal             *MessageRefusal `json:"refusal,omitempty"`
+	ExcludedFromContext bool            `json:"excludedFromContext,omitempty"`
+	RetryOfMessageID    string          `json:"retryOfMessageId,omitempty"`
+	SupersededBy        string          `json:"supersededBy,omitempty"`
 }
 
 // CreateConversation creates a new conversation
@@ -1096,6 +1103,7 @@ func (db *DB) GetMessages(conversationID string) ([]Message, error) {
 		messages = append(messages, msg)
 	}
 
+	db.attachMessageMeta(conversationID, messages)
 	return messages, nil
 }
 
@@ -1152,6 +1160,7 @@ func (db *DB) GetMessagesLite(conversationID string) ([]Message, error) {
 		messages = append(messages, msg)
 	}
 
+	db.attachMessageMeta(conversationID, messages)
 	return messages, nil
 }
 

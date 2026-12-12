@@ -72,6 +72,11 @@ func (h *AgentHandler) continueMessageWithExecutor(c *gin.Context, execute accep
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
+	// Optional body: {"aiChannelId": "..."} continues the stopped reply on another channel the user chose.
+	var continueBody struct {
+		AIChannelID string `json:"aiChannelId"`
+	}
+	_ = c.ShouldBindJSON(&continueBody)
 	messageID := strings.TrimSpace(c.Param("id"))
 	if !h.db.UserCanAccessMessage(session.UserID, session.ScopeFor("chat:write"), messageID) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "message not found"})
@@ -133,6 +138,7 @@ func (h *AgentHandler) continueMessageWithExecutor(c *gin.Context, execute accep
 		ConversationID: conversationID,
 		Role:           conv.RoleName,
 		Orchestration:  conv.AgentMode,
+		AIChannelID:    strings.TrimSpace(continueBody.AIChannelID),
 	}
 	source := "eino_agent_continue"
 	if multi {
@@ -141,7 +147,7 @@ func (h *AgentHandler) continueMessageWithExecutor(c *gin.Context, execute accep
 	prep, err := h.prepareMultiAgentSession(&chatReq, c, source)
 	if err != nil {
 		code, msg := multiAgentHTTPErrorStatus(err)
-		c.JSON(code, gin.H{"error": msg})
+		c.JSON(code, turnErrorBody(err, msg))
 		return
 	}
 	base, cancel := context.WithCancelCause(detachedAgentContext(c.Request.Context()))

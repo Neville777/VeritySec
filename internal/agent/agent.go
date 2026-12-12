@@ -141,6 +141,9 @@ type ChatMessage struct {
 	// ModelFacingTrace is runtime-only metadata: true means Content was already the exact
 	// payload seen at the model boundary and must be restored byte-for-byte.
 	ModelFacingTrace bool `json:"-"`
+	// Producer identifies the provider/channel/model that wrote an assistant message (see history_provenance.go).
+	// Runtime-only: restored from the trace's extra metadata, never sent to a provider.
+	Producer string `json:"-"`
 	// Internal provenance is restored from trusted trace metadata, never from
 	// message text. Keep it out of provider request JSON.
 	SummarizationKind         string   `json:"-"`

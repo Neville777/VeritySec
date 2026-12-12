@@ -90,6 +90,7 @@ func (h *AgentHandler) persistFinalizationDecision(
 		return
 	}
 	_ = h.db.AddProcessDetail(assistantMessageID, conversationID, "finalization_check", finalizationCheckMessage(decision), decision)
+	defer h.recordCompletionOutcome(assistantMessageID, decision)
 	if decision.Finalizable {
 		if err := h.db.UpdateAssistantMessageFinalize(assistantMessageID, decision.FinalText, mcpExecutionIDs, reasoningContent); err != nil && h.logger != nil {
 			h.logger.Warn("failed to update final assistant message", zap.Error(err), zap.String("conversationId", conversationID), zap.String("agentMode", agentMode))
@@ -137,6 +138,7 @@ func (h *AgentHandler) finalizeCandidateForDeliveryWithPolicy(
 		decision.FinalText = appendRunSummary(h.db, conversationID, assistantMessageID, mcpExecutionIDs, decision.FinalText)
 	}
 	_ = h.db.AddProcessDetail(assistantMessageID, conversationID, "finalization_check", finalizationCheckMessage(decision), decision)
+	defer h.recordCompletionOutcome(assistantMessageID, decision)
 	if decision.Finalizable {
 		if err := h.db.UpdateAssistantMessageFinalize(assistantMessageID, decision.FinalText, mcpExecutionIDs, reasoningContent); err != nil && h.logger != nil {
 			h.logger.Warn("failed to update final assistant message", zap.Error(err), zap.String("conversationId", conversationID), zap.String("agentMode", agentMode))
@@ -155,7 +157,7 @@ func finalizationCheckMessage(d agentfinalizer.Decision) string {
 }
 
 func finalizationBlockedMessage(d agentfinalizer.Decision) string {
-	if d.CompletionReason == "workflow_rejected" && strings.TrimSpace(d.FinalText) != "" {
+	if (d.CompletionReason == "workflow_rejected" || d.Status == agentfinalizer.StatusRefused) && strings.TrimSpace(d.FinalText) != "" {
 		return d.FinalText
 	}
 	parts := []string{"The task has not yet met the final reply conditions; no success conclusion is generated for now."}

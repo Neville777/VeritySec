@@ -112,6 +112,9 @@ func (h *AgentHandler) MultiAgentLoopStream(c *gin.Context) {
 	defer releaseAdmission()
 	prep, err := h.prepareMultiAgentSession(&req, c, "multi_agent_stream")
 	if err != nil {
+		if respondTypedTurnError(c, err, &req) {
+			return
+		}
 		sendEvent("error", err.Error(), nil)
 		sendEvent("done", "", nil)
 		return
@@ -482,7 +485,7 @@ func (h *AgentHandler) MultiAgentLoop(c *gin.Context) {
 	prep, err := h.prepareMultiAgentSession(&req, c, "multi_agent")
 	if err != nil {
 		status, msg := multiAgentHTTPErrorStatus(err)
-		c.JSON(status, gin.H{"error": msg})
+		c.JSON(status, turnErrorBody(err, msg))
 		return
 	}
 	h.activateHITLForConversation(prep.ConversationID, req.Hitl)
@@ -575,6 +578,10 @@ func formatInterruptContinueUserMessage(note string) string {
 
 func multiAgentHTTPErrorStatus(err error) (int, string) {
 	msg := err.Error()
+	var te *TurnError
+	if errors.As(err, &te) && te.Status > 0 {
+		return te.Status, te.Message
+	}
 	switch {
 	case errors.Is(err, ErrTaskAlreadyRunning):
 		return http.StatusConflict, msg

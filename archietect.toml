@@ -137,3 +137,11 @@ because = "A single cost cell showed KSh only when a rate was set and USD otherw
 rejected = ["One combined cost cell that hides USD when a KSh rate exists", "Showing a silent $0.00 for unpriced models", "Hard-coding provider colours or colour-only state"]
 links = ["web/static/css/style.css", "web/static/css/veritysec-identity.css", "web/templates/index.html", "web/static/i18n/en-US.json", "web/static/i18n/ru-RU.json", "web/static/i18n/ar-SA.json"]
 proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "conversation-participants-identify-ai-authors"
+decision = "conversation_participants records each AI participant of a conversation (channel, provider, model, role, a stable colour index, first/last seen, message count), unique per (conversation, channel, model). Assistant messages carry their author, completion status, refusal and supersession fields, so a conversation can have several AI participants in one shared timeline and a refused or redone turn stays on record."
+because = "Messages recorded nothing about who wrote them and the channel was not persisted anywhere, so a model switch left no trace, a provider refusal was stored as a verified answer and replayed to the next model as its own words, and costs could not be attributed per participant. A participant is neither a user (RBAC), a channel (provider, model and key) nor a role (prompt and allowlist): it is one model instance operating in one conversation, so it needs its own record. Authorization stays server-side and model-agnostic; recording an author grants nothing."
+rejected = ["Storing only a model name string on each message", "Treating channels or roles as participants", "Silently routing a refusal to another provider", "Replaying a refusal into the next model's history"]
+links = ["conversation_participants", "messages", "internal/database/schemas/application.sql"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"

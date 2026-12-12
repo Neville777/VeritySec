@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"veritysec/internal/llm"
+
 	"github.com/cloudwego/eino/adk"
 )
 
@@ -46,6 +48,20 @@ func (h *einoRunErrorHandler) Handle(runErr error) error {
 			return h.nativeCancelFallback()
 		}
 		return context.Canceled
+	}
+	if ref, ok := ProviderRefusal(runErr); ok {
+		// A policy refusal is not a system error: record it with its reason, never retry or route around it.
+		h.flushPending(runErr)
+		if h.progress != nil {
+			h.progress("provider_refusal", llm.RefusalUserMessage(ref), map[string]interface{}{
+				"conversationId": h.conversationID,
+				"source":         "eino",
+				"reason":         "provider_policy_refusal",
+				"category":       ref.Category,
+				"explanation":    ref.Explanation,
+			})
+		}
+		return runErr
 	}
 	if errors.Is(runErr, context.DeadlineExceeded) {
 		h.flushPending(runErr)

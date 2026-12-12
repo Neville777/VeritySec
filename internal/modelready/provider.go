@@ -55,6 +55,9 @@ func providerCompleter(hc *http.Client, logger *zap.Logger) Completer {
 				schema.SystemAgenticMessage(req.System),
 				schema.UserAgenticMessage(req.User),
 			}, opts...)
+			if _, refused := llm.AsRefusal(err); refused {
+				return Outcome{Refused: true}, nil
+			}
 			if err != nil {
 				return Outcome{}, err
 			}

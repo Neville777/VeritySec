@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"github.com/gin-gonic/gin"
 	"net/http"
 	"strings"
@@ -16,12 +17,14 @@ func (h *AgentHandler) runSingleJSON(taskCtx, baseCtx context.Context, cancelWit
 	})
 
 	if h.config == nil {
+		h.failPlaceholder(prep.ConversationID, prep.AssistantMessageID, "server configuration not loaded")
 		respond(http.StatusInternalServerError, gin.H{"error": "server configuration not loaded"})
 		return
 	}
 	runCfg, _, err := h.configForAIChannel(req.AIChannelID)
 	if err != nil {
-		respond(http.StatusBadRequest, gin.H{"error": err.Error()})
+		h.failPlaceholder(prep.ConversationID, prep.AssistantMessageID, err.Error())
+		respond(http.StatusBadRequest, turnErrorBody(err, err.Error()))
 		return
 	}
 	h.applyBYOKOverrideForUser(runCfg, prep.OwnerUserID)
@@ -37,6 +40,9 @@ func (h *AgentHandler) runSingleJSON(taskCtx, baseCtx context.Context, cancelWit
 	var announcedWorkNudgeAttempt int
 	var decision agentfinalizer.Decision
 	var autoCancelledPendingExecutionIDs []string
+	// Attributes every model call to this assistant message and records the model that actually served it.
+	attr := &multiagent.RunAttribution{MessageID: prep.AssistantMessageID}
+	taskCtx = multiagent.WithRunAttribution(taskCtx, attr)
 	for {
 		result, runErr = h.runEinoSingleTurn(
 			taskCtx,
@@ -49,11 +55,26 @@ func (h *AgentHandler) runSingleJSON(taskCtx, baseCtx context.Context, cancelWit
 			chatReasoningToClientIntent(req.Reasoning),
 		)
 		if runErr != nil {
+			h.markEngagementStageOnRunEnd(prep.ConversationID, prep.AssistantMessageID, "", runErr)
+			// A typed provider refusal is a terminal outcome of the turn, recorded with its reason; the user decides
+			// whether another model takes over. It is never retried or routed around.
+			if ref, refused := multiagent.ProviderRefusal(runErr); refused && !errors.Is(context.Cause(baseCtx), ErrTaskCancelled) {
+				if result == nil {
+					result = &multiagent.RunResult{}
+				}
+				result.Response, result.LastAgentTraceOutput = "", ""
+				decision = h.refusalDecision(prep.ConversationID, prep.AssistantMessageID, "eino_single", ref, result.MCPExecutionIDs)
+				break
+			}
 			if shouldPersistEinoAgentTraceAfterRunError(baseCtx) {
 				h.persistEinoAgentTraceForResume(prep.ConversationID, result)
 			}
-			h.markEngagementStageOnRunEnd(prep.ConversationID, prep.AssistantMessageID, "", runErr)
-			respond(http.StatusInternalServerError, gin.H{"error": runErr.Error()})
+			h.failPlaceholder(prep.ConversationID, prep.AssistantMessageID, "Execution failed: "+multiagent.EinoClientRunErrorMessage(runErr))
+			body := gin.H{"error": runErr.Error(), "author": h.authorPayload(prep.AssistantMessageID), "assistantMessageId": prep.AssistantMessageID}
+			for k, v := range failurePayload(runErr) {
+				body[k] = v
+			}
+			respond(http.StatusInternalServerError, body)
 			return
 		}
 		mw := &h.config.MultiAgent.EinoMiddleware
@@ -77,6 +98,7 @@ func (h *AgentHandler) runSingleJSON(taskCtx, baseCtx context.Context, cancelWit
 		break
 	}
 
+	h.syncServedAuthor(prep, attr)
 	h.persistFinalizationDecision(prep.ConversationID, prep.AssistantMessageID, "eino_single", result.MCPExecutionIDs, multiagent.AggregatedReasoningFromTraceJSON(result.LastAgentTraceInput), decision)
 	if result.LastAgentTraceInput != "" || result.LastAgentTraceOutput != "" {
 		_ = h.db.SaveAgentTrace(prep.ConversationID, result.LastAgentTraceInput, result.LastAgentTraceOutput)
@@ -91,7 +113,9 @@ func (h *AgentHandler) runSingleJSON(taskCtx, baseCtx context.Context, cancelWit
 	if *status == "" {
 		*status = "completed"
 	}
-	respond(http.StatusOK, gin.H{
+	body := gin.H{
+		"author":                           h.authorPayload(prep.AssistantMessageID),
+		"completionStatus":                 decision.CompletionStatus(),
 		"response":                         responseText,
 		"conversationId":                   prep.ConversationID,
 		"mcpExecutionIds":                  result.MCPExecutionIDs,
@@ -106,5 +130,12 @@ func (h *AgentHandler) runSingleJSON(taskCtx, baseCtx context.Context, cancelWit
 		"pendingExecutionIds":              decision.PendingExecutionIDs,
 		"missingChecks":                    decision.MissingChecks,
 		"autoCancelledPendingExecutionIds": autoCancelledPendingExecutionIDs,
-	})
+	}
+	if decision.Refusal != nil {
+		body["refusal"] = decision.Refusal
+	}
+	if prep.RetryOfMessageID != "" {
+		body["retryOfMessageId"] = prep.RetryOfMessageID
+	}
+	respond(http.StatusOK, body)
 }

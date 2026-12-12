@@ -66,6 +66,11 @@ func ParseTraceMessages(traceInputJSON string) ([]ChatMessage, error) {
 		if strings.EqualFold(role, "system") {
 			msg.OriginalUserIntentEntries = traceUserIntentEntries(extra[OriginalUserIntentEntriesKey])
 		}
+		if strings.EqualFold(role, "assistant") {
+			if producer, ok := extra[TraceProducerKey].(string); ok {
+				msg.Producer = strings.TrimSpace(producer)
+			}
+		}
 		if content, ok := msgMap["content"].(string); ok {
 			msg.Content = content
 		}
@@ -280,6 +285,9 @@ func MessagesToTraceJSON(msgs []ChatMessage) (string, error) {
 		}
 		if strings.EqualFold(m.Role, "system") && len(m.OriginalUserIntentEntries) > 0 {
 			extra[OriginalUserIntentEntriesKey] = m.OriginalUserIntentEntries
+		}
+		if strings.EqualFold(m.Role, "assistant") && m.Producer != "" {
+			extra[TraceProducerKey] = m.Producer
 		}
 		if len(extra) > 0 {
 			data["extra"] = extra

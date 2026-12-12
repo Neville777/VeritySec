@@ -756,6 +756,10 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	escalator := configHandler.NewEscalator(db, auditSvc)
 	agentHandler.SetEscalator(escalator)
 	conversationHandler.SetEscalator(escalator)
+	// Model switching: channel lookup, per-user permission and the cached (never probed) readiness verdicts.
+	channelCatalog := handler.NewChannelCatalog(func() *config.Config { return cfg }, configHandler, nil, byokHandler)
+	agentHandler.SetChannelCatalog(channelCatalog)
+	conversationHandler.SetChannelCatalog(channelCatalog)
 	conversationHandler.SetAudit(auditSvc)
 	conversationHandler.SetTaskStopper(agentHandler)
 	conversationHandler.SetTaskStateProvider(agentHandler)
@@ -1433,6 +1437,9 @@ func setupRoutes(
 		protected.GET("/conversations/:id", conversationHandler.GetConversation)
 		protected.GET("/conversations/:id/token-usage", conversationHandler.GetConversationTokenUsageStats)
 		protected.GET("/conversations/:id/plan-tasks", conversationHandler.GetConversationPlanTasks)
+		// Multi-model conversations: who wrote what, and which models the user may switch to (cached readiness only).
+		protected.GET("/conversations/:id/participants", conversationHandler.GetConversationParticipants)
+		protected.GET("/conversations/:id/switch-candidates", conversationHandler.GetSwitchCandidates)
 		protected.GET("/messages/:id/process-details", conversationHandler.GetMessageProcessDetails)
 		protected.POST("/messages/:id/continue", agentHandler.ContinueMessage)
 		protected.GET("/runs/:messageId/workspace", runHandler.GetRunWorkspace)

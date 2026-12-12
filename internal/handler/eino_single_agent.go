@@ -95,6 +95,9 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 	defer releaseAdmission()
 	prep, err := h.prepareMultiAgentSession(&req, c, "eino_agent_stream")
 	if err != nil {
+		if respondTypedTurnError(c, err, &req) {
+			return
+		}
 		sendEvent("error", err.Error(), nil)
 		sendEvent("done", "", nil)
 		return
@@ -114,10 +117,18 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 	}
 
 	if prep.UserMessageID != "" {
-		sendEvent("message_saved", "", map[string]interface{}{
-			"conversationId": conversationID,
-			"userMessageId":  prep.UserMessageID,
-		})
+		saved := map[string]interface{}{
+			"conversationId":     conversationID,
+			"assistantMessageId": assistantMessageID,
+			"author":             h.authorPayload(assistantMessageID),
+		}
+		if prep.RetryOfMessageID != "" {
+			// A retry reuses the existing user message: no new user row exists.
+			saved["retryOfMessageId"] = prep.RetryOfMessageID
+		} else {
+			saved["userMessageId"] = prep.UserMessageID
+		}
+		sendEvent("message_saved", "", saved)
 	}
 	if h.runRoleWorkflowStreamIfBound(c, &req, prep, sendEvent, releaseAdmission) {
 		return
@@ -149,6 +160,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 	if h.config == nil {
 		taskStatus = "failed"
 		h.tasks.UpdateTaskStatus(conversationID, taskStatus)
+		h.failPlaceholder(conversationID, assistantMessageID, "server configuration not loaded")
 		sendEvent("error", "server configuration not loaded", nil)
 		sendEvent("done", "", map[string]interface{}{"conversationId": conversationID})
 		return
@@ -158,6 +170,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 	if err != nil {
 		taskStatus = "failed"
 		h.tasks.UpdateTaskStatus(conversationID, taskStatus)
+		h.failPlaceholder(conversationID, assistantMessageID, err.Error())
 		sendEvent("error", err.Error(), nil)
 		sendEvent("done", "", map[string]interface{}{"conversationId": conversationID})
 		return
@@ -206,6 +219,8 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 	var announcedWorkNudgeAttempt int
 	var decision agentfinalizer.Decision
 	var autoCancelledPendingExecutionIDs []string
+	// Attributes every model call to this assistant message and records the model that actually served it.
+	attr := &multiagent.RunAttribution{MessageID: assistantMessageID}
 
 	for {
 		segmentMainIterationMax := 0
@@ -239,6 +254,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 			rawProgressCallback(eventType, message, data)
 		}
 		taskCtxLoop := mcp.WithMCPConversationID(taskCtx, conversationID)
+		taskCtxLoop = multiagent.WithRunAttribution(taskCtxLoop, attr)
 		taskCtxLoop = mcp.WithToolRunRegistry(taskCtxLoop, h.tasks)
 		taskCtxLoop = mcp.WithEinoExecuteRunRegistry(taskCtxLoop, h.tasks)
 		taskCtxLoop = multiagent.WithAgentRuntimeCancelRegistrar(taskCtxLoop, func(cancel func(error) bool) func() {
@@ -302,6 +318,20 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 			break
 		}
 
+		// A typed provider refusal is a terminal outcome of the turn, not a failure: it is recorded with its reason
+		// and the user decides whether another model should take over. It is never retried or routed around.
+		if ref, refused := multiagent.ProviderRefusal(runErr); refused && !errors.Is(context.Cause(baseCtx), ErrTaskCancelled) {
+			h.markEngagementStageOnRunEnd(conversationID, assistantMessageID, "", runErr)
+			if result == nil {
+				result = &multiagent.RunResult{}
+			}
+			// Keep the user turn (and any work before the refusal) in the trace, but never the refusal text.
+			result.Response, result.LastAgentTraceOutput = "", ""
+			decision = h.refusalDecision(conversationID, assistantMessageID, "eino_single", ref, cumulativeMCPExecutionIDs)
+			timeoutCancel()
+			break
+		}
+
 		cause := context.Cause(baseCtx)
 		if cause == nil {
 			switch {
@@ -349,6 +379,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 			h.markEngagementStageOnRunEnd(conversationID, assistantMessageID, "cancelled", nil)
 			taskStatus = "cancelled"
 			h.tasks.UpdateTaskStatus(conversationID, taskStatus)
+			h.recordFailedOutcome(assistantMessageID, agentfinalizer.CompletionCancelled)
 			cancelMsg := "task was cancelled by the user; subsequent operations have been stopped."
 			if assistantMessageID != "" {
 				if result != nil {
@@ -378,11 +409,14 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 			if assistantMessageID != "" {
 				_, _ = h.db.Exec("UPDATE messages SET content = ?, updated_at = ? WHERE id = ?", timeoutMsg, time.Now(), assistantMessageID)
 				_ = h.db.AddProcessDetail(assistantMessageID, conversationID, "timeout", timeoutMsg, nil)
+				h.recordFailedOutcome(assistantMessageID, agentfinalizer.CompletionFailed)
 			}
 			sendEvent("error", timeoutMsg, map[string]interface{}{
-				"conversationId": conversationID,
-				"messageId":      assistantMessageID,
-				"errorType":      "timeout",
+				"conversationId":   conversationID,
+				"messageId":        assistantMessageID,
+				"errorType":        "timeout",
+				"completionStatus": agentfinalizer.CompletionFailed,
+				"author":           h.authorPayload(assistantMessageID),
 			})
 			sendEvent("done", "", map[string]interface{}{"conversationId": conversationID})
 			timeoutCancel()
@@ -398,8 +432,13 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 		if assistantMessageID != "" {
 			_, _ = h.db.Exec("UPDATE messages SET content = ?, updated_at = ? WHERE id = ?", errMsg, time.Now(), assistantMessageID)
 			_ = h.db.AddProcessDetail(assistantMessageID, conversationID, "error", errMsg, nil)
+			h.recordFailedOutcome(assistantMessageID, agentfinalizer.CompletionFailed)
 		}
 		errData := multiagent.EinoClientRunErrorFields(runErr)
+		for k, v := range failurePayload(runErr) {
+			errData[k] = v
+		}
+		errData["author"] = h.authorPayload(assistantMessageID)
 		errData["conversationId"] = conversationID
 		errData["messageId"] = assistantMessageID
 		errData["error"] = errMsg
@@ -410,6 +449,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 	}
 
 	timeoutCancel()
+	h.syncServedAuthor(prep, attr)
 
 	if decision.CompletionReason == "" {
 		decision = h.decideAgentRunForDeliveryWithPolicy(conversationID, assistantMessageID, "eino_single", result, cumulativeMCPExecutionIDs, requestRequiresExecutionEvidence(&req))
@@ -433,13 +473,18 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 		taskStatus = decision.Status
 		h.tasks.UpdateTaskStatus(conversationID, taskStatus)
 	}
-	sendEvent("response", responseText, finalizationResponsePayload(decision, map[string]interface{}{
+	respPayload := finalizationResponsePayload(decision, map[string]interface{}{
 		"mcpExecutionIds":                  cumulativeMCPExecutionIDs,
 		"conversationId":                   conversationID,
 		"messageId":                        assistantMessageID,
 		"agentMode":                        "eino_single",
 		"autoCancelledPendingExecutionIds": autoCancelledPendingExecutionIDs,
-	}))
+		"author":                           h.authorPayload(assistantMessageID),
+	})
+	if prep.RetryOfMessageID != "" {
+		respPayload["retryOfMessageId"] = prep.RetryOfMessageID
+	}
+	sendEvent("response", responseText, respPayload)
 	sendEvent("done", "", map[string]interface{}{"conversationId": conversationID})
 }
 
@@ -458,7 +503,7 @@ func (h *AgentHandler) EinoSingleAgentLoop(c *gin.Context) {
 	prep, err := h.prepareMultiAgentSession(&req, c, "eino_agent")
 	if err != nil {
 		status, msg := multiAgentHTTPErrorStatus(err)
-		c.JSON(status, gin.H{"error": msg})
+		c.JSON(status, turnErrorBody(err, msg))
 		return
 	}
 	h.activateHITLForConversation(prep.ConversationID, req.Hitl)

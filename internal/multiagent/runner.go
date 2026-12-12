@@ -809,6 +809,14 @@ func historyToMessages(history []agent.ChatMessage, appCfg *config.Config, mwCfg
 					}
 					am.Extra[reasoningSignatureKey] = sig
 				}
+				if h.Producer != "" {
+					// Keep the original author of a replayed message so the next persisted trace does not
+					// re-label it with the model of the current run.
+					if am.Extra == nil {
+						am.Extra = make(map[string]any)
+					}
+					am.Extra[agent.TraceProducerKey] = h.Producer
+				}
 				raw = append(raw, am)
 			}
 		case "tool":

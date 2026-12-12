@@ -2,6 +2,7 @@ package handler
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 
 	"veritysec/internal/agent"
@@ -32,6 +33,10 @@ type multiAgentPrepared struct {
 	AssistantMessageID string
 	UserMessageID      string
 	OwnerUserID        string
+	// Channel is the AI channel that serves this turn (resolved before any write); RetryOfMessageID is set when the
+	// turn redoes an earlier assistant message on that channel.
+	Channel          *turnChannel
+	RetryOfMessageID string
 }
 
 func chatRequestAgentMode(req *ChatRequest, source string) string {
@@ -126,6 +131,42 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 	if webshellID != "" && (!session.Permissions["webshell:write"] || !canAccess("webshell", webshellID)) {
 		return nil, fmt.Errorf("no permission to access this WebShell connection")
 	}
+	// Everything that can reject the request is decided here, BEFORE any database write: the serving channel
+	// (an unknown non-empty id is an error, never a silent fall-back to the default channel), the retry target and
+	// the permission/readiness of an explicitly chosen channel.
+	if strings.TrimSpace(req.RetryOfMessageID) != "" && !strings.HasPrefix(source, "eino_agent") {
+		return nil, newTurnError(http.StatusBadRequest, CodeRetryNotSupported, "retry on another model is only supported by the single-agent endpoints")
+	}
+	catalog := h.channelCatalogOrDefault()
+	turnChan, terr := catalog.Lookup(req.AIChannelID)
+	if terr != nil {
+		// Only an explicitly named channel that does not exist is rejected here. When the DEFAULT channel cannot be
+		// resolved (or the configuration is not loaded) the run itself reports it, exactly as before.
+		if strings.TrimSpace(req.AIChannelID) != "" && h.config != nil {
+			return nil, terr
+		}
+		if strings.TrimSpace(req.RetryOfMessageID) != "" {
+			return nil, terr
+		}
+		turnChan = &turnChannel{}
+	}
+	var retry *retryTarget
+	if strings.TrimSpace(req.RetryOfMessageID) != "" {
+		if strings.TrimSpace(req.AIChannelID) == "" {
+			return nil, newTurnError(http.StatusBadRequest, CodeUnknownAIChannel, "aiChannelId is required to retry a message on another model")
+		}
+		if retry, terr = h.validateRetryTarget(req, source, session); terr != nil {
+			return nil, terr
+		}
+		if h.tasks != nil && h.tasks.GetTask(conversationID) != nil {
+			return nil, &TurnError{Status: http.StatusConflict, Code: CodeConversationBusy, Message: ErrTaskAlreadyRunning.Error(), cause: ErrTaskAlreadyRunning}
+		}
+	}
+	if retry != nil || (strings.HasSuffix(source, "_continue") && turnChan.Explicit) {
+		if terr := catalog.ValidateSwitch(c.Request.Context(), turnChan, session); terr != nil {
+			return nil, terr
+		}
+	}
 	createdNew := false
 	effRole, phase := req.Role, database.AgentPhaseInvestigation
 	if conversationID == "" {
@@ -167,6 +208,10 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		if err != nil {
 			return nil, fmt.Errorf("conversation not found")
 		}
+		if retry != nil {
+			// A model switch never changes the conversation's persisted role.
+			req.Role = existing.RoleName
+		}
 		effRole, phase = h.existingRoleAndPhase(req.Role, existing)
 		if phase == database.AgentPhaseLight && !lightPhaseSource(source) {
 			return nil, fmt.Errorf("this conversation is in the light phase; send a message in the chat or press Start investigation to continue")
@@ -176,7 +221,7 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		}
 	}
 	if h.tasks != nil && h.tasks.GetTask(conversationID) != nil {
-		return nil, ErrTaskAlreadyRunning
+		return nil, &TurnError{Status: http.StatusConflict, Code: CodeConversationBusy, Message: ErrTaskAlreadyRunning.Error(), cause: ErrTaskAlreadyRunning}
 	}
 	req.Role = effRole
 	if phase != database.AgentPhaseLight { // a light conversation's persisted role is never rewritten by a request
@@ -194,8 +239,26 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		if getErr != nil {
 			agentHistoryMessages = []agent.ChatMessage{}
 		} else {
+			if retry != nil {
+				for i := range historyMessages {
+					if historyMessages[i].ID == retry.UserMessageID {
+						historyMessages = historyMessages[:i]
+						break
+					}
+				}
+			}
 			agentHistoryMessages = dbMessagesToAgentChatMessages(historyMessages)
 		}
+	}
+	// The participant that wrote the previous assistant message; a different serving model takes over.
+	curParticipant := database.ParticipantInput{ChannelID: turnChan.ID, ChannelName: turnChan.Name, Provider: turnChan.Provider, Model: turnChan.Model, RoleName: effRole}
+	prevAuthor, _ := h.db.LastAssistantAuthor(conversationID, "")
+	handover := prevAuthor != nil && turnChan.ID != "" && !sameParticipant(prevAuthor, curParticipant)
+	agentHistoryMessages = h.prepareTurnHistory(agentHistoryMessages, turnChan, handover, retry)
+	if retry != nil {
+		// The retried turn reuses its existing user message: no second user row, no new attachments.
+		req.Message = retry.UserContent
+		req.Attachments = nil
 	}
 
 	resolvedMessage, resolveErr := h.db.ResolveConversationPlaceholders(conversationID, req.Message)
@@ -287,20 +350,24 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 	}
 	finalMessage = appendAttachmentsToMessage(finalMessage, req.Attachments, savedPaths)
 
-	userContent := userMessageContentForStorage(req.Message, req.Attachments, savedPaths)
-	userMsgRow, uerr := h.db.AddMessage(conversationID, "user", userContent, nil)
-	if uerr != nil {
-		h.logger.Error("failed to save user message", zap.Error(uerr))
-		return nil, fmt.Errorf("failed to save user message: %w", uerr)
-	}
-	if retest != nil {
-		if err := h.db.SetVulnerabilityRetestPrompt(conversationID, ""); err != nil {
-			h.logger.Warn("failed to clear sent retest prompt", zap.Error(err))
-		}
-	}
 	userMessageID := ""
-	if userMsgRow != nil {
-		userMessageID = userMsgRow.ID
+	if retry != nil {
+		userMessageID = retry.UserMessageID
+	} else {
+		userContent := userMessageContentForStorage(req.Message, req.Attachments, savedPaths)
+		userMsgRow, uerr := h.db.AddMessage(conversationID, "user", userContent, nil)
+		if uerr != nil {
+			h.logger.Error("failed to save user message", zap.Error(uerr))
+			return nil, fmt.Errorf("failed to save user message: %w", uerr)
+		}
+		if retest != nil {
+			if err := h.db.SetVulnerabilityRetestPrompt(conversationID, ""); err != nil {
+				h.logger.Warn("failed to clear sent retest prompt", zap.Error(err))
+			}
+		}
+		if userMsgRow != nil {
+			userMessageID = userMsgRow.ID
+		}
 	}
 
 	assistantMsg, aerr := h.db.AddMessage(conversationID, "assistant", "Processing...", nil)
@@ -309,6 +376,26 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		h.logger.Warn("failed to create assistant message placeholder", zap.Error(aerr))
 	} else if assistantMsg != nil {
 		assistantMessageID = assistantMsg.ID
+		// Who writes this message: the participant of the resolved serving channel.
+		if turnChan.ID != "" || turnChan.Model != "" {
+			if _, perr := h.db.AssignAssistantAuthor(assistantMessageID, conversationID, curParticipant); perr != nil {
+				h.logger.Warn("failed to record assistant message author", zap.String("messageId", assistantMessageID), zap.Error(perr))
+			}
+		}
+		if retry != nil {
+			if rerr := h.db.SetMessageRetryOf(assistantMessageID, retry.AssistantMessageID); rerr != nil {
+				h.logger.Warn("failed to record retry link", zap.String("messageId", assistantMessageID), zap.Error(rerr))
+			}
+		}
+	}
+	// The handover brief is delivered once, to the first run that builds a session context block after the serving
+	// model changed. A light-phase run builds none (the light prompt stays tiny), so the brief reaches the model only
+	// if the turn escalates to an investigation; an undelivered brief is replaced on the next turn.
+	handoverBriefs.Delete(conversationID)
+	if handover {
+		if brief := h.buildHandoverBrief(conversationID, prevAuthor, curParticipant); brief != "" {
+			handoverBriefs.Store(conversationID, brief)
+		}
 	}
 
 	return &multiAgentPrepared{
@@ -323,5 +410,14 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		AssistantMessageID: assistantMessageID,
 		UserMessageID:      userMessageID,
 		OwnerUserID:        session.UserID,
+		Channel:            turnChan,
+		RetryOfMessageID:   retryOfID(retry),
 	}, nil
+}
+
+func retryOfID(r *retryTarget) string {
+	if r == nil {
+		return ""
+	}
+	return r.AssistantMessageID
 }
