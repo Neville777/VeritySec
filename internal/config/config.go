@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"veritysec/internal/sandbox/brokerclient"
 	"veritysec/internal/termout"
 	"veritysec/internal/toolguard"
 
@@ -59,7 +61,46 @@ type Config struct {
 	Delegation  DelegationConfig      `yaml:"delegation,omitempty" json:"delegation,omitempty"`
 
 	ToolExecution ToolExecutionConfig `yaml:"tool_execution,omitempty" json:"tool_execution,omitempty"`
+	Sandbox       SandboxConfig       `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
 	Email         EmailConfig         `yaml:"email,omitempty" json:"email,omitempty"`
+}
+
+// SandboxConfig holds sandbox control-plane settings. See docs/security/docker-control-plane.md.
+type SandboxConfig struct {
+	Broker BrokerConfig `yaml:"broker,omitempty" json:"broker,omitempty"`
+}
+
+// BrokerConfig selects how sandboxed tool containers are started. With Enabled false (the default) the app
+// runs `docker run` itself through the docker socket. With Enabled true it asks cmd/docker-broker, which is
+// the only process that needs the socket for the tool-execution path.
+type BrokerConfig struct {
+	Enabled   bool   `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Socket    string `yaml:"socket,omitempty" json:"socket,omitempty"`         // unix socket path or tcp://127.0.0.1:port
+	TokenFile string `yaml:"token_file,omitempty" json:"token_file,omitempty"` // bearer token file (never an env var)
+	// FallbackToDirect, when true AND the broker is unreachable, runs the container through the local docker
+	// socket instead. Default false: fail closed.
+	FallbackToDirect bool `yaml:"fallback_to_direct,omitempty" json:"fallback_to_direct,omitempty"`
+	// Helper is the docker-broker binary the app execs to talk to the broker (default "docker-broker" on PATH).
+	Helper string `yaml:"helper,omitempty" json:"helper,omitempty"`
+}
+
+const (
+	DefaultBrokerSocket    = "/run/veritysec-broker/broker.sock"
+	DefaultBrokerTokenFile = "/run/secrets/veritysec-broker-token"
+)
+
+func (b BrokerConfig) SocketEffective() string {
+	if b.Socket == "" {
+		return DefaultBrokerSocket
+	}
+	return b.Socket
+}
+
+func (b BrokerConfig) TokenFileEffective() string {
+	if b.TokenFile == "" {
+		return DefaultBrokerTokenFile
+	}
+	return b.TokenFile
 }
 
 type EmailConfig struct {
@@ -2048,6 +2089,7 @@ func Load(path string) (*Config, error) {
 		merged, err := MergeToolsFromDirWithRuntime(toolsDir, inlineTools, ToolRuntimeInfo{
 			Containerized: cfg.ToolExecution.ContainerRuntimeEffective() == "docker",
 			Image:         cfg.ToolExecution.DockerImage,
+			Broker:        cfg.Sandbox.Broker,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to load tool config from tools directory: %w", err)
@@ -2525,6 +2567,7 @@ func ResolveToolsDir(toolsDir, configPath string) string {
 type ToolRuntimeInfo struct {
 	Containerized bool
 	Image         string
+	Broker        BrokerConfig // when Enabled, the image check goes through the broker instead of the docker CLI
 }
 
 // warnUninstalledTools logs enabled tool recipes whose command is not available.
@@ -2534,6 +2577,22 @@ func warnUninstalledTools(tools []ToolConfig, rt ToolRuntimeInfo) []ToolConfig {
 		image := strings.TrimSpace(rt.Image)
 		if image == "" {
 			image = "veritysec-tools:latest"
+		}
+		if rt.Broker.Enabled {
+			c, err := brokerclient.New(rt.Broker.SocketEffective(), rt.Broker.TokenFileEffective())
+			var present bool
+			if err == nil {
+				present, err = c.ImageAvailable(context.Background(), image)
+			}
+			switch {
+			case err != nil:
+				log.Printf("[tools] sandbox broker unavailable for image check (tool runs will fail closed): %v", err)
+			case !present:
+				log.Printf("[tools] container image %q is missing on the broker's docker daemon; build it with: docker build -t %s docker/tools", image, image)
+			default:
+				log.Printf("[tools] %d tool recipes run inside container image %q via the sandbox broker (host PATH checks skipped)", len(tools), image)
+			}
+			return tools
 		}
 		if _, err := exec.LookPath("docker"); err != nil {
 			log.Printf("[tools] tool recipes run in container image %q, but the docker CLI is not on PATH", image)
@@ -2615,6 +2674,7 @@ func ReloadSecurityToolsFromDir(cfg *Config, configPath string) error {
 	merged, err := MergeToolsFromDirWithRuntime(toolsDir, inlineTools, ToolRuntimeInfo{
 		Containerized: cfg.ToolExecution.ContainerRuntimeEffective() == "docker",
 		Image:         cfg.ToolExecution.DockerImage,
+		Broker:        cfg.Sandbox.Broker,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to load tool config from tools directory: %w", err)

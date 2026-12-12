@@ -291,6 +291,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	executor.SetToolOutputSpillRoot(cfg.MultiAgent.EinoMiddleware.ReductionRootDir)
 	executor.SetWorkspaceBase(cfg.Agent.WorkspaceRootDir)
 	executor.SetToolExecution(cfg.ToolExecution, filepath.Dir(cfg.Database.Path))
+	executor.SetSandboxBroker(cfg.Sandbox.Broker)
 	executor.SetEgressObserver(environmentEgressObserver(db, log.Logger))
 	artifactRoot := strings.TrimSpace(cfg.Agent.EnvironmentArtifactsDir)
 	if artifactRoot == "" {

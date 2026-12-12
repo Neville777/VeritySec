@@ -8,6 +8,9 @@ RUN go mod download
 
 COPY . .
 RUN CGO_ENABLED=1 CGO_CFLAGS="-D_LARGEFILE64_SOURCE" GOOS=linux go build -o veritysec ./cmd/server
+# Sandbox broker (docs/security/docker-control-plane.md): the only binary that needs docker.sock when
+# sandbox.broker.enabled is set. Also used by the app as the helper that talks to the broker.
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o docker-broker ./cmd/docker-broker
 
 # --- Runtime ---
 FROM alpine:3.20
@@ -16,6 +19,7 @@ RUN apk add --no-cache ca-certificates sqlite-libs tzdata docker-cli ripgrep
 
 WORKDIR /app
 COPY --from=builder /app/veritysec .
+COPY --from=builder /app/docker-broker /usr/local/bin/docker-broker
 COPY --from=builder /app/config.example.yaml ./config.yaml
 COPY --from=builder /app/web ./web
 COPY --from=builder /app/tools ./tools

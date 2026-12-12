@@ -43,16 +43,29 @@ type Options struct {
 	// EnvFile is passed to docker as --env-file, keeping credential-bearing
 	// values out of the process argument list.
 	EnvFile string
+	// SharedDirTarget / ReadOnlyDirTarget are the in-container paths when they differ from the host source
+	// (broker path mapping: the app's /app/data/... is the host's <repo>/data/...). Empty = same as the dir.
+	SharedDirTarget   string
+	ReadOnlyDirTarget string
+	// User ("uid:gid") overrides the default host uid:gid used with ToolsDir. Empty keeps the default.
+	// The broker sets it from its configured identity; the direct path leaves it empty.
+	User string
+	// TTY adds docker's own -t right after "run".
+	TTY bool
+	// Name and Labels are used by the broker to track and cancel containers. Empty on the direct path.
+	Name   string
+	Labels map[string]string
 }
 
 // toolsMount is where ToolsDir appears inside the container.
 const toolsMount = "/opt/tools/local"
 
 var (
-	envKeyRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	capRe     = regexp.MustCompile(`^[A-Z_]+$`)
-	memRe     = regexp.MustCompile(`^[0-9]+[kmg]$`)
-	netNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
+	envKeyRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	capRe      = regexp.MustCompile(`^[A-Z_]+$`)
+	memRe      = regexp.MustCompile(`^[0-9]+[kmg]$`)
+	labelKeyRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+	netNameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
 )
 
 const shellMeta = ";|&$`<>(){}*?'\"\\"
@@ -258,19 +271,54 @@ func BuildRunArgs(o Options) ([]string, error) {
 		}
 	}
 
+	sharedTarget, roTarget := o.SharedDir, o.ReadOnlyDir
+	if o.SharedDirTarget != "" {
+		sharedTarget = o.SharedDirTarget
+	}
+	if o.ReadOnlyDirTarget != "" {
+		roTarget = o.ReadOnlyDirTarget
+	}
+	for _, tgt := range []string{o.SharedDirTarget, o.ReadOnlyDirTarget} {
+		if tgt != "" && (!filepath.IsAbs(tgt) || filepath.Clean(tgt) != tgt || strings.ContainsAny(tgt, ",:\x00")) {
+			return nil, errors.New("sandbox: mount target must be a clean absolute path")
+		}
+	}
 	workdirArg := "/work"
 	if o.SharedDir != "" {
-		workdirArg = o.SharedDir
+		workdirArg = sharedTarget
 	}
-	args := []string{
-		"run", "--rm", "--read-only",
+	userArg := o.User
+	if userArg == "" {
+		userArg = fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+	}
+	args := []string{"run"}
+	if o.TTY {
+		args = append(args, "-t")
+	}
+	args = append(args,
+		"--rm", "--read-only",
 		"--tmpfs", "/tmp",
 		"--env", "HOME=/tmp",
 		"--security-opt", "no-new-privileges",
 		"--cap-drop", "ALL",
-	}
+	)
 	for _, c := range o.CapAdd {
 		args = append(args, "--cap-add", c)
+	}
+	if o.Name != "" {
+		args = append(args, "--name", o.Name)
+	}
+	labelKeys := make([]string, 0, len(o.Labels))
+	for k := range o.Labels {
+		labelKeys = append(labelKeys, k)
+	}
+	sort.Strings(labelKeys)
+	for _, k := range labelKeys {
+		v := o.Labels[k]
+		if !labelKeyRe.MatchString(k) || strings.ContainsAny(v, "\r\n\x00") {
+			return nil, fmt.Errorf("sandbox: invalid label %q", k)
+		}
+		args = append(args, "--label", k+"="+v)
 	}
 	args = append(args,
 		"--memory", o.Memory,
@@ -279,10 +327,10 @@ func BuildRunArgs(o Options) ([]string, error) {
 		"--volume", filepath.Clean(o.WorkDir)+":/work:rw",
 	)
 	if o.SharedDir != "" {
-		args = append(args, "--volume", o.SharedDir+":"+o.SharedDir+":rw")
+		args = append(args, "--volume", o.SharedDir+":"+sharedTarget+":rw")
 	}
 	if o.ReadOnlyDir != "" {
-		args = append(args, "--volume", o.ReadOnlyDir+":"+o.ReadOnlyDir+":ro")
+		args = append(args, "--volume", o.ReadOnlyDir+":"+roTarget+":ro")
 	}
 	if o.ToolsDir != "" {
 		args = append(args,
@@ -295,7 +343,7 @@ func BuildRunArgs(o Options) ([]string, error) {
 			"--env", "GOPATH="+toolsMount+"/gopath",
 			"--env", "GOCACHE=/tmp/go-build",
 			// Host UID/GID so installed files belong to the user running the app.
-			"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+			"--user", userArg,
 		)
 	}
 	envKeys := make([]string, 0, len(o.Env))

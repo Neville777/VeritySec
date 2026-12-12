@@ -57,3 +57,6 @@ docker/
 scripts/
 *.md
 archietect.toml
+
+# sandbox broker secrets/sockets
+.broker/

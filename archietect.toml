@@ -177,3 +177,11 @@ because = "A model-assisted review improves consistency and catches grammar brea
 rejected = ["Treating the model-assisted review as final", "Shipping unreviewed ru/ar translations of approval prompts"]
 links = ["web/static/i18n/en-US.json", "web/static/i18n/ru-RU.json", "web/static/i18n/ar-SA.json", "docs/i18n-review-2026-12.md"]
 proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "docker-broker-builds-and-ignores"
+decision = "The image also builds the docker-broker binary (CMD unchanged), and the .broker/ runtime directory (socket, token, derived config) is excluded from git and from the Docker build context."
+because = "The broker is the planned replacement for mounting docker.sock into the app container. It ships in the same image so the broker and the app share the sandbox policy code, while its token and socket are runtime secrets that must never be committed or baked into an image layer."
+rejected = ["A separate image for the broker", "Committing the token or derived config"]
+links = ["Dockerfile", ".gitignore", ".dockerignore", "docs/security/docker-control-plane.md"]
+proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"

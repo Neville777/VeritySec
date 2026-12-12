@@ -56,3 +56,22 @@ func TestToolExecutionValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxBrokerDefaultsOff(t *testing.T) {
+	cfg, err := loadToolExec(t, "server:\n  port: 8080\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := cfg.Sandbox.Broker
+	if b.Enabled || b.FallbackToDirect || b.SocketEffective() != DefaultBrokerSocket || b.TokenFileEffective() != DefaultBrokerTokenFile {
+		t.Fatalf("unexpected broker defaults: %+v", b)
+	}
+	cfg, err = loadToolExec(t, "server:\n  port: 8080\nsandbox:\n  broker:\n    enabled: true\n    socket: /x/b.sock\n    token_file: /x/t\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = cfg.Sandbox.Broker
+	if !b.Enabled || b.FallbackToDirect || b.Socket != "/x/b.sock" || b.TokenFile != "/x/t" {
+		t.Fatalf("unexpected broker config: %+v", b)
+	}
+}

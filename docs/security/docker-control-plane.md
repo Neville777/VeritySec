@@ -1,6 +1,6 @@
 # Docker control plane: the docker.sock problem
 
-Status: design note. Nothing here is implemented except the interim mitigations marked (done).
+Status: broker v1 implemented behind `sandbox.broker.enabled` (default off) for the tool-execution path only; see section 8. Sections 1-7 are the original design note.
 
 ## 1. Why the socket mount is host-root-equivalent
 
@@ -108,3 +108,95 @@ through a shell string would not show).
 passed to the *host* daemon as a bind-mount source. If the app sees `/app/data/...` but the
 host path is `<repo>/data/...`, the sandbox mounts a different (possibly auto-created, root-owned)
 directory. Verify with `docker inspect` on a live sandbox run; the broker design removes this class of bug.
+
+## 8. Broker v1 (implemented)
+
+### What exists
+
+* `cmd/docker-broker` (same Go module, shipped in the app image as `/usr/local/bin/docker-broker`):
+  * `serve`: the broker. Listens on a unix socket (default `/run/veritysec-broker/broker.sock`, mode 0660, configurable
+    group) and optionally loopback-only TCP. Bearer token from a file (`-token-file`, `id:token` or bare token per
+    line, min 16 chars, constant-time compare). Needs docker.sock.
+  * `client-run`: helper the app execs; speaks to the broker and relays frames to its own stdout/stderr and exit code.
+  * `healthcheck`.
+* API (JSON over HTTP, NDJSON stream): `POST /v1/run` (frames `start`, `out{s,d}`, `exit{code,err}`),
+  `DELETE /v1/run/{id}` (cancel; client disconnect also cancels and force-removes the container), `GET /v1/healthz`
+  (validates a presented token), `GET /v1/image?ref=` (allowlisted refs only).
+* Policy (`internal/sandbox/policy.go`): the caller never sends docker flags; unknown JSON fields are rejected.
+  The broker converts the request to `sandbox.Options` and calls `sandbox.BuildRunArgs`, the same function the direct
+  path uses, so there is one definition of the hardened `docker run` (parity is tested). Fixed: `--rm --read-only
+  --cap-drop ALL --security-opt no-new-privileges --memory --pids-limit`, `--label veritysec.broker=1`, a broker-chosen
+  `--name`. Rejected: image not on the allowlist (exact ref/digest; default `veritysec-tools:latest`), privileged,
+  devices, security-opt, pid/ipc/uts modes, network host (unless `-allow-host-network`), bridge networks not on the
+  list, cap_add outside `-allow-cap` (default none), mounts whose symlink-resolved path is outside `-allow-root` or
+  under `/`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/etc`, ... (also parents of an allowed root, `:`/`,` injection,
+  `..`), mount targets other than `/work`, same-path shared rw/ro dir and the tools dir (ro/rw enforced), env keys/values
+  with newline/NUL, env_file outside the roots, memory/pids/timeout above the caps, `--user` other than the broker's
+  configured `uid:gid`, concurrent runs above the limit, plus every existing `BuildRunArgs` validator.
+  `-path-map APP=HOST` translates the app container's `/app/data` to the host path (see "Path caveat").
+* Audit log (`-audit-log`, JSON lines): allow/deny/cancel/exit with token id, image, mounts, argv sha256, caps,
+  limits, exit code and duration. Env values are never logged (only the count).
+* App side: `sandbox.Runner` interface with `DirectRunner` (today's `docker run`, default) and
+  `brokerclient.Runner`. Config:
+
+  ```yaml
+  sandbox:
+    broker:
+      enabled: false              # default: direct docker path, unchanged
+      socket: /run/veritysec-broker/broker.sock   # or tcp://127.0.0.1:PORT
+      token_file: /run/secrets/veritysec-broker-token
+      fallback_to_direct: false   # true = use docker.sock when the broker is unreachable (explicit opt-in)
+      helper: docker-broker
+  ```
+
+  With `enabled: true` every run first pings the broker (token included). If that fails the tool run errors with
+  "failing closed"; there is no silent fallback. A failure after the preflight surfaces as the helper's exit code 125
+  (broker unavailable) / 126 (denied, reason on stderr).
+
+### Deployment (opt-in)
+
+```
+docker build -t veritysec:broker-test .          # or tag it veritysec when ready
+IMAGE=veritysec ALLOW_HOST_NETWORK=1 scripts/run-broker.sh      # creates .broker/{token,run,audit}
+# stop and remove the old app container yourself, then:
+BROKER=1 scripts/run-container.sh
+```
+
+`BROKER=1` omits the docker.sock mount and the docker group, mounts `.broker/run` (read-only mount; connecting to the socket
+still works) and the token read-only, and mounts a derived `config.broker.yaml` (copy of config.yaml plus
+the `sandbox.broker` block). Rollback: remove the app container and run `scripts/run-container.sh` without `BROKER`
+(the old mounts and config are untouched); the broker container can be removed with `docker rm -f veritysec-broker`.
+`ALLOW_HOST_NETWORK=1` is needed when `tool_execution.network` is `host` (the config default); the broker refuses
+host networking otherwise.
+
+### Path caveat (section 7 is real on this host)
+
+The app sees `/app/data/...` but passes that string to the host daemon, so today's sandbox mounts the *host's*
+`/app/data/...` (a separate, root-owned directory), not the repo's `data/`. Through the broker this is fixed by
+`-path-map /app/data=<repo>/data` (set by `run-broker.sh` by default): the broker validates and mounts the host path,
+and the container-side path stays what the app expects. As a result files a tool writes to `/work` now land in the
+app's real `data/sandbox-runs/<id>`, which is what artifact ingestion reads. This is a behaviour change relative to the
+direct path: verify ingestion after switching.
+
+### What the broker does and does not protect
+
+Protects: a compromised app can no longer start privileged/host-mounting/arbitrary-image containers, read host files
+outside the allowed roots, add capabilities, or reach the daemon API (no docker.sock in the app container once all
+call sites are migrated). It can still run allowlisted tool commands (that is its job) with the allowed mounts, so it can
+read/write the workspace and data roots it could already access.
+
+Does not protect / residual risks:
+
+* The broker holds docker.sock: any bug in it is host root. Keep it tiny, run it as a non-root user with no caps, no network,
+  read-only rootfs (as `run-broker.sh` does) and review `internal/sandbox/policy.go` + `brokerserver` carefully.
+* Call sites 4-7 in `docker-callsites.md` still need the socket, so the app container is not yet socket-free in practice.
+* Same uid: the app and broker share uid/gid, and the app holds the token, so any app compromise can issue allowed runs;
+  the audit log directory is a separate mount only the broker writes, but it is the same uid on the host.
+* Symlink TOCTOU: the broker resolves symlinks before mounting, but same-path shared dirs are passed as given; an attacker with
+  write access inside an allowed root could swap a symlink between check and `docker run`. Mitigation would be a
+  broker-created mount (open fd / bind via `--mount` with resolved path).
+* Host network (when allowed) exposes host services to tool containers; `net=host` is the config default.
+* The allowed roots are broad (all of `data/`, including the DB); narrow them to `sandbox-runs`, `sandbox-tools` and the
+  workspace once the workspace location is fixed.
+* Image allowlist is by tag unless a digest is configured; pin with `TOOLS_IMAGES=name@sha256:...`.
+* Rootless docker for the broker's daemon remains the better end state.

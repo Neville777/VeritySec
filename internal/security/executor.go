@@ -19,6 +19,7 @@ import (
 	"veritysec/internal/project"
 	"veritysec/internal/projectprompt"
 	"veritysec/internal/sandbox"
+	"veritysec/internal/sandbox/brokerclient"
 	"veritysec/internal/toolinstall"
 	"veritysec/internal/tooloutput"
 
@@ -50,8 +51,9 @@ type Executor struct {
 	shellNoOutputTimeoutSec int // idle seconds with no new execute/exec output; 0 = default 300; -1 = disabled (see SetShellNoOutputTimeoutSeconds)
 	toolOutputMaxBytes      int
 	spillRootDir            string
-	workspaceBase           string // agent.workspace_root_dir ("" = tmp/workspace); the sandbox shared dir lives beneath it
+	workspaceBase           string                     // agent.workspace_root_dir ("" = tmp/workspace); the sandbox shared dir lives beneath it
 	toolExec                config.ToolExecutionConfig // zero value => runtime "none"
+	sandboxBroker           config.BrokerConfig        // sandbox.broker: when Enabled, tool containers are started by the broker
 	sandboxBaseDir          string                     // data directory under which per-run work dirs are created
 	egressObserver          EgressObserver
 	durableOutput           DurableSinkFactory
@@ -115,6 +117,10 @@ func (e *Executor) newToolCommand(ctx context.Context, toolName, name string, ar
 	if e.sandboxBaseDir == "" {
 		return nil, ctx, noop, fmt.Errorf("sandbox: data directory not configured")
 	}
+	runner, runnerErr := e.sandboxRunner(ctx)
+	if runnerErr != nil {
+		return nil, ctx, noop, runnerErr
+	}
 	runRoot := filepath.Join(e.sandboxBaseDir, "sandbox-runs")
 	if err := os.MkdirAll(runRoot, 0o700); err != nil {
 		return nil, ctx, noop, fmt.Errorf("sandbox: create run root: %w", err)
@@ -156,7 +162,7 @@ func (e *Executor) newToolCommand(ctx context.Context, toolName, name string, ar
 		cleanup()
 		return nil, ctx, noop, envErr
 	}
-	dargs, err := sandbox.BuildRunArgs(sandbox.Options{
+	sbOpts := sandbox.Options{
 		SharedDir:     sharedDir,
 		SharedRoot:    sharedRoot,
 		ReadOnlyDir:   roDir,
@@ -171,8 +177,10 @@ func (e *Executor) newToolCommand(ctx context.Context, toolName, name string, ar
 		WorkDir:       workDir,
 		Argv:          append([]string{sandboxArgv0(name)}, args...),
 		EnvFile:       envFile,
-	})
-	if err != nil {
+	}
+	// Validate with the shared policy function before anything runs, whichever runner executes it.
+	// (The direct runner builds the same args again below; the broker re-validates on its side.)
+	if _, err := sandbox.BuildRunArgs(sbOpts); err != nil {
 		cleanup()
 		return nil, ctx, noop, err
 	}
@@ -182,7 +190,44 @@ func (e *Executor) newToolCommand(ctx context.Context, toolName, name string, ar
 		ctx, c = context.WithTimeout(ctx, time.Duration(e.toolExec.TimeoutSeconds)*time.Second)
 		cancel = c
 	}
-	return commandBuilder(ctx, "docker", dargs...), ctx, func() { cancel(); cleanup() }, nil
+	cmd, err := runner.Command(ctx, sbOpts, e.toolExec.TimeoutSeconds)
+	if err != nil {
+		cancel()
+		cleanup()
+		return nil, ctx, noop, err
+	}
+	return cmd, ctx, func() { cancel(); cleanup() }, nil
+}
+
+// SetSandboxBroker configures the sandbox.broker client. The zero value (disabled) keeps the direct docker path.
+func (e *Executor) SetSandboxBroker(cfg config.BrokerConfig) {
+	e.sandboxBroker = cfg
+	if cfg.Enabled && e.logger != nil {
+		e.logger.Info("sandbox broker enabled: tool containers run via the broker; these paths still use the docker socket (TODO, see docs/security/docker-callsites.md)",
+			zap.Strings("direct_socket_paths", sandbox.SocketCallSites), zap.String("socket", cfg.SocketEffective()),
+			zap.Bool("fallback_to_direct", cfg.FallbackToDirect))
+	}
+}
+
+// sandboxRunner picks the container runner. With the broker enabled it fails CLOSED when the broker cannot be
+// reached: it never falls back to the docker socket unless sandbox.broker.fallback_to_direct is explicitly true.
+func (e *Executor) sandboxRunner(ctx context.Context) (sandbox.Runner, error) {
+	b := e.sandboxBroker
+	direct := sandbox.DirectRunner{Build: commandBuilder}
+	if !b.Enabled {
+		return direct, nil
+	}
+	r := brokerclient.Runner{Socket: b.SocketEffective(), TokenFile: b.TokenFileEffective(), Helper: b.Helper, Build: commandBuilder}
+	if err := r.Preflight(ctx); err != nil {
+		if b.FallbackToDirect {
+			if e.logger != nil {
+				e.logger.Warn("sandbox broker unreachable; fallback_to_direct is set, using the docker socket", zap.Error(err))
+			}
+			return direct, nil
+		}
+		return nil, fmt.Errorf("sandbox broker is enabled but unreachable (failing closed, no fallback to direct docker): %w", err)
+	}
+	return r, nil
 }
 
 // SetWorkspaceBase sets agent.workspace_root_dir so the sandbox mounts the same workspace the agent's file
@@ -286,6 +331,11 @@ func (e *Executor) refuseHostExecInDocker(tool string) error {
 // dockerPTYRetryCmd rebuilds a docker run command with docker's own "-t" flag
 // right after "run". It returns nil when cmd is not a docker run command.
 func dockerPTYRetryCmd(ctx context.Context, cmd *exec.Cmd) *exec.Cmd {
+	// Broker helper process: ask the broker for a container with a TTY (docker -t on the broker side).
+	if len(cmd.Args) >= 2 && cmd.Args[1] == brokerclient.HelperSubcommand {
+		args := append([]string{brokerclient.HelperSubcommand, "--tty"}, cmd.Args[2:]...)
+		return commandBuilder(ctx, cmd.Args[0], args...)
+	}
 	if len(cmd.Args) < 2 || cmd.Args[0] != "docker" || cmd.Args[1] != "run" {
 		return nil
 	}

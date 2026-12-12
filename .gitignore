@@ -80,3 +80,6 @@ desktop.ini
 .idea/
 .vscode/
 frontend/dist/
+
+# sandbox broker secrets/sockets (scripts/run-broker.sh)
+.broker/
