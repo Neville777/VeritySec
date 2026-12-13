@@ -186,6 +186,14 @@ This is considerably more useful than a list of tool outputs.
 
 <div align="center">
 
+### Chat Demo
+
+<img src="./images/chat-demo.gif" alt="VeritySec Chat — from objective to assessment plan" width="100%">
+
+*Describe what you need assessed. VeritySec interprets your objective, classifies the target, and builds an assessment plan.*
+
+---
+
 <table>
 <tr>
 <td width="50%" align="center">
