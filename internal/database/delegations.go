@@ -66,11 +66,26 @@ type Delegation struct {
 	CreatedAt                time.Time       `json:"createdAt"`
 	StartedAt                *time.Time      `json:"startedAt"`
 	FinishedAt               *time.Time      `json:"finishedAt"`
+	// RunID identifies the run attempt (set when the row moves to running).
+	RunID string `json:"runId,omitempty"`
+	// CancelReason says why a delegation ended without completing: user, restart, timeout, approval_timeout.
+	CancelReason string `json:"cancelReason,omitempty"`
+	// LateResultJSON is the redacted, capped record of a result discarded because it arrived late (admin inspection
+	// through GET /api/delegations/:id only).
+	LateResultJSON string `json:"-"`
 }
+
+// Why a delegation ended without completing.
+const (
+	CancelReasonUser            = "user"
+	CancelReasonRestart         = "restart"
+	CancelReasonTimeout         = "timeout"
+	CancelReasonApprovalTimeout = "approval_timeout"
+)
 
 const delegationColumns = `id, conversation_id, environment_id, requested_by_participant_id, requested_by_message_id, requested_by_user_id,
 	target_channel_id, target_channel_name, target_participant_id, target_provider, target_model, turn_key, objective, evidence_refs_json, expected_output_json,
-	status, denial_code, approval_json, approval_id, result_message_id, cost_usd, tokens, budget_json, request_digest, context_json, created_at, started_at, finished_at`
+	status, denial_code, approval_json, approval_id, result_message_id, cost_usd, tokens, budget_json, request_digest, context_json, created_at, started_at, finished_at, run_id, cancel_reason, late_result_json`
 
 func scanDelegation(row interface{ Scan(dest ...any) error }) (*Delegation, error) {
 	var d Delegation
@@ -79,7 +94,7 @@ func scanDelegation(row interface{ Scan(dest ...any) error }) (*Delegation, erro
 	var started, finished sql.NullString
 	if err := row.Scan(&d.ID, &d.ConversationID, &d.EnvironmentID, &d.RequestedByParticipantID, &d.RequestedByMessageID, &d.RequestedByUserID,
 		&d.TargetChannelID, &d.TargetChannelName, &d.TargetParticipantID, &d.TargetProvider, &d.TargetModel, &d.TurnKey, &d.Objective, &refs, &expected,
-		&d.Status, &d.DenialCode, &approval, &d.ApprovalID, &d.ResultMessageID, &cost, &d.Tokens, &budget, &d.RequestDigest, &d.ContextJSON, &created, &started, &finished); err != nil {
+		&d.Status, &d.DenialCode, &approval, &d.ApprovalID, &d.ResultMessageID, &cost, &d.Tokens, &budget, &d.RequestDigest, &d.ContextJSON, &created, &started, &finished, &d.RunID, &d.CancelReason, &d.LateResultJSON); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(refs), &d.EvidenceRefs)
@@ -182,18 +197,16 @@ func (db *DB) CountDelegations(conversationID, turnKey string) int {
 	return n
 }
 
-// SetDelegationApproval records the approval request / decision. It never changes a terminal row.
-func (db *DB) SetDelegationApproval(id, status, approvalID string, approval any) error {
-	b, _ := json.Marshal(approval)
-	_, err := db.Exec(`UPDATE delegations SET status = ?, approval_id = COALESCE(NULLIF(?, ''), approval_id), approval_json = ?
-		WHERE id = ? AND status NOT IN ('completed','refused','failed','denied','expired','cancelled')`, status, approvalID, string(b), id)
-	return err
-}
+// delegationPreRun are the states in which an approval can still be recorded or a delegation finished without a run.
+const delegationPreRun = `('pending_approval','approved')`
 
-// MarkDelegationRunning moves an approved/pending delegation to running. It reports whether the transition happened
-// (false when the delegation was cancelled or already finished).
-func (db *DB) MarkDelegationRunning(id string) bool {
-	res, err := db.Exec(`UPDATE delegations SET status = 'running', started_at = ? WHERE id = ? AND status IN ('pending_approval','approved')`, time.Now(), id)
+// SetDelegationApproval records the approval request / decision and reports whether it was applied. It only applies
+// while the delegation is still waiting (pending_approval or approved): a cancelled, expired or running row is never
+// changed, so a late approval cannot resurrect it.
+func (db *DB) SetDelegationApproval(id, status, approvalID string, approval any) bool {
+	b, _ := json.Marshal(approval)
+	res, err := db.Exec(`UPDATE delegations SET status = ?, approval_id = COALESCE(NULLIF(?, ''), approval_id), approval_json = ?
+		WHERE id = ? AND status IN `+delegationPreRun, status, approvalID, string(b), id)
 	if err != nil {
 		return false
 	}
@@ -201,24 +214,83 @@ func (db *DB) MarkDelegationRunning(id string) bool {
 	return n > 0
 }
 
-// FinishDelegation moves a delegation to a terminal status. A terminal row is never overwritten (a cancelled
-// delegation stays cancelled), and the call reports whether this call made the transition.
-func (db *DB) FinishDelegation(id, status, denialCode, resultMessageID string, costUSD *float64, tokens int) bool {
-	if !DelegationTerminal(status) {
+// MarkDelegationRunning moves an approved delegation to running under a new execution identity. It reports whether
+// the transition happened (false when the delegation was cancelled, expired or is not approved).
+func (db *DB) MarkDelegationRunning(id, runID string) bool {
+	if strings.TrimSpace(runID) == "" {
 		return false
 	}
+	res, err := db.Exec(`UPDATE delegations SET status = 'running', run_id = ?, started_at = ? WHERE id = ? AND status = 'approved'`, runID, time.Now(), id)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n > 0
+}
+
+// DelegationFinish describes a terminal transition.
+type DelegationFinish struct {
+	Status          string
+	DenialCode      string
+	CancelReason    string
+	ResultMessageID string
+	CostUSD         *float64
+	Tokens          int
+}
+
+func (db *DB) finishDelegation(id, runID string, f DelegationFinish, fromClause string, args ...any) bool {
+	if !DelegationTerminal(f.Status) {
+		return false
+	}
+	var cost any
+	if f.CostUSD != nil {
+		cost = *f.CostUSD
+	}
+	all := append([]any{f.Status, f.DenialCode, f.CancelReason, f.ResultMessageID, cost, f.Tokens, time.Now(), id}, args...)
+	res, err := db.Exec(`UPDATE delegations SET status = ?, denial_code = ?, cancel_reason = ?, result_message_id = COALESCE(NULLIF(?, ''), result_message_id),
+		cost_usd = ?, tokens = ?, finished_at = ? WHERE id = ? AND `+fromClause, all...)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n > 0
+}
+
+// FinishDelegation moves a delegation that never started running (pending_approval or approved) to a terminal
+// status. It reports whether this call made the transition; any other state (running included) is left alone.
+func (db *DB) FinishDelegation(id string, f DelegationFinish) bool {
+	return db.finishDelegation(id, "", f, `status IN `+delegationPreRun)
+}
+
+// FinishDelegationRun moves a RUNNING delegation to a terminal status, only when its execution identity is runID.
+// A false result means the transition did not happen (cancelled, expired or another run owns the row): the caller
+// holds a late result.
+func (db *DB) FinishDelegationRun(id, runID string, f DelegationFinish) bool {
+	if strings.TrimSpace(runID) == "" {
+		return false
+	}
+	return db.finishDelegation(id, runID, f, `status = 'running' AND run_id = ?`, runID)
+}
+
+// CancelDelegation cancels a pending, approved or running delegation with a reason. It reports whether this call made
+// the transition (a terminal row yields false, so a double cancel or a cancel after completion changes nothing).
+func (db *DB) CancelDelegation(id, reason string) bool {
+	return db.finishDelegation(id, "", DelegationFinish{Status: DelegationCancelled, CancelReason: reason}, `status IN ('pending_approval','approved','running')`)
+}
+
+// RecordLateDelegationResult stores the cost of a result that arrived after the delegation stopped running and an
+// optional redacted, capped record of it. It never changes the status, the result message or the finish time. Tokens
+// and cost are only written when the row's run identity is runID.
+func (db *DB) RecordLateDelegationResult(id, runID string, tokens int, costUSD *float64, lateJSON string) error {
 	var cost any
 	if costUSD != nil {
 		cost = *costUSD
 	}
-	res, err := db.Exec(`UPDATE delegations SET status = ?, denial_code = ?, result_message_id = COALESCE(NULLIF(?, ''), result_message_id),
-		cost_usd = ?, tokens = ?, finished_at = ? WHERE id = ? AND status NOT IN ('completed','refused','failed','denied','expired','cancelled')`,
-		status, denialCode, resultMessageID, cost, tokens, time.Now(), id)
-	if err != nil {
-		return false
+	if _, err := db.Exec(`UPDATE delegations SET tokens = ?, cost_usd = ? WHERE id = ? AND run_id = ? AND run_id <> ''`, tokens, cost, id, runID); err != nil {
+		return err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0
+	_, err := db.Exec(`UPDATE delegations SET late_result_json = ? WHERE id = ?`, lateJSON, id)
+	return err
 }
 
 // DelegationUsage sums the recorded model calls attributed to a message (the delegate's contribution message).
@@ -357,12 +429,27 @@ func (db *DB) FinishDelegateMessage(messageID, content, completion string, refus
 	return db.SetMessageOutcome(messageID, completion, refusal, true)
 }
 
-// RecoverOrphanedDelegations cancels delegations that were still pending or running when the process stopped (their
-// runs died with it) and returns how many were changed.
+// RecoverOrphanedDelegations cancels delegations that were still pending, approved or running when the process
+// stopped (their runs died with it), records cancel_reason "restart", finishes their empty contribution messages as
+// cancelled and returns how many were changed. A completion that somehow arrives afterwards finds the row no longer
+// running and is discarded by FinishDelegationRun.
 func (db *DB) RecoverOrphanedDelegations() int {
-	res, err := db.Exec(`UPDATE delegations SET status = 'cancelled', finished_at = ? WHERE status IN ('pending_approval','approved','running')`, time.Now())
+	var msgs []string
+	if rows, err := db.Query(`SELECT result_message_id FROM delegations WHERE status IN ('pending_approval','approved','running') AND result_message_id <> ''`); err == nil {
+		for rows.Next() {
+			var m string
+			if rows.Scan(&m) == nil {
+				msgs = append(msgs, m)
+			}
+		}
+		rows.Close()
+	}
+	res, err := db.Exec(`UPDATE delegations SET status = 'cancelled', cancel_reason = ?, finished_at = ? WHERE status IN ('pending_approval','approved','running')`, CancelReasonRestart, time.Now())
 	if err != nil {
 		return 0
+	}
+	for _, m := range msgs {
+		_ = db.FinishDelegateMessage(m, "", CompletionCancelled, nil)
 	}
 	n, _ := res.RowsAffected()
 	return int(n)

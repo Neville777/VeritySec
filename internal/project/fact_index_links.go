@@ -203,6 +203,8 @@ func factIndexSortPriority(f *database.ProjectFact) int {
 		score += 250
 	case "auth", "infra", "business":
 		score += 200
+	case FactCategoryResearch:
+		score += 220
 	case "note":
 		score += 50
 	default:

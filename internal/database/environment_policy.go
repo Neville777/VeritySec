@@ -291,6 +291,34 @@ func (db *DB) backfillCapabilityLifecycleStates() error {
 	return nil
 }
 
+// DefaultPolicyDefaults are the application-level budget defaults used to seed
+// an environment's policy when no explicit policy has been set. The caller
+// populates them from config; zero values mean "no limit".
+type DefaultPolicyDefaults struct {
+	RunTokenBudget          int
+	MaxConcurrentExecutions int
+}
+
+// EnsureDefaultPolicy persists a policy row for the environment if none exists,
+// seeded from the application defaults. It is idempotent: concurrent calls and
+// retries never overwrite a policy that was explicitly set. Returns the
+// effective policy (existing or newly created).
+func (db *DB) EnsureDefaultPolicy(environmentID string, defaults DefaultPolicyDefaults) (*EnvironmentPolicy, error) {
+	environmentID = strings.TrimSpace(environmentID)
+	if environmentID == "" {
+		return nil, errors.New("environment_id is required")
+	}
+	now := time.Now().UTC()
+	_, err := db.Exec(`INSERT OR IGNORE INTO environment_policies
+		(environment_id, run_token_budget, budget_tokens_total, max_concurrent_executions, approval_mode, allowed_tools, version, updated_by, updated_at)
+		VALUES (?, ?, 0, ?, ?, '[]', 1, 'system:init', ?)`,
+		environmentID, defaults.RunTokenBudget, defaults.MaxConcurrentExecutions, EnvironmentApprovalInherit, now)
+	if err != nil {
+		return nil, fmt.Errorf("ensure default policy: %w", err)
+	}
+	return db.GetEnvironmentPolicy(environmentID)
+}
+
 // GetEnvironmentPolicy returns the stored policy, or a zero-value inherit
 // policy when the environment has never set one.
 func (db *DB) GetEnvironmentPolicy(environmentID string) (*EnvironmentPolicy, error) {

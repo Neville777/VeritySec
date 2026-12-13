@@ -49,6 +49,13 @@ func (h *ConfigHandler) NewEscalator(db *database.DB, auditSvc *audit.Service) *
 		}),
 		Gate:  &lazyGate{h: h, base: gate},
 		Audit: escalation.ServiceAuditor{Svc: auditSvc},
+		Init: &escalation.DBEnvironmentInitializer{
+			DB: db,
+			PolicyDefaults: database.DefaultPolicyDefaults{
+				RunTokenBudget: h.config.Agent.RunTokenBudget,
+			},
+			Logger: h.logger,
+		},
 		InvestigationRole: func(channel string) string {
 			h.mu.RLock()
 			defer h.mu.RUnlock()

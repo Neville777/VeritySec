@@ -208,6 +208,8 @@ func permissionForRequest(method, fullPath string) string {
 	case path == "/evidence/purge":
 		// Deletes stored files for the whole installation: administrative, not a project write.
 		return "config:write"
+	case strings.HasPrefix(path, "/assessment"):
+		return crudPermission(method, "project")
 	case strings.HasPrefix(path, "/engagements"), strings.HasPrefix(path, "/evidence"), strings.HasPrefix(path, "/asset-relationships"), strings.HasPrefix(path, "/stage-tasks"), strings.HasPrefix(path, "/stage-plan"), strings.HasPrefix(path, "/input-indicators"), strings.HasPrefix(path, "/approval-requests"), strings.HasPrefix(path, "/report-snapshots"):
 		// Engagements and their evidence are project-level records: they reuse the project permissions.
 		return crudPermission(method, "project")

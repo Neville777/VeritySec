@@ -450,7 +450,7 @@ func TestCancelRunningAndPending(t *testing.T) {
 	done := make(chan *Outcome, 1)
 	go func() { done <- f.delegate(Args{}) }()
 	id := <-started
-	if err := f.svc.Cancel(id); err != nil {
+	if err := f.svc.Cancel(id, ""); err != nil {
 		t.Fatal(err)
 	}
 	o := <-done
@@ -459,7 +459,7 @@ func TestCancelRunningAndPending(t *testing.T) {
 	}
 	var content string
 	_ = f.db.QueryRow(`SELECT content FROM messages WHERE id = ?`, o.Delegation.ResultMessageID).Scan(&content)
-	if content != "" || f.svc.Cancel(id) != ErrNotCancellable {
+	if content != "" || f.svc.Cancel(id, "") != ErrNotCancellable {
 		t.Fatalf("content=%q", content)
 	}
 	// Pending approval is cancellable too.
@@ -471,7 +471,7 @@ func TestCancelRunningAndPending(t *testing.T) {
 	done2 := make(chan *Outcome, 1)
 	go func() { done2 <- f2.delegate(Args{Target: "gpt-ch"}) }()
 	id2 := <-pending
-	if err := f2.svc.Cancel(id2); err != nil {
+	if err := f2.svc.Cancel(id2, ""); err != nil {
 		t.Fatal(err)
 	}
 	if o := <-done2; o.Status != database.DelegationCancelled || f2.run.calls != 0 {

@@ -699,12 +699,14 @@ func (c MultiAgentEinoMiddlewareConfig) PatchToolCallsEffective() bool {
 	return true
 }
 
-// ToolSearchMaxDynamicToolsEffective returns the dynamic tool schema budget (default 12).
+// ToolSearchMaxDynamicToolsEffective returns the dynamic tool schema budget (default 6).
+// Selected schemas stay visible until the budget is exceeded, so a smaller default keeps the
+// per-call tool definition set bounded during long investigations.
 func (c MultiAgentEinoMiddlewareConfig) ToolSearchMaxDynamicToolsEffective() int {
 	if c.ToolSearchMaxDynamicTools > 0 {
 		return c.ToolSearchMaxDynamicTools
 	}
-	return 12
+	return 6
 }
 
 // ToolSearchMaxResultsEffective returns the per-search result limit (default 8).

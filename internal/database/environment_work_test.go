@@ -33,14 +33,14 @@ func TestEnvironmentWorkClaimIsOwnedByOneConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", first.ID, time.Minute)
+	claimed, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", first.ID, "", time.Minute)
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if claimed.Status != WorkStatusClaimed || claimed.ClaimedByConversation != first.ID {
 		t.Fatalf("unexpected claim state: %+v", claimed)
 	}
-	if _, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", second.ID, time.Minute); !errors.Is(err, ErrWorkItemLeased) {
+	if _, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", second.ID, "", time.Minute); !errors.Is(err, ErrWorkItemLeased) {
 		t.Fatalf("second conversation claim error = %v, want ErrWorkItemLeased", err)
 	}
 	if _, err := db.CompleteEnvironmentWorkItem(env.ID, item.ID, "alice", second.ID, "done", nil); !errors.Is(err, ErrWorkItemWrongClaimer) {
@@ -72,10 +72,10 @@ func TestEnvironmentWorkDependencyGatesReadiness(t *testing.T) {
 	if loaded.Ready {
 		t.Fatal("dependent item must not be ready before its dependency completes")
 	}
-	if _, err := db.ClaimEnvironmentWorkItem(env.ID, child.ID, "alice", first.ID, time.Minute); !errors.Is(err, ErrWorkItemNotReady) {
+	if _, err := db.ClaimEnvironmentWorkItem(env.ID, child.ID, "alice", first.ID, "", time.Minute); !errors.Is(err, ErrWorkItemNotReady) {
 		t.Fatalf("claim unready item = %v, want ErrWorkItemNotReady", err)
 	}
-	if _, err := db.ClaimEnvironmentWorkItem(env.ID, parent.ID, "alice", first.ID, time.Minute); err != nil {
+	if _, err := db.ClaimEnvironmentWorkItem(env.ID, parent.ID, "alice", first.ID, "", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.CompleteEnvironmentWorkItem(env.ID, parent.ID, "alice", first.ID, "done", nil); err != nil {
@@ -103,7 +103,7 @@ func TestEnvironmentWorkReclaimsExpiredLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", first.ID, 10*time.Millisecond); err != nil {
+	if _, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", first.ID, "", 10*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(30 * time.Millisecond)
@@ -114,7 +114,7 @@ func TestEnvironmentWorkReclaimsExpiredLease(t *testing.T) {
 	if len(items) != 1 || items[0].Status != WorkStatusOpen {
 		t.Fatalf("expired lease was not reclaimed: %+v", items)
 	}
-	claimed, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", second.ID, time.Minute)
+	claimed, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", second.ID, "", time.Minute)
 	if err != nil {
 		t.Fatalf("second worker claim after expiry: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestEnvironmentWorkBlockReleaseCancelAndStats(t *testing.T) {
 	if _, err := db.UnblockEnvironmentWorkItem(env.ID, item.ID, "alice", first.ID, "credentials received"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", first.ID, time.Minute); err != nil {
+	if _, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", first.ID, "", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ReleaseEnvironmentWorkItem(env.ID, item.ID, "alice", first.ID, "handing off"); err != nil {
@@ -194,7 +194,7 @@ func TestEnvironmentWorkItemsAreEnvironmentScoped(t *testing.T) {
 	if _, err := db.GetEnvironmentWorkItem(other.ID, item.ID); !errors.Is(err, ErrWorkItemNotFound) {
 		t.Fatalf("cross-environment read = %v, want ErrWorkItemNotFound", err)
 	}
-	if _, err := db.ClaimEnvironmentWorkItem(other.ID, item.ID, "alice", first.ID, time.Minute); !errors.Is(err, ErrWorkItemNotFound) {
+	if _, err := db.ClaimEnvironmentWorkItem(other.ID, item.ID, "alice", first.ID, "", time.Minute); !errors.Is(err, ErrWorkItemNotFound) {
 		t.Fatalf("cross-environment claim = %v, want ErrWorkItemNotFound", err)
 	}
 }
@@ -219,7 +219,7 @@ func TestSweepExpiredWorkItemsAcrossEnvironments(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", conversation.ID, 10*time.Millisecond); err != nil {
+		if _, err := db.ClaimEnvironmentWorkItem(env.ID, item.ID, "alice", conversation.ID, "", 10*time.Millisecond); err != nil {
 			t.Fatal(err)
 		}
 		items = append(items, item)
@@ -228,7 +228,7 @@ func TestSweepExpiredWorkItemsAcrossEnvironments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ClaimEnvironmentWorkItem(first.ID, live.ID, "alice", conversation.ID, time.Hour); err != nil {
+	if _, err := db.ClaimEnvironmentWorkItem(first.ID, live.ID, "alice", conversation.ID, "", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(30 * time.Millisecond)

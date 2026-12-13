@@ -1,5 +1,5 @@
 /**
- * Glitch Text Effect — CyberStrike AI
+ * Glitch Text Effect — VeritySec
  *
  * Intercepts the streaming plain-text pipeline to add a "decrypt" reveal
  * effect on each new character. Only active when body.cyber-mode is set.

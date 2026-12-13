@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,7 +30,7 @@ func RegisterExecutionControlTools(server *Server, external *ExternalMCPManager)
 
 	server.RegisterTool(Tool{
 		Name:             builtin.ToolGetToolExecution,
-		Description:      "Query the current status, results, and errors of a background tool execution. After an external MCP tool wait times out, use the execution_id to keep checking progress.",
+		Description:      "Query the current status, results, and errors of a tool execution by its execution UUID. After an external MCP tool wait times out, use the execution_id to keep checking progress. chatcmpl-tool-*/call_* values are reducer file names, not execution IDs; if unsure, call environment_activity and use a returned UUID.",
 		ShortDescription: "Query background tool execution status",
 		InputSchema: map[string]interface{}{
 			"type": "object",
@@ -47,7 +48,7 @@ func RegisterExecutionControlTools(server *Server, external *ExternalMCPManager)
 		}
 		exec := lookupToolExecution(server, external, id)
 		if exec == nil {
-			return textToolResult("execution_id not found: "+id, true), nil
+			return textToolResult(executionNotFoundMessage(server, ctx, id), true), nil
 		}
 		return textToolResult(formatExecutionForModel(exec, executionFormatOptionsFromArgs(args)), false), nil
 	})
@@ -80,7 +81,7 @@ func RegisterExecutionControlTools(server *Server, external *ExternalMCPManager)
 			return textToolResult("Failed to wait for execution: "+err.Error(), true), nil
 		}
 		if snap == nil || snap.Execution == nil {
-			return textToolResult("execution_id not found: "+id, true), nil
+			return textToolResult(executionNotFoundMessage(server, ctx, id), true), nil
 		}
 		body := formatExecutionForModel(snap.Execution, executionFormatOptionsFromArgs(args))
 		if errors.Is(err, ErrExecutionWaitTimeout) {
@@ -150,7 +151,51 @@ func lookupToolExecution(server *Server, external *ExternalMCPManager, id string
 			return exec
 		}
 	}
+	if server != nil && server.storage != nil {
+		if exec, err := server.storage.GetToolExecution(id); err == nil && exec != nil {
+			return exec
+		}
+	}
 	return nil
+}
+
+// executionNotFoundMessage turns a miss into a one-step recovery: reducer file
+// names are called out, and real completed execution IDs are offered instead.
+func executionNotFoundMessage(server *Server, ctx context.Context, id string) string {
+	msg := "execution_id not found: " + id
+	base := strings.TrimSpace(id)
+	if i := strings.LastIndexAny(base, "/\\"); i >= 0 {
+		base = base[i+1:]
+	}
+	if strings.HasPrefix(base, "chatcmpl-tool-") || strings.HasPrefix(base, "call_") || strings.HasPrefix(base, "call-") {
+		msg += ". " + base + " is a reducer file name, not an execution ID"
+	}
+	if server == nil || server.storage == nil {
+		return msg
+	}
+	conversationID := MCPConversationIDFromContext(ctx)
+	execs, err := server.storage.LoadToolExecutions()
+	if err != nil {
+		return msg
+	}
+	sort.Slice(execs, func(i, j int) bool { return execs[i].StartTime.After(execs[j].StartTime) })
+	hinted := make([]string, 0, 5)
+	for _, exec := range execs {
+		if exec == nil || exec.Status != "completed" || exec.ID == id {
+			continue
+		}
+		if conversationID != "" && exec.ConversationID != conversationID {
+			continue
+		}
+		hinted = append(hinted, exec.ID+" ("+exec.ToolName+")")
+		if len(hinted) == 5 {
+			break
+		}
+	}
+	if len(hinted) == 0 {
+		return msg
+	}
+	return msg + ". Recent completed executions in this conversation: " + strings.Join(hinted, ", ") + ". Use one of these UUIDs."
 }
 
 type executionFormatOptions struct {

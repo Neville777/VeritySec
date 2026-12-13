@@ -28,6 +28,7 @@ type ModelCallManifest struct {
 	ToolClassCounts  map[string]int `json:"tool_class_counts,omitempty"`
 	StaticToolCount  int            `json:"static_tool_count,omitempty"`
 	DynamicToolCount int            `json:"dynamic_tool_count,omitempty"`
+	ToolNames        []string       `json:"tool_names,omitempty"`
 	UserMessages     int            `json:"user_messages"`
 	AssistantMsgs    int            `json:"assistant_messages"`
 	ToolMessages     int            `json:"tool_messages"`
@@ -88,6 +89,7 @@ func (m *ModelCallManifest) addToolClassBreakdown(tools []*schema.ToolInfo) {
 			continue
 		}
 		class := toolregistry.CategoryFor(t.Name, t.Desc)
+		m.ToolNames = append(m.ToolNames, t.Name)
 		if m.ToolClassChars == nil {
 			m.ToolClassChars = map[string]int{}
 			m.ToolClassCounts = map[string]int{}

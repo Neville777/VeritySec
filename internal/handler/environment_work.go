@@ -182,6 +182,7 @@ func (h *ProjectHandler) GetEnvironmentWorkItem(c *gin.Context) {
 
 type environmentWorkActionRequest struct {
 	ConversationID string   `json:"conversation_id"`
+	RunID          string   `json:"run_id"`
 	LeaseSeconds   int      `json:"lease_seconds"`
 	Reason         string   `json:"reason"`
 	Result         string   `json:"result"`
@@ -202,7 +203,7 @@ func (h *ProjectHandler) ClaimEnvironmentWorkItem(c *gin.Context) {
 	var req environmentWorkActionRequest
 	_ = c.ShouldBindJSON(&req)
 	item, err := h.db.ClaimEnvironmentWorkItem(env.ID, c.Param("workItemId"), session.UserID,
-		req.ConversationID, time.Duration(req.LeaseSeconds)*time.Second)
+		req.ConversationID, req.RunID, time.Duration(req.LeaseSeconds)*time.Second)
 	if err != nil {
 		writeWorkError(c, err)
 		return

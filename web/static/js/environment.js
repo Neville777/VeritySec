@@ -229,10 +229,10 @@
         setBadge('environment-system-count', (s.fact_count || 0) + (s.open_engagements || 0));
         setBadge('environment-capabilities-count', capabilityRows.length);
         setBadge('environment-governance-count', openApprovals);
-        primeExpandedSections(s, openApprovals, capabilityRows);
+        primeExpandedSections(s, openApprovals, capabilityRows, observationsData);
     }
 
-    function primeExpandedSections(summary, openApprovals, capabilityRows) {
+    function primeExpandedSections(summary, openApprovals, capabilityRows, observationsData) {
         if (!lastEnvironment) return;
         if (primedEnvID === lastEnvironment.id) return;
         primedEnvID = lastEnvironment.id;
@@ -297,10 +297,20 @@
             if (markNew('work:' + item.id)) row.classList.add('is-new');
             row.appendChild(el('div', 'environment-item-title', (item.title || 'Work item') + ' · ' + (item.kind || 'generic')));
             var chips = [{ text: item.status || 'open', tone: toneForStatus(item.status) }];
+            if (item.outcome) {
+                var outcomeTone = item.outcome === 'completed' ? 'ok' : (item.outcome === 'partial' ? 'warn' : (item.outcome === 'inconclusive' || item.outcome === 'failed' ? 'danger' : ''));
+                chips.push({ text: 'outcome: ' + item.outcome, tone: outcomeTone });
+            }
             if (item.claimed_by_conversation) {
                 chips.push({ text: item.claimed_by_conversation === cid ? 'held by this chat' : 'held by chat ' + shorten(item.claimed_by_conversation, 8), tone: 'accent' });
             }
             if (item.blocked_reason) chips.push({ text: 'blocked: ' + shorten(item.blocked_reason, 40), tone: 'warn' });
+            if (item.stages && item.stages.length) {
+                item.stages.forEach(function (s) {
+                    var stageTone = s.status === 'executed' ? 'ok' : (s.status === 'blocked' || s.status === 'failed' ? 'danger' : (s.status === 'not_completed' ? 'warn' : ''));
+                    chips.push({ text: s.name + ': ' + s.status, tone: stageTone });
+                });
+            }
             chips.push({ text: shorten(item.id, 10) });
             appendChips(row, chips);
             var actions = el('div', 'environment-approval-actions');
@@ -527,7 +537,7 @@
             title: function (f) { return f.summary || f.fact_key || 'Fact'; },
             meta: function (f) { return [{ text: f.category || 'fact' }, { text: f.confidence ? 'confidence ' + f.confidence : '' }, { text: shorten(f.fact_key, 16) }]; },
             tone: function () { return 'ok'; },
-            empty: 'No validated facts yet. Facts are the environment’s structured understanding of the system.'
+            empty: 'No validated facts yet. Facts are the environment's structured understanding of the system.'
         });
     }
 
@@ -823,8 +833,6 @@
         node.classList.add('is-fresh');
     }
 
-    // While any artifact is still being captured, poll so durable byte counts
-    // advance in place instead of waiting for the next user action.
     function scheduleStreamRefresh(artifactsData) {
         if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
         var rows = (artifactsData && artifactsData.artifacts) || [];
@@ -912,8 +920,8 @@
             p.classList.add('is-open');
             var name = byId('environment-panel-name');
             if (name) name.focus({ preventScroll: true });
+            refreshEnvironmentPanel();
         });
-        refreshEnvironmentPanel();
     }
 
     function closePanel() {

@@ -13,6 +13,7 @@ import (
 	"veritysec/internal/database"
 	"veritysec/internal/delegation"
 	"veritysec/internal/mcp"
+	"veritysec/internal/mcp/builtin"
 	"veritysec/internal/multiagent"
 	"veritysec/internal/security"
 
@@ -54,6 +55,25 @@ func (h *AgentHandler) DelegationService() *delegation.Service {
 		}
 	})
 	return h.delegationSvc
+}
+
+// delegationOwnsApproval reports whether the generic conversation tool HITL must stay silent for this call because
+// another control is the single authoritative approver (see delegation.WhoAsks): the delegation service asks itself
+// (policy ask), or the call will be refused without asking anyone. Anything undetermined falls through to the
+// generic HITL, so a call is never silently auto-approved.
+func (h *AgentHandler) delegationOwnsApproval(ctx context.Context, conversationID, toolName, arguments string) bool {
+	if !strings.EqualFold(strings.TrimSpace(toolName), builtin.ToolDelegateTask) || h.hitlManager == nil {
+		return false
+	}
+	var args map[string]interface{}
+	if strings.TrimSpace(arguments) != "" {
+		_ = json.Unmarshal([]byte(arguments), &args)
+	}
+	if strings.TrimSpace(mcp.MCPConversationIDFromContext(ctx)) == "" {
+		ctx = mcp.WithMCPConversationID(ctx, conversationID)
+	}
+	owner := h.DelegationService().ApprovalOwner(ctx, args, h.hitlManager.NeedsToolApproval(conversationID, toolName))
+	return owner.SuppressesConversationHITL()
 }
 
 // delegationTurn builds the per-run context the delegate_task tool needs: stream events (also recorded with the
@@ -136,17 +156,14 @@ func (a delegationApprover) ApproveDelegation(ctx context.Context, req delegatio
 		"target": d.TargetChannelID, "objective": d.Objective, "evidence_refs": d.EvidenceRefs, "expected_output": d.ExpectedOutput,
 	}
 	argsJSON, _ := json.Marshal(args)
-	egress := "Evidence and context for this task will be sent to " + req.Target.Provider + " (" + req.Target.Model + ")."
-	if req.SameProvider {
-		egress = "The delegate runs on the same provider (" + req.Target.Provider + ") as the requester."
-	}
+	egress := delegation.EgressNotice(req)
 	timeout := time.Duration(req.TimeoutSeconds) * time.Second
 	createdAt := time.Now().UTC()
 	payload := map[string]interface{}{
 		"toolName": "delegate_task", "arguments": string(argsJSON), "argumentsObj": args, "source": "delegation", "toolCallId": "",
 		"kind": "delegation", "delegationId": d.ID, "targetChannelId": req.Target.ChannelID, "targetChannelName": req.Target.ChannelName,
 		"targetProvider": req.Target.Provider, "targetModel": req.Target.Model, "sameProvider": req.SameProvider,
-		"dataEgress": !req.SameProvider, "egressNotice": egress, "evidenceItems": len(req.Evidence),
+		"dataEgress": !req.SameProvider, "egressNotice": egress, "evidenceItems": len(req.Evidence), "evidenceRefs": d.EvidenceRefs,
 		"hitlApproval": map[string]interface{}{"createdAt": createdAt, "timeoutSeconds": req.TimeoutSeconds, "expiresAt": createdAt.Add(timeout)},
 	}
 	h.enrichHitlApprovalPayload(d.ConversationID, d.RequestedByMessageID, payload)
@@ -217,6 +234,11 @@ func (r delegationRunner) RunDelegate(ctx context.Context, req delegation.RunReq
 	runCfg, _, err := h.configForAIChannel(req.Target.ChannelID)
 	if err != nil {
 		return delegation.RunOutput{Err: err}
+	}
+	// The approval was given for this exact provider and model: if the channel was reconfigured since, nothing is sent.
+	if !strings.EqualFold(strings.TrimSpace(runCfg.OpenAI.Provider), strings.TrimSpace(req.Target.Provider)) ||
+		!strings.EqualFold(strings.TrimSpace(runCfg.OpenAI.Model), strings.TrimSpace(req.Target.Model)) {
+		return delegation.RunOutput{Err: errors.New("the delegate channel was reconfigured after the delegation was approved")}
 	}
 	h.applyBYOKOverrideForUser(runCfg, req.Principal.UserID)
 	runCfg.Agent.MaxIterations = req.Budget.MaxIterations
@@ -297,7 +319,7 @@ func (h *AgentHandler) CancelDelegation(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "only the requester or an administrator can cancel a delegation"})
 		return
 	}
-	switch err := h.DelegationService().Cancel(d.ID); {
+	switch err := h.DelegationService().Cancel(d.ID, database.CancelReasonUser); {
 	case errors.Is(err, delegation.ErrNotCancellable):
 		c.JSON(http.StatusConflict, gin.H{"error": "delegation is not pending or running", "status": d.Status})
 		return
@@ -336,13 +358,22 @@ func (h *AgentHandler) GetDelegation(c *gin.Context) {
 			pkg = raw
 		}
 	}
+	// A result that arrived after the delegation stopped running (never a contribution): redacted, capped, for
+	// inspection behind the same conversation access check as the rest of this response.
+	var lateResult interface{}
+	if d.LateResultJSON != "" {
+		var raw json.RawMessage
+		if json.Unmarshal([]byte(d.LateResultJSON), &raw) == nil {
+			lateResult = raw
+		}
+	}
 	contribution := ""
 	if d.ResultMessageID != "" && d.Status == database.DelegationCompleted {
 		_ = h.db.QueryRow(`SELECT content FROM messages WHERE id = ?`, d.ResultMessageID).Scan(&contribution)
 	}
 	tokens, cost, calls := h.db.DelegationUsage(d.ResultMessageID)
 	c.JSON(http.StatusOK, gin.H{
-		"delegation": d, "context": pkg, "contribution": contribution, "unverified": d.Status == database.DelegationCompleted,
+		"delegation": d, "context": pkg, "lateResult": lateResult, "contribution": contribution, "unverified": d.Status == database.DelegationCompleted,
 		"usage": gin.H{"calls": calls, "tokens": tokens, "costUsd": cost, "channelId": d.TargetChannelID, "model": d.TargetModel},
 	})
 }

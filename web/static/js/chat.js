@@ -5116,7 +5116,7 @@ function assistantReplyStopped(processDetails, content) {
                 }
                 return !(data && data.finalized === true);
             }
-            if (et === 'error' || et === 'cancelled' || et === 'timeout' || et === 'token_budget_exhausted') return true;
+            if (et === 'error' || et === 'cancelled' || et === 'timeout' || et === 'token_budget_exhausted' || et === 'token_budget_paused') return true;
         }
     }
     return false;

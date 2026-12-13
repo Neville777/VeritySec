@@ -499,6 +499,13 @@ CREATE TABLE delegations (
     created_at DATETIME NOT NULL,
     started_at DATETIME,
     finished_at DATETIME,
+    -- Execution identity of the run attempt (set when the row moves to running); every transition out of running
+    -- is conditional on it.
+    run_id TEXT NOT NULL DEFAULT '',
+    -- Why the delegation ended without completing: user | restart | timeout | approval_timeout.
+    cancel_reason TEXT NOT NULL DEFAULT '',
+    -- Redacted, size-capped record of a result that arrived after the delegation was no longer running.
+    late_result_json TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 );
 

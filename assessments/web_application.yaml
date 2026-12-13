@@ -1,0 +1,156 @@
+domain: web_application
+title: "Web Application Security Assessment"
+description: "Comprehensive security assessment of web applications and their APIs"
+aliases: ["web", "webapp", "website", "web app", "http", "https"]
+
+target_types:
+  - url
+  - domain
+  - ip_with_port
+
+input_artifacts:
+  - type: url
+    description: "Target URL or base URL of the application"
+    required: true
+  - type: credentials
+    description: "Test account credentials for authenticated testing"
+    required: false
+  - type: api_spec
+    description: "OpenAPI/Swagger specification"
+    required: false
+
+objectives:
+  - id: web.recon
+    title: "Application Reconnaissance"
+    description: "Identify application technology stack, entry points, and architecture"
+    stage: RECONNAISSANCE
+    checks:
+      - id: web.recon.tech_stack
+        question: "Technology stack identified (framework, server, language)?"
+        required: true
+      - id: web.recon.entry_points
+        question: "All entry points enumerated (forms, APIs, file uploads)?"
+        required: true
+      - id: web.recon.sitemap
+        question: "Application sitemap and directory structure mapped?"
+        required: false
+
+  - id: web.auth
+    title: "Authentication & Session Management"
+    description: "Assess authentication mechanisms, session handling, and credential policies"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: web.auth.brute_force
+        question: "Account lockout and rate limiting tested?"
+        required: true
+      - id: web.auth.session_mgmt
+        question: "Session token entropy, expiration, and fixation tested?"
+        required: true
+      - id: web.auth.password_policy
+        question: "Password policy strength assessed?"
+        required: false
+      - id: web.auth.mfa
+        question: "Multi-factor authentication bypass tested (if present)?"
+        required: false
+
+  - id: web.authz
+    title: "Authorization & Access Control"
+    description: "Test horizontal and vertical privilege escalation, IDOR, BOLA"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: web.authz.idor
+        question: "IDOR/BOLA tested on all object references?"
+        required: true
+      - id: web.authz.privilege_escalation
+        question: "Vertical privilege escalation tested?"
+        required: true
+      - id: web.authz.horizontal
+        question: "Horizontal access control tested between user roles?"
+        required: true
+
+  - id: web.injection
+    title: "Injection Vulnerabilities"
+    description: "Test for SQL injection, command injection, SSTI, LDAP injection"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: web.injection.sql
+        question: "SQL injection tested on all input parameters?"
+        required: true
+      - id: web.injection.command
+        question: "OS command injection tested?"
+        required: true
+      - id: web.injection.ssti
+        question: "Server-side template injection tested?"
+        required: false
+      - id: web.injection.xxe
+        question: "XXE tested on XML-accepting endpoints?"
+        required: false
+
+  - id: web.xss
+    title: "Cross-Site Scripting"
+    description: "Test for reflected, stored, and DOM-based XSS"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: web.xss.reflected
+        question: "Reflected XSS tested on all reflected parameters?"
+        required: true
+      - id: web.xss.stored
+        question: "Stored XSS tested on all persistent inputs?"
+        required: true
+      - id: web.xss.dom
+        question: "DOM-based XSS tested?"
+        required: false
+
+  - id: web.business_logic
+    title: "Business Logic Flaws"
+    description: "Test application-specific logic for bypass and abuse scenarios"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: web.business_logic.workflow
+        question: "Multi-step workflow bypass tested?"
+        required: true
+      - id: web.business_logic.race
+        question: "Race condition and TOCTOU tested on critical operations?"
+        required: false
+
+  - id: web.data_exposure
+    title: "Sensitive Data Exposure"
+    description: "Check for information disclosure, insecure storage, and transport security"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: web.data_exposure.transport
+        question: "TLS configuration and certificate validated?"
+        required: true
+      - id: web.data_exposure.headers
+        question: "Security headers assessed (CSP, HSTS, X-Frame-Options)?"
+        required: true
+      - id: web.data_exposure.information
+        question: "Information disclosure in errors, comments, and metadata checked?"
+        required: true
+
+  - id: web.config
+    title: "Security Misconfiguration"
+    description: "Check server configuration, default credentials, unnecessary services"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: web.config.defaults
+        question: "Default credentials and admin interfaces tested?"
+        required: true
+      - id: web.config.cors
+        question: "CORS policy assessed?"
+        required: true
+      - id: web.config.methods
+        question: "HTTP methods and verb tampering tested?"
+        required: false
+
+suggested_tools:
+  - nmap
+  - nikto
+  - sqlmap
+  - nuclei
+  - ffuf
+  - dirb
+  - wpscan
+  - dalfox
+  - httpx
+  - feroxbuster

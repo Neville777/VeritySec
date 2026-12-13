@@ -27,6 +27,10 @@ func TestEnvironmentContextBlockProjectsAccumulatedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := createAuthInvestigation(t, f.db, first.ID, project.ID, "")
+	if _, err := f.db.Exec(`INSERT INTO tool_executions (id, tool_name, arguments, status, conversation_id, start_time)
+		VALUES ('exec-context-1', 'execute-python-script', '{}', 'completed', ?, CURRENT_TIMESTAMP)`, first.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.db.UpsertProjectFact(&database.ProjectFact{
 		ProjectID: project.ID, FactKey: "context/exposure", Summary: "port 443 is internet-facing", Confidence: "confirmed",
 	}); err != nil {
@@ -39,7 +43,7 @@ func TestEnvironmentContextBlockProjectsAccumulatedWork(t *testing.T) {
 	}
 	h := &AgentHandler{db: f.db, logger: zap.NewNop()}
 	block := h.environmentContextBlock(second.ID)
-	for _, want := range []string{"<environment_context>", env.ID, inv.Title, "context/exposure", "port 443 is internet-facing", "persistent environment"} {
+	for _, want := range []string{"<environment_context>", env.ID, inv.Title, "context/exposure", "port 443 is internet-facing", "persistent environment", "recent_activity", "exec-context-1"} {
 		if !strings.Contains(block, want) {
 			t.Fatalf("environment context missing %q:\n%s", want, block)
 		}

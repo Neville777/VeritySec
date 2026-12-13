@@ -26,6 +26,7 @@ const (
 	Markdown Format = "md"
 	HTML     Format = "html"
 	DOCX     Format = "docx"
+	PDF      Format = "pdf"
 )
 
 // ParseAudience validates an audience name.
@@ -40,10 +41,10 @@ func ParseAudience(s string) (Audience, error) {
 // ParseFormat validates a format name.
 func ParseFormat(s string) (Format, error) {
 	switch f := Format(strings.ToLower(strings.TrimSpace(s))); f {
-	case Markdown, HTML, DOCX:
+	case Markdown, HTML, DOCX, PDF:
 		return f, nil
 	}
-	return "", fmt.Errorf("format must be md, html or docx")
+	return "", fmt.Errorf("format must be md, html, docx or pdf")
 }
 
 // ContentType returns the HTTP content type and file extension of a format.
@@ -53,6 +54,8 @@ func (f Format) ContentType() (contentType, ext string) {
 		return "text/html; charset=utf-8", "html"
 	case DOCX:
 		return MIME, "docx"
+	case PDF:
+		return PDFMIME, "pdf"
 	}
 	return "text/markdown; charset=utf-8", "md"
 }
@@ -109,6 +112,8 @@ func RenderEngagementNarrative(d *Dataset, a Audience, f Format, generatedAt tim
 		return markdownToHTML("Engagement report: "+d.Engagement.Name, string(md)), nil
 	case DOCX:
 		return markdownToDocx(string(md))
+	case PDF:
+		return markdownToPDF("Engagement report: "+d.Engagement.Name, string(md))
 	}
 	return nil, fmt.Errorf("unknown format %q", f)
 }

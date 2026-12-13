@@ -245,17 +245,17 @@
       }
     }
 
-    if (typeof window.cyberStrikeSoundFx !== 'undefined') {
+    if (typeof window.veritysecSoundFx !== 'undefined') {
       if (evt.type === 'message' && evt.role === 'assistant') {
-        try { window.cyberStrikeSoundFx.play('message'); } catch (e) {}
+        try { window.veritysecSoundFx.play('message'); } catch (e) {}
       }
       if (evt.type === 'process_detail' && evt.detail) {
         var evtType = evt.detail.eventType || '';
         if (evtType === 'tool_call') {
-          try { window.cyberStrikeSoundFx.play('toolStart'); } catch (e) {}
+          try { window.veritysecSoundFx.play('toolStart'); } catch (e) {}
         } else if (evtType === 'tool_result') {
           var success = evt.detail.success !== false && evt.detail.status !== 'error';
-          try { window.cyberStrikeSoundFx.play(success ? 'toolSuccess' : 'toolFail'); } catch (e) {}
+          try { window.veritysecSoundFx.play(success ? 'toolSuccess' : 'toolFail'); } catch (e) {}
         }
       }
     }

@@ -1,10 +1,13 @@
 package handler
 
 import (
+	"bufio"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -284,15 +287,14 @@ func (h *CVEFeedHandler) FetchAndCacheFromNVD() {
 	now := time.Now().UTC()
 	pubStart := now.AddDate(0, 0, -30).Format("2006-01-02T15:04:05.000")
 	pubEnd := now.Format("2006-01-02T15:04:05.000")
-	// NVD returns the oldest matches first, so page through the whole window.
-	const pageSize, maxPages = 2000, 10
-	client := &http.Client{Timeout: 60 * time.Second}
+	const pageSize = 2000
+	client := &http.Client{Timeout: 90 * time.Second}
 	var nvdResp nvdResponse
 	var fetchErr error
-	for page := 0; page < maxPages; page++ {
+	for startIndex := 0; ; startIndex += pageSize {
 		url := fmt.Sprintf(
 			"https://services.nvd.nist.gov/rest/json/cves/2.0?pubStartDate=%s&pubEndDate=%s&resultsPerPage=%d&startIndex=%d",
-			pubStart, pubEnd, pageSize, page*pageSize,
+			pubStart, pubEnd, pageSize, startIndex,
 		)
 		resp, err := client.Get(url)
 		if err != nil {
@@ -306,6 +308,10 @@ func (h *CVEFeedHandler) FetchAndCacheFromNVD() {
 		if rerr != nil {
 			fetchErr = fmt.Errorf("NVD API read failed: %w", rerr)
 			h.logger.Warn("NVD API read failed", zap.Error(rerr))
+			break
+		}
+		if status == 403 || status == 429 {
+			h.logger.Warn("NVD API rate-limited, stopping pagination", zap.Int("status", status), zap.Int("fetched_so_far", len(nvdResp.Vulnerabilities)))
 			break
 		}
 		if status != 200 {
@@ -323,6 +329,7 @@ func (h *CVEFeedHandler) FetchAndCacheFromNVD() {
 		if len(pageResp.Vulnerabilities) < pageSize || len(nvdResp.Vulnerabilities) >= pageResp.TotalResults {
 			break
 		}
+		time.Sleep(6 * time.Second) // NVD rate limit: ~10 req/min without API key
 	}
 	if len(nvdResp.Vulnerabilities) == 0 {
 		if fetchErr == nil {
@@ -465,8 +472,140 @@ func (h *CVEFeedHandler) FetchAndCacheFromNVD() {
 		count++
 	}
 	h.logger.Info("NVD CVE feed cached", zap.Int("count", count), zap.Int("total_returned", len(nvdResp.Vulnerabilities)))
-	// A partial page failure still cached what was fetched; report it as the last error but keep records.
 	h.recordSync(count, fetchErr)
+
+	// Enrich with EPSS scores and CISA KEV — both are single bulk downloads.
+	h.enrichEPSS(client)
+	h.enrichKEV(client)
+}
+
+// enrichEPSS downloads EPSS scores from FIRST.org and updates the cache.
+// The CSV endpoint returns all scored CVEs (~250k rows); we batch-update only rows in our cache.
+func (h *CVEFeedHandler) enrichEPSS(client *http.Client) {
+	resp, err := client.Get("https://epss.cyentia.com/epss_scores-current.csv.gz")
+	if err != nil {
+		h.logger.Warn("EPSS fetch failed", zap.Error(err))
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		h.logger.Warn("EPSS non-200", zap.Int("status", resp.StatusCode))
+		return
+	}
+	gz, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		h.logger.Warn("EPSS gzip failed", zap.Error(err))
+		return
+	}
+	defer gz.Close()
+
+	scanner := bufio.NewScanner(gz)
+	scanner.Buffer(make([]byte, 256*1024), 256*1024)
+
+	// Skip header lines (first line is a comment with model version, second is CSV header)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if len(line) > 0 && line[0] != '#' {
+			break // this was the CSV header: cve,epss,percentile
+		}
+	}
+
+	tx, err := h.db.Begin()
+	if err != nil {
+		h.logger.Warn("EPSS tx begin failed", zap.Error(err))
+		return
+	}
+	stmt, err := tx.Prepare("UPDATE cve_cache SET epss_score = ?, epss_percentile = ? WHERE cve_id = ?")
+	if err != nil {
+		_ = tx.Rollback()
+		h.logger.Warn("EPSS prepare failed", zap.Error(err))
+		return
+	}
+	defer stmt.Close()
+
+	updated := 0
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		parts := strings.SplitN(line, ",", 4)
+		if len(parts) < 3 {
+			continue
+		}
+		cveID := strings.TrimSpace(parts[0])
+		if !strings.HasPrefix(cveID, "CVE-") {
+			continue
+		}
+		epss, err1 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		pctl, err2 := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		res, _ := stmt.Exec(epss, pctl, cveID)
+		if n, _ := res.RowsAffected(); n > 0 {
+			updated++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.Warn("EPSS tx commit failed", zap.Error(err))
+		return
+	}
+	h.logger.Info("EPSS enrichment done", zap.Int("updated", updated))
+}
+
+// enrichKEV downloads the CISA Known Exploited Vulnerabilities catalog and flags matching CVEs.
+func (h *CVEFeedHandler) enrichKEV(client *http.Client) {
+	resp, err := client.Get("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json")
+	if err != nil {
+		h.logger.Warn("KEV fetch failed", zap.Error(err))
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		h.logger.Warn("KEV non-200", zap.Int("status", resp.StatusCode))
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
+	if err != nil {
+		h.logger.Warn("KEV read failed", zap.Error(err))
+		return
+	}
+	var kevData struct {
+		Vulnerabilities []struct {
+			CveID string `json:"cveID"`
+		} `json:"vulnerabilities"`
+	}
+	if err := json.Unmarshal(body, &kevData); err != nil {
+		h.logger.Warn("KEV parse failed", zap.Error(err))
+		return
+	}
+
+	tx, err := h.db.Begin()
+	if err != nil {
+		h.logger.Warn("KEV tx begin failed", zap.Error(err))
+		return
+	}
+	stmt, err := tx.Prepare("UPDATE cve_cache SET kev_known_exploited = 1 WHERE cve_id = ?")
+	if err != nil {
+		_ = tx.Rollback()
+		h.logger.Warn("KEV prepare failed", zap.Error(err))
+		return
+	}
+	defer stmt.Close()
+
+	updated := 0
+	for _, v := range kevData.Vulnerabilities {
+		res, _ := stmt.Exec(v.CveID)
+		if n, _ := res.RowsAffected(); n > 0 {
+			updated++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.Warn("KEV tx commit failed", zap.Error(err))
+		return
+	}
+	h.logger.Info("KEV enrichment done", zap.Int("catalog_size", len(kevData.Vulnerabilities)), zap.Int("matched", updated))
 }
 
 func (h *CVEFeedHandler) recordSync(count int, err error) {

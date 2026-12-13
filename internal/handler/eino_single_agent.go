@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"veritysec/internal/agent"
 	"veritysec/internal/agentfinalizer"
 	"veritysec/internal/delegation"
 	"veritysec/internal/mcp"
@@ -255,6 +256,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 			rawProgressCallback(eventType, message, data)
 		}
 		taskCtxLoop := mcp.WithMCPConversationID(taskCtx, conversationID)
+		taskCtxLoop = agent.WithRunID(taskCtxLoop, assistantMessageID)
 		taskCtxLoop = mcp.WithMCPParticipantID(taskCtxLoop, prep.ParticipantID)
 		taskCtxLoop = mcp.WithMCPActingParticipantID(taskCtxLoop, prep.ActingParticipantID)
 		taskCtxLoop = multiagent.WithRunAttribution(taskCtxLoop, attr)
@@ -326,6 +328,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 		// and the user decides whether another model should take over. It is never retried or routed around.
 		if ref, refused := multiagent.ProviderRefusal(runErr); refused && !errors.Is(context.Cause(baseCtx), ErrTaskCancelled) {
 			h.markEngagementStageOnRunEnd(conversationID, assistantMessageID, "", runErr)
+			h.releaseWorkItemsOnRunEnd(conversationID, assistantMessageID, "refused", cumulativeMCPExecutionIDs)
 			if result == nil {
 				result = &multiagent.RunResult{}
 			}
@@ -381,6 +384,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 		}
 		if errors.Is(cause, ErrTaskCancelled) {
 			h.markEngagementStageOnRunEnd(conversationID, assistantMessageID, "cancelled", nil)
+			h.releaseWorkItemsOnRunEnd(conversationID, assistantMessageID, "cancelled", cumulativeMCPExecutionIDs)
 			taskStatus = "cancelled"
 			h.tasks.UpdateTaskStatus(conversationID, taskStatus)
 			h.recordFailedOutcome(assistantMessageID, agentfinalizer.CompletionCancelled)
@@ -407,6 +411,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 
 		if taskDeadlineExceeded(taskCtx) {
 			h.markEngagementStageOnRunEnd(conversationID, assistantMessageID, "timeout", nil)
+			h.releaseWorkItemsOnRunEnd(conversationID, assistantMessageID, "timeout", cumulativeMCPExecutionIDs)
 			taskStatus = "timeout"
 			h.tasks.UpdateTaskStatus(conversationID, taskStatus)
 			timeoutMsg := "task execution timed out and was automatically terminated."
@@ -428,6 +433,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 		}
 
 		h.markEngagementStageOnRunEnd(conversationID, assistantMessageID, "", runErr)
+		h.releaseWorkItemsOnRunEnd(conversationID, assistantMessageID, "failed", cumulativeMCPExecutionIDs)
 		h.logger.Error("Eino ADK single-agent execution failed", zap.Error(runErr))
 		taskStatus = "failed"
 		h.tasks.UpdateTaskStatus(conversationID, taskStatus)
@@ -463,6 +469,10 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 		}
 	}
 	h.persistFinalizationDecision(conversationID, assistantMessageID, "eino_single", cumulativeMCPExecutionIDs, multiagent.AggregatedReasoningFromTraceJSON(result.LastAgentTraceInput), decision)
+
+	if result.Status == multiagent.RunStatusTokenBudgetExhausted {
+		h.releaseWorkItemsOnRunEnd(conversationID, assistantMessageID, result.Status, cumulativeMCPExecutionIDs)
+	}
 
 	if result.LastAgentTraceInput != "" || result.LastAgentTraceOutput != "" {
 		if err := h.db.SaveAgentTrace(conversationID, result.LastAgentTraceInput, result.LastAgentTraceOutput); err != nil {

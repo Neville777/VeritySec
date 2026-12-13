@@ -1,0 +1,138 @@
+domain: iot_device
+title: "IoT Device Security Assessment"
+description: "Security assessment of IoT devices, firmware, and embedded systems"
+aliases: ["iot", "firmware", "embedded", "device", "hardware", "smart device"]
+
+target_types:
+  - firmware_file
+  - device_ip
+  - binary_file
+
+input_artifacts:
+  - type: firmware
+    description: "Firmware image or update file"
+    required: false
+  - type: device
+    description: "Physical device on accessible network"
+    required: false
+  - type: documentation
+    description: "Device documentation, default credentials list"
+    required: false
+  - type: pcap
+    description: "Network capture of device traffic"
+    required: false
+
+objectives:
+  - id: iot.firmware
+    title: "Firmware Analysis"
+    description: "Extract and analyze firmware composition"
+    stage: RECONNAISSANCE
+    checks:
+      - id: iot.firmware.extraction
+        question: "Firmware filesystem extracted and structure analyzed?"
+        required: true
+      - id: iot.firmware.os
+        question: "Operating system and kernel version identified?"
+        required: true
+      - id: iot.firmware.binaries
+        question: "Compiled binaries identified and analyzed?"
+        required: true
+      - id: iot.firmware.secrets
+        question: "Hardcoded credentials, keys, and certificates searched?"
+        required: true
+
+  - id: iot.auth
+    title: "Authentication & Default Credentials"
+    description: "Test authentication mechanisms and default credential usage"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: iot.auth.defaults
+        question: "Default and common credentials tested?"
+        required: true
+      - id: iot.auth.mechanism
+        question: "Authentication mechanism strength assessed?"
+        required: true
+      - id: iot.auth.recovery
+        question: "Password recovery/reset mechanism tested?"
+        required: false
+
+  - id: iot.network
+    title: "Network Services"
+    description: "Enumerate and assess exposed network services"
+    stage: ENUMERATION
+    checks:
+      - id: iot.network.services
+        question: "All exposed network services enumerated?"
+        required: true
+      - id: iot.network.protocols
+        question: "Protocol security assessed (MQTT, CoAP, UPnP, mDNS)?"
+        required: true
+      - id: iot.network.encryption
+        question: "Network communication encryption assessed?"
+        required: true
+
+  - id: iot.update
+    title: "Firmware Update Mechanism"
+    description: "Assess the security of the firmware update process"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: iot.update.signing
+        question: "Firmware update signature verification tested?"
+        required: true
+      - id: iot.update.transport
+        question: "Update delivery channel security assessed?"
+        required: true
+      - id: iot.update.rollback
+        question: "Downgrade/rollback attack tested?"
+        required: false
+
+  - id: iot.cloud
+    title: "Device-to-Cloud Communication"
+    description: "Assess communication between device and cloud services"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: iot.cloud.api
+        question: "Cloud API endpoints discovered and assessed?"
+        required: true
+      - id: iot.cloud.auth
+        question: "Device-to-cloud authentication assessed?"
+        required: true
+      - id: iot.cloud.data
+        question: "Data transmitted to cloud analyzed for sensitive exposure?"
+        required: true
+
+  - id: iot.physical
+    title: "Physical & Debug Interfaces"
+    description: "Assess physical access vectors and debug interfaces"
+    stage: VULNERABILITY_ASSESSMENT
+    requires: [physical_access]
+    checks:
+      - id: iot.physical.debug
+        question: "Debug interfaces (JTAG, UART, SWD) checked?"
+        required: false
+      - id: iot.physical.storage
+        question: "Physical storage extraction tested (flash, EEPROM)?"
+        required: false
+
+  - id: iot.config
+    title: "Configuration & Management"
+    description: "Assess device management interfaces and configuration security"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: iot.config.web
+        question: "Web management interface assessed for vulnerabilities?"
+        required: true
+        expands_to: web_application
+      - id: iot.config.access_control
+        question: "Configuration access control tested?"
+        required: true
+
+suggested_tools:
+  - binwalk
+  - ghidra
+  - nmap
+  - firmwalker
+  - strings
+  - radare2
+  - wireshark
+  - mqtt-explorer

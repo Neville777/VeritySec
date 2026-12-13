@@ -56,10 +56,10 @@ func TestAppSweeperReclaimsExpiredWorkLeases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := application.db.ClaimEnvironmentWorkItem(env.ID, expired.ID, "alice", conversation.ID, 10*time.Millisecond); err != nil {
+	if _, err := application.db.ClaimEnvironmentWorkItem(env.ID, expired.ID, "alice", conversation.ID, "", 10*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := application.db.ClaimEnvironmentWorkItem(env.ID, live.ID, "alice", conversation.ID, time.Hour); err != nil {
+	if _, err := application.db.ClaimEnvironmentWorkItem(env.ID, live.ID, "alice", conversation.ID, "", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(30 * time.Millisecond)

@@ -1,5 +1,5 @@
 /**
- * agent-tabs.js — Multi-agent tab system for CyberStrike AI chat
+ * agent-tabs.js — Multi-agent tab system for VeritySec chat
  *
  * Non-invasive: hooks into existing DOM via MutationObserver and
  * monkey-patches addTimelineItem to tag parent messages with data-eino-agent.

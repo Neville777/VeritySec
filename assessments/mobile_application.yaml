@@ -1,0 +1,173 @@
+domain: mobile_application
+title: "Mobile Application Security Assessment"
+description: "Security assessment of Android and iOS mobile applications"
+aliases: ["mobile", "android", "ios", "apk", "ipa", "mobile app"]
+
+target_types:
+  - apk_file
+  - ipa_file
+  - app_url
+  - package_name
+
+input_artifacts:
+  - type: apk
+    description: "Android application package (APK/AAB)"
+    required: false
+    platforms: [android]
+  - type: ipa
+    description: "iOS application archive (IPA)"
+    required: false
+    platforms: [ios]
+  - type: credentials
+    description: "Test account credentials"
+    required: false
+  - type: device
+    description: "Connected test device or emulator"
+    required: false
+
+objectives:
+  - id: mobile.static
+    title: "Static Analysis"
+    description: "Analyze application binary without execution"
+    stage: RECONNAISSANCE
+    checks:
+      - id: mobile.static.manifest
+        question: "Application manifest and permissions analyzed?"
+        required: true
+      - id: mobile.static.components
+        question: "Exported components (activities, services, receivers, providers) enumerated?"
+        required: true
+        platforms: [android]
+      - id: mobile.static.entitlements
+        question: "App entitlements and capabilities reviewed?"
+        required: true
+        platforms: [ios]
+      - id: mobile.static.secrets
+        question: "Hardcoded secrets, API keys, and credentials searched?"
+        required: true
+      - id: mobile.static.obfuscation
+        question: "Code obfuscation and protection level assessed?"
+        required: false
+
+  - id: mobile.storage
+    title: "Local Data Storage"
+    description: "Assess how the application stores data on the device"
+    stage: VULNERABILITY_ASSESSMENT
+    requires: [device]
+    checks:
+      - id: mobile.storage.sensitive
+        question: "Sensitive data in local storage (SharedPrefs, SQLite, Keychain) checked?"
+        required: true
+      - id: mobile.storage.logs
+        question: "Application logging for sensitive data leakage checked?"
+        required: true
+      - id: mobile.storage.clipboard
+        question: "Clipboard data exposure tested?"
+        required: false
+      - id: mobile.storage.backup
+        question: "Backup extraction and sensitive data in backups tested?"
+        required: false
+
+  - id: mobile.network
+    title: "Network Communication Security"
+    description: "Assess transport layer security and certificate validation"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: mobile.network.tls
+        question: "TLS configuration and certificate pinning tested?"
+        required: true
+      - id: mobile.network.cleartext
+        question: "Cleartext traffic transmission checked?"
+        required: true
+      - id: mobile.network.proxy
+        question: "Proxy detection and bypass tested?"
+        required: false
+
+  - id: mobile.auth
+    title: "Authentication & Session Management"
+    description: "Assess mobile-specific authentication mechanisms"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: mobile.auth.biometric
+        question: "Biometric authentication bypass tested (if present)?"
+        required: false
+      - id: mobile.auth.token_storage
+        question: "Authentication token storage security assessed?"
+        required: true
+      - id: mobile.auth.session
+        question: "Session management and timeout tested?"
+        required: true
+
+  - id: mobile.crypto
+    title: "Cryptographic Implementation"
+    description: "Assess cryptographic algorithm usage and key management"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: mobile.crypto.algorithms
+        question: "Cryptographic algorithms assessed for strength?"
+        required: true
+      - id: mobile.crypto.key_mgmt
+        question: "Key storage and management assessed?"
+        required: true
+      - id: mobile.crypto.random
+        question: "Random number generation quality checked?"
+        required: false
+
+  - id: mobile.runtime
+    title: "Runtime Analysis"
+    description: "Dynamic testing of the running application"
+    stage: VULNERABILITY_ASSESSMENT
+    requires: [device]
+    checks:
+      - id: mobile.runtime.hooking
+        question: "Method hooking and function interception tested?"
+        required: false
+      - id: mobile.runtime.tampering
+        question: "Runtime tampering and integrity checking assessed?"
+        required: false
+      - id: mobile.runtime.injection
+        question: "Runtime injection attacks tested?"
+        required: false
+
+  - id: mobile.backend
+    title: "Backend API Security"
+    description: "Assess the APIs the mobile application communicates with"
+    stage: VULNERABILITY_ASSESSMENT
+    expands_to: web_application
+    checks:
+      - id: mobile.backend.endpoints
+        question: "Backend API endpoints discovered and enumerated?"
+        required: true
+      - id: mobile.backend.authz
+        question: "API authorization tested (IDOR, privilege escalation)?"
+        required: true
+      - id: mobile.backend.injection
+        question: "API input validation and injection tested?"
+        required: true
+
+  - id: mobile.data_leakage
+    title: "Data Leakage"
+    description: "Check for unintentional data exposure through side channels"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: mobile.data_leakage.screenshots
+        question: "Screenshot/task-switcher protection checked?"
+        required: false
+      - id: mobile.data_leakage.third_party
+        question: "Third-party SDK data collection assessed?"
+        required: false
+      - id: mobile.data_leakage.ipc
+        question: "Inter-process communication data exposure tested?"
+        required: true
+        platforms: [android]
+
+suggested_tools:
+  - mobsf
+  - jadx
+  - frida
+  - adb
+  - apktool
+  - objection
+  - drozer
+  - nuclei
+  - sqlmap

@@ -129,8 +129,8 @@ This is what makes VeritySec different from a conversation with tools attached: 
 - **Multi-agent modes** — single agent, Deep orchestration, Plan-Execute, and Supervisor patterns via Eino
 - **Graph workflows** — visual DAGs combining agents, tools, conditions, approvals, and outputs
 - **16 specialized agents** — recon, enumeration, vulnerability triage, lateral movement, privilege escalation, persistence, reporting, and more
-- **24 agent skills** — reusable attack playbooks from web exploitation to AD attacks to zero-day discovery
-- **13 security roles** — pre-configured tool policies and system prompts for common engagement types
+- **23 agent skills** — reusable attack playbooks from web exploitation to AD attacks to zero-day discovery
+- **15 security roles** — pre-configured tool policies and system prompts for common engagement types
 
 ### Persistent Investigations
 
@@ -168,7 +168,7 @@ The adaptive controller has two modes. When no model is configured, it uses dete
 
 - **Projects & attack chains** — cross-session facts, risk scoring, graph visualization, step-by-step replay
 - **Asset management** — domains, IPs, ports, services with XLSX/CSV import/export
-- **Vulnerability management** — severity classification, lifecycle tracking, evidence linkage
+- **Vulnerability management** — severity classification, lifecycle tracking, evidence linkage, export as PDF, DOCX, Markdown, or structured CSV
 - **Hypotheses** — structured reasoning: propose, test, link evidence, promote to finding
 - **Knowledge graph** — engagement-scoped nodes and edges connecting discovered entities
 - **Batch tasks** — queued execution, status tracking, retained results
@@ -282,7 +282,7 @@ The agent chains tools automatically. For harder boxes where one session won't f
 
 ```bash
 # Create a persistent investigation with a checklist
-curl -sk https://localhost:8080/api/investigations \
+curl -sk https://localhost:8765/api/investigations \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -329,7 +329,7 @@ The agent sees the checklist in its context and must record evidence for each it
 
 **16 agents** cover the full engagement lifecycle: reconnaissance, enumeration, vulnerability triage, penetration, lateral movement, privilege escalation, persistence, impact assessment, cleanup, and reporting.
 
-**24 skills** provide reusable playbooks: web attacks, cloud exploitation, AD attacks, binary reversing, blockchain auditing, wireless/hardware, zero-day discovery, and more.
+**23 skills** provide reusable playbooks: web attacks, cloud exploitation, AD attacks, binary reversing, blockchain auditing, wireless/hardware, zero-day discovery, and more.
 
 ---
 
@@ -363,7 +363,7 @@ Copy [`config.example.yaml`](config.example.yaml) and configure at minimum:
 ```yaml
 server:
   host: "127.0.0.1"
-  port: 8080
+  port: 8765
 ai:
   default_channel: my-channel
   channels:
@@ -414,8 +414,8 @@ VeritySec/
 ├── web/                  # SPA frontend + templates
 ├── docker/tools/         # Dockerfile for the veritysec-tools sandbox image
 ├── tools/                # 90+ YAML tool recipes
-├── roles/                # 13 security testing roles
-├── skills/               # 24 agent skill playbooks
+├── roles/                # 15 security testing roles
+├── skills/               # 23 agent skill playbooks
 ├── agents/               # 16 multi-agent definitions
 ├── knowledge_base/       # 38 security topic directories (RAG)
 ├── plugins/              # Burp Suite + browser extensions

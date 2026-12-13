@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"veritysec/internal/agent"
 	"veritysec/internal/authctx"
 	"veritysec/internal/database"
 	"veritysec/internal/mcp"
@@ -24,7 +25,7 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 
 	mcpServer.RegisterTool(mcp.Tool{
 		Name:             builtin.ToolEnvironmentActivity,
-		Description:      "List durable tool-execution activity recorded in the current environment (newest first), including executions from earlier conversations. Use this to see what previous agents attempted before starting new work. Optionally filter by status (completed, failed, running, blocked, cancelled) or tool name. Returns execution IDs that get_tool_execution and read_evidence accept.",
+		Description:      "List durable tool-execution activity recorded in the current environment (newest first), including executions from earlier conversations. Use this to see what previous agents attempted before starting new work. Optionally filter by status (completed, failed, running, blocked, cancelled) or tool name. The returned IDs are execution UUIDs accepted by get_tool_execution, read_evidence and record_vulnerability's tool_execution_id.",
 		ShortDescription: "List durable execution activity in this environment",
 		InputSchema: map[string]interface{}{
 			"type": "object",
@@ -380,12 +381,12 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 
 	mcpServer.RegisterTool(mcp.Tool{
 		Name:             builtin.ToolEnvironmentWork,
-		Description:      "Work Memory: the environment's durable objectives and work items. The work belongs to the environment, not this conversation. action=list returns ready and claimed items with IDs. action=claim takes a ready item with a lease for THIS conversation; only the claiming conversation can heartbeat, release, complete, block or cancel it. action=create records a new work item (optionally under an objective, with dependencies). action=complete records a durable result and evidence IDs. If your conversation ends, another conversation can claim the item after the lease expires.",
+		Description:      "Work Memory: the environment's durable objectives and work items. The work belongs to the environment, not this conversation. action=list returns ready and claimed items with IDs (each shows outcome and stage status). action=claim takes a ready item with a lease for THIS conversation; only the claiming conversation can heartbeat, release, complete, block, cancel or update_stage. action=create records a new work item (optionally under an objective, with dependencies and stages). action=complete records a durable result and evidence IDs; the system classifies the outcome as completed/partial/inconclusive/failed based on stages executed and evidence provided. action=update_stage records a stage's execution status (not_started, executed, blocked, failed, skipped, not_completed). If your conversation ends, another conversation can claim the item after the lease expires.",
 		ShortDescription: "List, claim and complete environment-owned work",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"action":         map[string]interface{}{"type": "string", "enum": []string{"list", "create", "claim", "heartbeat", "release", "complete", "block", "unblock", "cancel"}, "description": "Default list."},
+				"action":         map[string]interface{}{"type": "string", "enum": []string{"list", "create", "claim", "heartbeat", "release", "complete", "block", "unblock", "cancel", "update_stage"}, "description": "Default list."},
 				"work_item_id":   map[string]interface{}{"type": "string", "description": "Target work item for non-list actions."},
 				"objective_id":   map[string]interface{}{"type": "string", "description": "Objective for action=create or list filter."},
 				"title":          map[string]interface{}{"type": "string", "description": "Title for action=create."},
@@ -393,9 +394,12 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 				"kind":           map[string]interface{}{"type": "string", "description": "investigation, verification, remediation, reporting or generic."},
 				"priority":       map[string]interface{}{"type": "integer", "description": "Higher runs first."},
 				"dependencies":   map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Work item IDs that must finish first."},
-				"result":         map[string]interface{}{"type": "string", "description": "Outcome for action=complete."},
+				"stages":         map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object", "properties": map[string]interface{}{"name": map[string]interface{}{"type": "string"}, "status": map[string]interface{}{"type": "string"}}}, "description": "Methodology stages for action=create. Each stage gets tracked independently."},
+				"stage_name":     map[string]interface{}{"type": "string", "description": "Stage name for action=update_stage."},
+				"stage_status":   map[string]interface{}{"type": "string", "enum": []string{"not_started", "executed", "blocked", "failed", "skipped", "not_completed"}, "description": "Stage status for action=update_stage."},
+				"result":         map[string]interface{}{"type": "string", "description": "Outcome summary for action=complete."},
 				"evidence_ids":   map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Evidence produced by action=complete."},
-				"reason":         map[string]interface{}{"type": "string", "description": "Reason for block, unblock, release or cancel."},
+				"reason":         map[string]interface{}{"type": "string", "description": "Reason for block, unblock, release, cancel, or stage failure."},
 				"lease_seconds":  map[string]interface{}{"type": "integer", "description": "Claim lease, default 1800 seconds."},
 				"ready":          map[string]interface{}{"type": "boolean", "description": "For action=list: only items whose dependencies are done."},
 				"include_closed": map[string]interface{}{"type": "boolean", "description": "For action=list: include done and cancelled items."},
@@ -430,12 +434,24 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 			return textResult(formatWorkItems(env, items), false), nil
 		}
 		if action == "create" {
+			var stages []database.WorkStage
+			if raw, ok := args["stages"].([]interface{}); ok {
+				for _, s := range raw {
+					if m, ok := s.(map[string]interface{}); ok {
+						stages = append(stages, database.WorkStage{
+							Name:   strArg(m, "name"),
+							Status: strArg(m, "status"),
+						})
+					}
+				}
+			}
 			item, err := db.CreateEnvironmentWorkItem(env.ID, database.CreateWorkItemInput{
 				ObjectiveID:  strings.TrimSpace(strArg(args, "objective_id")),
 				Title:        strings.TrimSpace(strArg(args, "title")),
 				Description:  strArg(args, "description"),
 				Kind:         strings.TrimSpace(strArg(args, "kind")),
 				Priority:     intArg(args, "priority", 0),
+				Stages:       stages,
 				Dependencies: stringListArg(args, "dependencies"),
 			}, conversationIDUser(ctx), convID)
 			if err != nil {
@@ -451,19 +467,31 @@ func registerEnvironmentTools(mcpServer *mcp.Server, db *database.DB) {
 		var item *database.EnvironmentWorkItem
 		switch action {
 		case "claim":
-			item, err = db.ClaimEnvironmentWorkItem(env.ID, workItemID, actor, convID, lease)
+			runID := agent.RunIDFromContext(ctx)
+			item, err = db.ClaimEnvironmentWorkItem(env.ID, workItemID, actor, convID, runID, lease)
 		case "heartbeat":
 			item, err = db.HeartbeatEnvironmentWorkItem(env.ID, workItemID, actor, convID, lease)
 		case "release":
 			item, err = db.ReleaseEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "reason"))
 		case "complete":
-			item, err = db.CompleteEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "result"), stringListArg(args, "evidence_ids"))
+			evidenceIDs := stringListArg(args, "evidence_ids")
+			if len(evidenceIDs) == 0 {
+				current, gerr := db.GetEnvironmentWorkItem(env.ID, workItemID)
+				if gerr == nil && current != nil && current.ClaimGeneration > 0 {
+					if execIDs, lerr := db.WorkItemExecutionIDs(env.ID, workItemID, current.ClaimGeneration); lerr == nil && len(execIDs) > 0 {
+						evidenceIDs = execIDs
+					}
+				}
+			}
+			item, err = db.CompleteEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "result"), evidenceIDs)
 		case "block":
 			item, err = db.BlockEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "reason"))
 		case "unblock":
 			item, err = db.UnblockEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "reason"))
 		case "cancel":
 			item, err = db.CancelEnvironmentWorkItem(env.ID, workItemID, actor, convID, strArg(args, "reason"))
+		case "update_stage":
+			item, err = db.UpdateWorkItemStage(env.ID, workItemID, actor, convID, strArg(args, "stage_name"), strArg(args, "stage_status"), strArg(args, "reason"))
 		default:
 			return textResult("unknown action "+action, true), nil
 		}
@@ -877,7 +905,11 @@ func formatWorkItems(env *database.Environment, items []*database.EnvironmentWor
 		if item.Ready {
 			ready = ", ready"
 		}
-		fmt.Fprintf(&b, "- %s | %s | %s | %s | priority %d%s\n", item.ID, item.Title, item.Kind, item.Status, item.Priority, ready)
+		outcomeStr := ""
+		if item.Outcome != "" {
+			outcomeStr = " | outcome=" + item.Outcome
+		}
+		fmt.Fprintf(&b, "- %s | %s | %s | %s%s | priority %d%s\n", item.ID, item.Title, item.Kind, item.Status, outcomeStr, item.Priority, ready)
 		if item.ObjectiveID != "" {
 			fmt.Fprintf(&b, "  objective %s\n", item.ObjectiveID)
 		}
@@ -889,6 +921,17 @@ func formatWorkItems(env *database.Environment, items []*database.EnvironmentWor
 		}
 		if item.BlockedReason != "" {
 			fmt.Fprintf(&b, "  blocked: %s\n", truncateRunes(item.BlockedReason, 160))
+		}
+		if len(item.Stages) > 0 {
+			var parts []string
+			for _, s := range item.Stages {
+				part := s.Name + "=" + s.Status
+				if s.Reason != "" {
+					part += " (" + truncateRunes(s.Reason, 60) + ")"
+				}
+				parts = append(parts, part)
+			}
+			fmt.Fprintf(&b, "  stages: %s\n", strings.Join(parts, ", "))
 		}
 		if item.ResultSummary != "" {
 			fmt.Fprintf(&b, "  result: %s\n", truncateRunes(item.ResultSummary, 200))

@@ -92,7 +92,9 @@ func environmentBudgetConfig(ctx context.Context, cfg *config.Config, db *databa
 	if err != nil || env == nil {
 		return ctx, cfg, noop, nil
 	}
-	policy, err := db.GetEnvironmentPolicy(env.ID)
+	policy, err := db.EnsureDefaultPolicy(env.ID, database.DefaultPolicyDefaults{
+		RunTokenBudget: cfg.Agent.RunTokenBudget,
+	})
 	if err != nil {
 		return ctx, cfg, noop, err
 	}
@@ -140,21 +142,51 @@ const RunStatusTokenBudgetPaused = "token_budget_paused"
 var errRunTokenBudgetExhausted = errors.New("run token budget exhausted")
 var errRunTokenBudgetPaused = errors.New("run paused: token consumption is high and investigation progress has stalled")
 
+// budgetWrapUpInstruction is injected as a system message on the first model call after the warn
+// budget is crossed. It asks the model to write a structured status report so that a continuation
+// or a human reader knows what was accomplished and what remains.
+const budgetWrapUpInstruction = `[SYSTEM — TOKEN BUDGET WARNING]
+Your token budget for this run is running low. You have enough tokens for approximately one more response.
+
+**You MUST use your next response to write a status report instead of continuing work.** Do NOT call any more tools. Write the report now.
+
+Format your response exactly like this:
+
+## Status Report
+
+### Completed
+- (list each task/step you finished, with key results or evidence IDs)
+
+### In Progress
+- (anything you started but did not finish)
+
+### Remaining
+- (what still needs to be done)
+
+### Key Findings So Far
+- (important results, with evidence references)
+
+### How to Continue
+- (specific next step for whoever picks this up — what command to run, what to investigate, what decision to make)
+
+This report will be shown to the user so they can click "continue" with full context. Be specific and cite evidence IDs, tool names, and concrete results — not vague summaries.`
+
 // runTokenGuard enforces agent.run_token_budget. One guard exists per run; it reads the run's
 // einoRunUsageAccumulator (provider-reported usage, never estimated from characters), which the
 // run loop binds once the event drain exists. All methods are nil-safe (nil = budget off).
 type runTokenGuard struct {
-	budget       int
-	warnBudget   int
-	pauseBudget  int
-	logger       *zap.Logger
-	usage        atomic.Pointer[einoRunUsageAccumulator]
-	tripped      atomic.Bool
-	paused       atomic.Bool
-	used         atomic.Int64
-	warned       atomic.Bool
-	lastProgress int
-	stagnant     int
+	budget         int
+	warnBudget     int
+	pauseBudget    int
+	logger         *zap.Logger
+	usage          atomic.Pointer[einoRunUsageAccumulator]
+	tripped        atomic.Bool
+	paused         atomic.Bool
+	used           atomic.Int64
+	warned         atomic.Bool
+	wrapUpInjected atomic.Bool
+	lastProgress   int
+	stagnant       int
 }
 
 // newRunTokenGuard returns nil when agent.run_token_budget is 0 (off) or unset.
@@ -240,6 +272,35 @@ func (g *runTokenGuard) CheckWithProgress(progress int) error {
 	return nil
 }
 
+// shouldInjectWrapUp returns true exactly once: when usage exceeds the wrap-up threshold and the
+// instruction has not been injected yet. The threshold is the lower of 90% of the total budget
+// and the pause budget (if set), so the model gets the instruction before either limit stops the run.
+func (g *runTokenGuard) shouldInjectWrapUp() bool {
+	if g == nil || g.budget <= 0 {
+		return false
+	}
+	acc := g.usage.Load()
+	if acc == nil {
+		return false
+	}
+	wrapUpThreshold := g.budget * 9 / 10
+	if g.pauseBudget > 0 && g.pauseBudget < wrapUpThreshold {
+		wrapUpThreshold = g.pauseBudget
+	}
+	total := acc.Summary().TotalTokens
+	if total >= wrapUpThreshold && g.wrapUpInjected.CompareAndSwap(false, true) {
+		if g.logger != nil {
+			g.logger.Info("injecting budget wrap-up instruction",
+				zap.Int("tokens_used", total),
+				zap.Int("wrap_up_threshold", wrapUpThreshold),
+				zap.Int("run_token_budget", g.budget),
+			)
+		}
+		return true
+	}
+	return false
+}
+
 // Tripped reports whether the budget stopped the run, with the used/budget numbers.
 func (g *runTokenGuard) Tripped() (used, budget int, ok bool) {
 	if g == nil || !g.tripped.Load() {
@@ -282,6 +343,9 @@ func (m *runTokenGuardMiddleware) BeforeModelRewriteState(
 	if err := m.guard.CheckWithProgress(agenticToolResultCount(state.Messages)); err != nil {
 		return ctx, state, err
 	}
+	if m.guard.shouldInjectWrapUp() {
+		state.Messages = append(state.Messages, schema.SystemAgenticMessage(budgetWrapUpInstruction))
+	}
 	return ctx, state, nil
 }
 
@@ -301,8 +365,10 @@ func agenticToolResultCount(msgs []*schema.AgenticMessage) int {
 }
 
 func runTokenBudgetExplanation(used, budget int) string {
-	return fmt.Sprintf("Run stopped: the token budget for this run was exhausted (%d tokens used, run_token_budget=%d). "+
-		"Work completed so far is preserved above; send a follow-up message to continue, or raise agent.run_token_budget.", used, budget)
+	return fmt.Sprintf("\n\n---\n**Run stopped** — token budget exhausted (%dk of %dk tokens used). "+
+		"The status report above (if present) describes what was completed and what remains. "+
+		"Send a follow-up message to continue from where this left off, or raise `run_token_budget` in the environment policy.",
+		used/1000, budget/1000)
 }
 
 // capMaxTotalTokens applies agent.max_input_tokens_per_call (0 = off) as an upper bound on the

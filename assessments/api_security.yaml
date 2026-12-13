@@ -1,0 +1,124 @@
+domain: api_security
+title: "API Security Assessment"
+description: "Security assessment of REST, GraphQL, gRPC, and WebSocket APIs"
+aliases: ["api", "rest", "graphql", "grpc", "websocket", "microservice", "microservices"]
+
+target_types:
+  - api_url
+  - api_spec
+  - graphql_endpoint
+
+input_artifacts:
+  - type: api_spec
+    description: "OpenAPI/Swagger, GraphQL schema, or gRPC proto definition"
+    required: false
+  - type: url
+    description: "Base API URL"
+    required: true
+  - type: credentials
+    description: "API keys or test account credentials"
+    required: false
+
+objectives:
+  - id: api.discovery
+    title: "API Discovery & Enumeration"
+    description: "Discover API endpoints, methods, and parameters"
+    stage: ENUMERATION
+    checks:
+      - id: api.discovery.endpoints
+        question: "All API endpoints discovered and catalogued?"
+        required: true
+      - id: api.discovery.methods
+        question: "Supported HTTP methods per endpoint identified?"
+        required: true
+      - id: api.discovery.parameters
+        question: "Required and optional parameters mapped?"
+        required: true
+      - id: api.discovery.versioning
+        question: "API versions and deprecated endpoints identified?"
+        required: false
+
+  - id: api.auth
+    title: "Authentication"
+    description: "Assess API authentication mechanisms"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: api.auth.mechanism
+        question: "Authentication mechanism strength assessed (JWT, OAuth, API key)?"
+        required: true
+      - id: api.auth.token
+        question: "Token generation, validation, and expiration tested?"
+        required: true
+      - id: api.auth.bypass
+        question: "Authentication bypass tested on all endpoints?"
+        required: true
+
+  - id: api.authz
+    title: "Authorization (BOLA/BFLA)"
+    description: "Test broken object-level and function-level authorization"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: api.authz.bola
+        question: "Broken Object Level Authorization (BOLA/IDOR) tested?"
+        required: true
+      - id: api.authz.bfla
+        question: "Broken Function Level Authorization (BFLA) tested?"
+        required: true
+      - id: api.authz.mass_assignment
+        question: "Mass assignment vulnerabilities tested?"
+        required: true
+
+  - id: api.input
+    title: "Input Validation"
+    description: "Test API input handling for injection and abuse"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: api.input.injection
+        question: "Injection attacks tested (SQL, NoSQL, command)?"
+        required: true
+      - id: api.input.validation
+        question: "Input type, range, and format validation tested?"
+        required: true
+      - id: api.input.file_upload
+        question: "File upload functionality tested (if present)?"
+        required: false
+
+  - id: api.rate_limiting
+    title: "Rate Limiting & Resource Consumption"
+    description: "Test API rate limiting and resource exhaustion protections"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: api.rate_limiting.limits
+        question: "Rate limiting effectiveness tested?"
+        required: true
+      - id: api.rate_limiting.pagination
+        question: "Pagination and batch size limits tested?"
+        required: false
+      - id: api.rate_limiting.complexity
+        question: "Query complexity limits tested (GraphQL)?"
+        required: false
+
+  - id: api.data
+    title: "Data Exposure"
+    description: "Check for excessive data exposure and sensitive information leakage"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: api.data.excessive
+        question: "Excessive data exposure in API responses checked?"
+        required: true
+      - id: api.data.errors
+        question: "Error responses checked for information leakage?"
+        required: true
+      - id: api.data.sensitive
+        question: "Sensitive data in URLs and headers checked?"
+        required: true
+
+suggested_tools:
+  - nuclei
+  - sqlmap
+  - arjun
+  - graphql-scanner
+  - api-fuzzer
+  - api-schema-analyzer
+  - ffuf
+  - httpx

@@ -104,7 +104,23 @@ func (h *AgentHandler) environmentContextBlock(conversationID string) string {
 	if ready, err := h.db.ListEnvironmentWorkItems(env.ID, database.WorkItemFilter{ReadyOnly: true, Status: []string{database.WorkStatusOpen}, Limit: 6}, "", conversationID); err == nil && len(ready) > 0 {
 		b.WriteString("ready_work:\n")
 		for _, w := range ready {
-			b.WriteString("- [" + w.ID + "] " + truncateContextText(w.Title, 160) + " (" + w.Kind + ")\n")
+			b.WriteString("- [" + w.ID + "] " + truncateContextText(w.Title, 160) + " (" + w.Kind + ")")
+			if w.ClaimGeneration > 0 {
+				if rs, rerr := h.db.BuildRecoverySummary(env.ID, w.ID); rerr == nil && rs != nil {
+					b.WriteString(" [previously claimed")
+					if rs.RecoveryReason != "" {
+						b.WriteString(", released: " + rs.RecoveryReason)
+					}
+					if len(rs.CompletedExecutions) > 0 {
+						b.WriteString(", " + strconv.Itoa(len(rs.CompletedExecutions)) + " executions completed")
+					}
+					if rs.LastKnownProgress != "" {
+						b.WriteString(", progress: " + truncateContextText(rs.LastKnownProgress, 100))
+					}
+					b.WriteString("]")
+				}
+			}
+			b.WriteString("\n")
 		}
 	}
 	if claimed, err := h.db.ListEnvironmentWorkItems(env.ID, database.WorkItemFilter{Status: []string{database.WorkStatusClaimed}, Limit: 6}, "", conversationID); err == nil && len(claimed) > 0 {
@@ -117,7 +133,23 @@ func (h *AgentHandler) environmentContextBlock(conversationID string) string {
 			b.WriteString("- [" + w.ID + "] " + truncateContextText(w.Title, 160) + " (" + claim + ")\n")
 		}
 	}
-	b.WriteString("retrieval: call environment_work to list or claim ready work; claim before working on an item. Call environment_context with kinds, query and token_budget for bounded, provenance-tagged memory instead of assuming this summary is complete. Work claimed by another conversation must be released or its lease must expire before you can take it.\n")
+	if activity, err := h.db.ListEnvironmentActivity(env.ID, 12); err == nil {
+		shown := 0
+		for _, item := range activity {
+			if item == nil || item.Status != "completed" {
+				continue
+			}
+			if shown == 0 {
+				b.WriteString("recent_activity (execution_id | tool; cite one as tool_execution_id):\n")
+			}
+			b.WriteString("- " + item.ID + " | " + truncateContextText(item.ToolName, 40) + "\n")
+			shown++
+			if shown == 5 {
+				break
+			}
+		}
+	}
+	b.WriteString("retrieval: call environment_activity to list execution IDs (the UUIDs, not the chatcmpl-tool-*/call_* reducer file names) and environment_work to list or claim ready work; claim before working on an item. Call environment_context with kinds, query and token_budget for bounded, provenance-tagged memory instead of assuming this summary is complete. Work claimed by another conversation must be released or its lease must expire before you can take it.\n")
 	if investigations, err := h.db.ListEnvironmentInvestigations(env.ID); err == nil && len(investigations) > 0 {
 		b.WriteString("\ninvestigations:\n")
 		for i, inv := range investigations {
@@ -138,6 +170,12 @@ func (h *AgentHandler) environmentContextBlock(conversationID string) string {
 		for _, f := range facts {
 			b.WriteString("- " + truncateContextText(f.FactKey, 80) + ": " + truncateContextText(f.Summary, 180) + " (" + f.Confidence + ")\n")
 		}
+	}
+	if research := h.environmentResearchBlock(env.ID); research != "" {
+		b.WriteString(research)
+	}
+	if methods := h.learnedMethodologyBlock(); methods != "" {
+		b.WriteString(methods)
 	}
 	if conversations, err := h.db.ListEnvironmentConversations(env.ID, true); err == nil && len(conversations) > 1 {
 		b.WriteString("other_attached_conversations: ")
@@ -264,4 +302,58 @@ func (h *AgentHandler) conversationProjectID(conversationID string) string {
 		return ""
 	}
 	return strings.TrimSpace(projectID)
+}
+
+// environmentResearchBlock surfaces confirmed shared research facts (breach patterns,
+// kill chains) so a new conversation starts with the environment's base knowledge
+// instead of rediscovering it or losing it to the fact-index budget.
+func (h *AgentHandler) environmentResearchBlock(environmentID string) string {
+	if h == nil || h.db == nil || strings.TrimSpace(environmentID) == "" {
+		return ""
+	}
+	facts, err := h.db.ListEnvironmentFacts(environmentID, 200)
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	shown := 0
+	for _, f := range facts {
+		if f == nil {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(f.FactKey))
+		if !strings.HasPrefix(key, "research/") && !strings.EqualFold(f.Category, "research") {
+			continue
+		}
+		if shown == 0 {
+			b.WriteString("shared_research (environment base knowledge; cite the fact key when you use it):\n")
+		}
+		b.WriteString("- " + truncateContextText(f.FactKey, 80) + " (" + f.Confidence + "): " + truncateContextText(strings.TrimSpace(f.Body), 700) + "\n")
+		shown++
+		if shown == 3 {
+			break
+		}
+	}
+	return b.String()
+}
+
+// learnedMethodologyBlock surfaces proven techniques from past engagements.
+func (h *AgentHandler) learnedMethodologyBlock() string {
+	if h == nil || h.db == nil {
+		return ""
+	}
+	items, err := h.db.SearchMethodologies("", "", "", 5)
+	if err != nil || len(items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("known_methodologies (reusable, trust-tagged; prefer them when they fit):\n")
+	for _, m := range items {
+		b.WriteString("- [" + m.TrustLevel + "] " + truncateContextText(m.Title, 120))
+		if strings.TrimSpace(m.Preconditions) != "" {
+			b.WriteString(" — when: " + truncateContextText(m.Preconditions, 140))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }

@@ -75,6 +75,28 @@ func ConversationIDFromContext(ctx context.Context) string {
 	return agentConversationIDFromContext(ctx)
 }
 
+type agentRunIDKey struct{}
+
+// WithRunID injects the server-assigned run identity into the context.
+// The run ID is used for work item claim ownership and must never be
+// model-supplied.
+func WithRunID(ctx context.Context, id string) context.Context {
+	id = strings.TrimSpace(id)
+	if id == "" || ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, agentRunIDKey{}, id)
+}
+
+// RunIDFromContext returns the server-assigned run ID from the context.
+func RunIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(agentRunIDKey{}).(string)
+	return v
+}
+
 // NewAgent creates a new Agent
 func NewAgent(cfg *config.OpenAIConfig, agentCfg *config.AgentConfig, mcpServer *mcp.Server, externalMCPMgr *mcp.ExternalMCPManager, logger *zap.Logger, maxIterations int) *Agent {
 	// If maxIterations is 0 or negative, use the default value of 30
@@ -598,9 +620,8 @@ func (a *Agent) executeToolViaMCP(ctx context.Context, toolName string, args map
 		userID = principal.UserID
 	}
 	conversationID := agentConversationIDFromContext(toolCtx)
-	// Engagement ID comes from the conversation's engagement (resolved by scopeGuard)
-	// Run ID is the tool execution ID (assigned later)
-	execCtx := mcp.NewAgentExecution(userID, "", "", conversationID)
+	runID := RunIDFromContext(toolCtx)
+	execCtx := mcp.NewAgentExecution(userID, "", runID, conversationID)
 	toolCtx = mcp.WithExecutionContext(toolCtx, execCtx)
 	// Keep legacy helper for backward compatibility
 	toolCtx = mcp.WithAgentExecution(toolCtx)

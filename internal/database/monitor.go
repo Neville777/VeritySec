@@ -86,6 +86,10 @@ func (db *DB) SaveToolExecution(exec *mcp.ToolExecution) error {
 		return err
 	}
 
+	if exec.Status == "completed" && strings.TrimSpace(exec.ConversationID) != "" {
+		db.linkExecutionToActiveWorkItems(exec)
+	}
+
 	return nil
 }
 
@@ -531,6 +535,93 @@ func appendToolExecutionAccessSQL(query string, args []interface{}, access RBACL
 	)`
 	args = append(args, userID, userID, userID, userID, userID)
 	return query, args
+}
+
+// ConversationExecutionIDs returns the IDs of completed tool executions
+// belonging to a conversation, newest first. Used to auto-link evidence
+// when a work item is completed without explicit evidence_ids.
+func (db *DB) ConversationExecutionIDs(conversationID string, limit int) ([]string, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := db.Query(`SELECT id FROM tool_executions
+		WHERE conversation_id = ? AND status = 'completed'
+		ORDER BY start_time DESC LIMIT ?`,
+		strings.TrimSpace(conversationID), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// linkExecutionToActiveWorkItems links a completed tool execution to the work
+// item whose claim owns this run. It matches by run_id first (deterministic),
+// then falls back to environment match only if run_id is empty (legacy path).
+// If no unambiguous match exists, the execution stays unlinked.
+func (db *DB) linkExecutionToActiveWorkItems(exec *mcp.ToolExecution) {
+	if exec == nil {
+		return
+	}
+	items, err := db.ClaimedWorkItemsForConversation(strings.TrimSpace(exec.ConversationID))
+	if err != nil || len(items) == 0 {
+		return
+	}
+
+	execRunID := strings.TrimSpace(exec.RunID)
+	var target *EnvironmentWorkItem
+
+	if execRunID != "" {
+		for _, item := range items {
+			if item.ClaimedByRun == execRunID {
+				target = item
+				break
+			}
+		}
+	} else {
+		execEnvID := strings.TrimSpace(exec.EnvironmentID)
+		if execEnvID == "" {
+			execEnvID = db.environmentIDForConversation(exec.ConversationID)
+		}
+		var candidates []*EnvironmentWorkItem
+		for _, item := range items {
+			if execEnvID != "" && item.EnvironmentID != execEnvID {
+				continue
+			}
+			candidates = append(candidates, item)
+		}
+		if len(candidates) == 1 {
+			target = candidates[0]
+		}
+	}
+	if target == nil {
+		return
+	}
+
+	if err := db.LinkExecutionToWorkItem(target.EnvironmentID, target.ID, exec.ID, target.ClaimGeneration); err != nil {
+		if db.logger != nil {
+			db.logger.Warn("failed to link execution to work item",
+				zap.String("executionId", exec.ID),
+				zap.String("workItemId", target.ID),
+				zap.Error(err))
+		}
+		return
+	}
+	_ = db.insertWorkEvent(db, target.EnvironmentID, target.ID, target.ObjectiveID,
+		"work.execution_completed", "system:execution_lifecycle", exec.ConversationID,
+		map[string]interface{}{
+			"execution_id":     exec.ID,
+			"tool_name":        exec.ToolName,
+			"claim_generation": target.ClaimGeneration,
+		}, time.Now().UTC())
 }
 
 // GetToolExecution fetches a single tool execution record by ID

@@ -930,6 +930,9 @@ func (h *AgentHandler) DismissHITLInterrupt(c *gin.Context) {
 }
 
 func (h *AgentHandler) interceptHITLForEinoTool(runCtx context.Context, cancelRun context.CancelCauseFunc, conversationID, assistantMessageID string, sendEventFunc func(eventType, message string, data interface{}), toolName, arguments string) (string, error) {
+	if h.delegationOwnsApproval(runCtx, conversationID, toolName, arguments) {
+		return arguments, nil
+	}
 	payload := map[string]interface{}{
 		"toolName":   toolName,
 		"arguments":  arguments,

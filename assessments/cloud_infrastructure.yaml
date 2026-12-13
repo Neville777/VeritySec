@@ -1,0 +1,145 @@
+domain: cloud_infrastructure
+title: "Cloud & Infrastructure Security Assessment"
+description: "Security assessment of cloud environments, infrastructure, and containers"
+aliases: ["cloud", "aws", "azure", "gcp", "kubernetes", "k8s", "infrastructure", "infra", "container", "docker"]
+
+target_types:
+  - cloud_account
+  - kubernetes_cluster
+  - container_image
+  - infrastructure_code
+
+input_artifacts:
+  - type: cloud_credentials
+    description: "Read-only cloud credentials for assessment"
+    required: false
+  - type: kubeconfig
+    description: "Kubernetes cluster configuration"
+    required: false
+  - type: container_image
+    description: "Container image to assess"
+    required: false
+  - type: iac_repo
+    description: "Infrastructure-as-code repository"
+    required: false
+
+objectives:
+  - id: cloud.iam
+    title: "Identity & Access Management"
+    description: "Assess IAM policies, roles, and privilege boundaries"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: cloud.iam.policies
+        question: "IAM policies assessed for overly permissive access?"
+        required: true
+      - id: cloud.iam.privilege_escalation
+        question: "Privilege escalation paths identified?"
+        required: true
+      - id: cloud.iam.mfa
+        question: "MFA enforcement on privileged accounts checked?"
+        required: true
+      - id: cloud.iam.service_accounts
+        question: "Service account permissions and key rotation assessed?"
+        required: true
+
+  - id: cloud.storage
+    title: "Storage & Data Security"
+    description: "Assess storage permissions, encryption, and data exposure"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: cloud.storage.public
+        question: "Publicly accessible storage buckets/blobs identified?"
+        required: true
+      - id: cloud.storage.encryption
+        question: "Encryption at rest configuration verified?"
+        required: true
+      - id: cloud.storage.logging
+        question: "Access logging on sensitive storage checked?"
+        required: false
+
+  - id: cloud.network
+    title: "Network Security"
+    description: "Assess network segmentation, security groups, and exposed services"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: cloud.network.segmentation
+        question: "Network segmentation and VPC configuration assessed?"
+        required: true
+      - id: cloud.network.security_groups
+        question: "Security groups and firewall rules reviewed for overly permissive rules?"
+        required: true
+      - id: cloud.network.exposed_services
+        question: "Publicly exposed services identified and assessed?"
+        required: true
+
+  - id: cloud.compute
+    title: "Compute Security"
+    description: "Assess compute instance configuration and security"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: cloud.compute.metadata
+        question: "Instance metadata service access restrictions checked?"
+        required: true
+      - id: cloud.compute.patching
+        question: "OS and software patch levels assessed?"
+        required: false
+      - id: cloud.compute.secrets
+        question: "Secrets in environment variables or instance metadata checked?"
+        required: true
+
+  - id: cloud.container
+    title: "Container Security"
+    description: "Assess container images, orchestration, and runtime security"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: cloud.container.images
+        question: "Container images scanned for vulnerabilities?"
+        required: true
+      - id: cloud.container.config
+        question: "Container runtime configuration assessed (privileges, capabilities)?"
+        required: true
+      - id: cloud.container.orchestration
+        question: "Kubernetes/orchestration RBAC and pod security assessed?"
+        required: true
+      - id: cloud.container.registry
+        question: "Container registry access controls checked?"
+        required: false
+
+  - id: cloud.secrets
+    title: "Secrets Management"
+    description: "Assess how secrets are stored, rotated, and accessed"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: cloud.secrets.storage
+        question: "Secret storage mechanisms assessed (vaults, parameter stores)?"
+        required: true
+      - id: cloud.secrets.rotation
+        question: "Key and credential rotation policies checked?"
+        required: false
+      - id: cloud.secrets.iac
+        question: "Secrets in infrastructure-as-code repositories searched?"
+        required: true
+
+  - id: cloud.logging
+    title: "Logging & Monitoring"
+    description: "Assess security monitoring, alerting, and audit trail completeness"
+    stage: VULNERABILITY_ASSESSMENT
+    checks:
+      - id: cloud.logging.trail
+        question: "Cloud audit trail (CloudTrail, Activity Log) enabled and configured?"
+        required: true
+      - id: cloud.logging.alerts
+        question: "Security alerting for critical events configured?"
+        required: false
+
+suggested_tools:
+  - prowler
+  - scout-suite
+  - trivy
+  - kube-bench
+  - kube-hunter
+  - checkov
+  - terrascan
+  - pacu
+  - cloudmapper
+  - docker-bench-security

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // Environment is the independent persistence boundary that work accumulates into.
@@ -316,7 +317,17 @@ func (db *DB) CreateEnvironment(ownerID, name, description string) (*Environment
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	db.seedDefaultPolicy(id)
 	return db.GetEnvironment(id)
+}
+
+func (db *DB) seedDefaultPolicy(environmentID string) {
+	if db.environmentPolicyDefaults == nil {
+		return
+	}
+	if _, err := db.EnsureDefaultPolicy(environmentID, *db.environmentPolicyDefaults); err != nil && db.logger != nil {
+		db.logger.Warn("seedDefaultPolicy failed", zap.String("env", environmentID), zap.Error(err))
+	}
 }
 
 // ResolveEnvironmentForConversation returns the environment a conversation is
@@ -329,6 +340,7 @@ func (db *DB) ResolveEnvironmentForConversation(conversationID string) (*Environ
 		return nil, errors.New("conversation_id is required")
 	}
 	if env, err := db.activeEnvironmentForConversation(conversationID); err == nil {
+		db.seedDefaultPolicy(env.ID)
 		return env, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -828,6 +840,7 @@ func (db *DB) getOrCreateProjectEnvironment(projectID string) (*Environment, err
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	db.seedDefaultPolicy(e.ID)
 	return &e, nil
 }
 
@@ -870,6 +883,7 @@ func (db *DB) getOrCreateConversationEnvironment(conv *Conversation) (*Environme
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	db.seedDefaultPolicy(e.ID)
 	return &e, nil
 }
 
@@ -897,6 +911,10 @@ type EnvironmentSummary struct {
 	ClaimedWorkItems     int `json:"claimed_work_items"`
 	BlockedWorkItems     int `json:"blocked_work_items"`
 	DoneWorkItems        int `json:"done_work_items"`
+	CompletedOutcomes    int `json:"completed_outcomes"`
+	PartialOutcomes      int `json:"partial_outcomes"`
+	InconclusiveOutcomes int `json:"inconclusive_outcomes"`
+	FailedOutcomes       int `json:"failed_outcomes"`
 
 	// Capabilities
 	ToolExecutionCount int `json:"tool_execution_count"`
@@ -931,6 +949,10 @@ func (db *DB) GetEnvironmentSummary(environmentID string) (*EnvironmentSummary, 
 		s.ClaimedWorkItems = work.ClaimedItems
 		s.BlockedWorkItems = work.BlockedItems
 		s.DoneWorkItems = work.DoneWorkItems
+		s.CompletedOutcomes = work.CompletedOutcomes
+		s.PartialOutcomes = work.PartialOutcomes
+		s.InconclusiveOutcomes = work.InconclusiveOutcomes
+		s.FailedOutcomes = work.FailedOutcomes
 	}
 	db.QueryRow(`SELECT COUNT(*) FROM tool_executions WHERE environment_id=?`, id).Scan(&s.ToolExecutionCount)
 	db.QueryRow(`SELECT COALESCE(SUM(budget_tokens),0) FROM investigations WHERE environment_id=? AND status IN ('pending','running') AND budget_tokens > 0`, id).Scan(&s.ActiveBudgetTokens)

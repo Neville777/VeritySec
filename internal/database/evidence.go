@@ -351,3 +351,16 @@ func (db *DB) HasToolEvidenceForExecution(toolExecutionID string) (bool, error) 
 	}
 	return count > 0, nil
 }
+
+// HasDurableEvidenceForExecution reports whether a tool execution has real tool
+// output behind it. Output can live in the engagement evidence store or in the
+// environment's durable artifact store; a project-only conversation records
+// tool output only in the latter, so checking `evidence` alone wrongly downgrades
+// findings to "unlinked".
+func (db *DB) HasDurableEvidenceForExecution(toolExecutionID string) (bool, error) {
+	hasEvidence, err := db.HasToolEvidenceForExecution(toolExecutionID)
+	if err != nil || hasEvidence {
+		return hasEvidence, err
+	}
+	return db.HasEnvironmentArtifactForExecution(toolExecutionID)
+}

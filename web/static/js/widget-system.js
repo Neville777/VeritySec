@@ -1,5 +1,5 @@
 /**
- * CyberStrike AI — Widget System
+ * VeritySec — Widget System
  *
  * Reusable artifact/widget layout that lets map, attack graph, port matrix,
  * MITRE heatmap, and custom widgets be pinned, resized, and arranged around

@@ -17,6 +17,7 @@ const (
 	FactCategoryChain    = "chain"
 	FactCategoryExploit  = "exploit"
 	FactCategoryPOC      = "poc"
+	FactCategoryResearch = "research"
 	FactCategoryNote     = "note"
 )
 

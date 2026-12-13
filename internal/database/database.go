@@ -67,9 +67,19 @@ type DB struct {
 	closeOnce                sync.Once
 	closeErr                 error
 	vulnerabilityCreatedHook func(*Vulnerability)
+	environmentPolicyDefaults *DefaultPolicyDefaults
 	reservationMu            sync.Mutex
 	auditMu                  sync.Mutex
 	secretKey                string // encrypts sensitive profile fields at rest
+}
+
+// SetEnvironmentPolicyDefaults configures the application-level budget defaults
+// used to seed new environments. Must be called before any agent run.
+func (db *DB) SetEnvironmentPolicyDefaults(d DefaultPolicyDefaults) {
+	if db == nil {
+		return
+	}
+	db.environmentPolicyDefaults = &d
 }
 
 // SetSecretKey configures the key used to encrypt sensitive values at rest.

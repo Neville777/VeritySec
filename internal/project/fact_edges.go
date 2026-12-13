@@ -44,6 +44,8 @@ func GraphNodeType(category, factKey string) string {
 			return "auth"
 		case FactCategoryInfra, FactCategoryBusiness:
 			return "infra"
+		case FactCategoryResearch:
+			return "research"
 		case FactCategoryNote:
 			return "note"
 		case "missing":

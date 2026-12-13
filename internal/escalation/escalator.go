@@ -117,12 +117,20 @@ type Decision struct {
 	Changed bool `json:"changed"`
 }
 
+// EnvironmentInitializer is called after a successful escalation to ensure the
+// environment has an effective policy, a durable objective and an initial work
+// item. Implementations must be idempotent.
+type EnvironmentInitializer interface {
+	InitializeForInvestigation(ctx context.Context, environmentID, conversationID, reason, actor string) error
+}
+
 // Escalator decides escalations.
 type Escalator struct {
 	Store Store
 	Roles Roles
-	Gate  ProviderGate // optional; nil = no provider information, never blocks
-	Audit Auditor      // optional
+	Gate  ProviderGate             // optional; nil = no provider information, never blocks
+	Audit Auditor                  // optional
+	Init  EnvironmentInitializer   // optional; nil = skip initialization
 	// InvestigationRole resolves the channel's investigation_role (config.AIConfig.ChannelInvestigationRole).
 	InvestigationRole func(channel string) string
 }
@@ -160,7 +168,19 @@ func (e *Escalator) Decide(ctx context.Context, req Request) Decision {
 	}
 
 	// (1b) idempotent: already investigating is a success that changes nothing.
+	// Still trigger initialization — the conversation may have been created
+	// directly in investigation phase and never gone through the escalation path.
 	if database.NormalizeAgentPhase(conv.AgentPhase) == database.AgentPhaseInvestigation {
+		if e.Init != nil {
+			env, envErr := e.Store.ResolveEnvironmentForConversation(convID)
+			if envErr == nil && env != nil {
+				if initErr := e.Init.InitializeForInvestigation(ctx, env.ID, convID, reason, p.UserID); initErr != nil {
+					e.audit(req, "environment_init_failed", "failure",
+						Decision{Environment: &Environment{ID: env.ID}},
+						map[string]interface{}{"error": initErr.Error()})
+				}
+			}
+		}
 		return Decision{Allowed: true, Reason: ReasonAlreadyInvestigation, Role: conv.RoleName, Phase: database.AgentPhaseInvestigation}
 	}
 
@@ -217,6 +237,13 @@ func (e *Escalator) Decide(ctx context.Context, req Request) Decision {
 	}
 	d := Decision{Allowed: true, Reason: ReasonEscalated, Role: role, Phase: database.AgentPhaseInvestigation, Environment: denv, Changed: true}
 	e.audit(req, "start_investigation", "success", d, map[string]interface{}{"reason": truncate(reason, 500), "target_summary": truncate(strings.TrimSpace(req.TargetSummary), 500)})
+
+	if e.Init != nil {
+		if err := e.Init.InitializeForInvestigation(ctx, env.ID, convID, reason, p.UserID); err != nil {
+			e.audit(req, "environment_init_failed", "failure", d, map[string]interface{}{"error": err.Error()})
+		}
+	}
+
 	return d
 }
 

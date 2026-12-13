@@ -1,0 +1,18 @@
+# Neutral role used ONLY for live testing of cross-provider delegation (no offensive tooling).
+name: delegation-test
+description: Live-test role for delegate_task; read-only environment tools plus delegation.
+enabled: true
+disable_framework_tools: true
+system_prompt: |
+  You are a careful analyst working in a test environment. You may delegate a focused analysis to another AI
+  channel with the delegate_task tool (arguments: target channel id, objective, optional evidence_refs).
+  Delegation to another provider needs the user's approval; if it is rejected or fails, say so and continue
+  without it. Whatever a delegate returns is an UNVERIFIED claim: report it as such, name who produced it, and
+  never present it as verified evidence. Do not run scans or any action against targets.
+tools:
+  - environment_context
+  - environment_activity
+  - investigation_status
+  - get_tool_execution
+  - read_evidence
+  - delegate_task

@@ -32,6 +32,12 @@ const (
 	WorkKindReporting     = "reporting"
 	WorkKindGeneric       = "generic"
 
+	WorkOutcomeCompleted   = "completed"
+	WorkOutcomePartial     = "partial"
+	WorkOutcomeBlocked     = "blocked"
+	WorkOutcomeInconclusive = "inconclusive"
+	WorkOutcomeFailed      = "failed"
+
 	DefaultWorkLease = 30 * time.Minute
 	MaxWorkLease     = 24 * time.Hour
 )
@@ -61,6 +67,12 @@ type EnvironmentObjective struct {
 	Version            int        `json:"version"`
 }
 
+type WorkStage struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
 type EnvironmentWorkItem struct {
 	ID                      string     `json:"id"`
 	EnvironmentID           string     `json:"environment_id"`
@@ -71,12 +83,16 @@ type EnvironmentWorkItem struct {
 	Description             string     `json:"description,omitempty"`
 	Kind                    string     `json:"kind"`
 	Status                  string     `json:"status"`
+	Outcome                 string     `json:"outcome,omitempty"`
 	Priority                int        `json:"priority"`
 	BlockedReason           string     `json:"blocked_reason,omitempty"`
 	ResultSummary           string     `json:"result_summary,omitempty"`
 	AcceptanceCriteria      []string   `json:"acceptance_criteria,omitempty"`
+	Stages                  []WorkStage `json:"stages,omitempty"`
 	ClaimedBy               string     `json:"claimed_by,omitempty"`
 	ClaimedByConversation   string     `json:"claimed_by_conversation,omitempty"`
+	ClaimedByRun            string     `json:"claimed_by_run,omitempty"`
+	ClaimGeneration         int        `json:"claim_generation"`
 	LeaseExpiresAt          *time.Time `json:"lease_expires_at,omitempty"`
 	ClaimCount              int        `json:"claim_count"`
 	CreatedBy               string     `json:"created_by,omitempty"`
@@ -165,8 +181,32 @@ func (db *DB) initEnvironmentWork() error {
 			detail_json TEXT NOT NULL DEFAULT '{}',
 			created_at DATETIME NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_environment_work_events ON environment_work_events(environment_id, created_at)`,
+
+		// Run-scoped claims and execution provenance (P1 hardening).
+		`ALTER TABLE environment_work_items ADD COLUMN claimed_by_run TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE environment_work_items ADD COLUMN claim_generation INTEGER NOT NULL DEFAULT 0`,
+
+		// Execution outcome classification and methodology stage tracking.
+		`ALTER TABLE environment_work_items ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE environment_work_items ADD COLUMN stages_json TEXT NOT NULL DEFAULT '[]'`,
+
+		`CREATE TABLE IF NOT EXISTS environment_work_executions (
+			environment_id TEXT NOT NULL,
+			work_item_id TEXT NOT NULL,
+			execution_id TEXT NOT NULL,
+			claim_generation INTEGER NOT NULL DEFAULT 0,
+			linked_at DATETIME NOT NULL,
+			PRIMARY KEY (work_item_id, execution_id))`,
+		`CREATE INDEX IF NOT EXISTS idx_work_exec_env ON environment_work_executions(environment_id, work_item_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_work_exec_exec ON environment_work_executions(execution_id)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
+			if strings.Contains(err.Error(), "duplicate column") {
+				continue
+			}
+			if strings.Contains(err.Error(), "already exists") {
+				continue
+			}
 			return err
 		}
 	}
@@ -271,6 +311,46 @@ func (db *DB) CreateEnvironmentObjective(environmentID string, in CreateObjectiv
 	return o, nil
 }
 
+// EnsureObjectiveForConversation returns the active objective that was created
+// for this conversation, or creates one if none exists. It is idempotent:
+// concurrent calls with the same (environmentID, conversationID) return the
+// same objective. This is the automatic initialization path — the transition
+// from "conversation started" to "durable objective exists".
+func (db *DB) EnsureObjectiveForConversation(environmentID, conversationID, title, description, actor string) (*EnvironmentObjective, bool, error) {
+	environmentID = strings.TrimSpace(environmentID)
+	conversationID = strings.TrimSpace(conversationID)
+	if environmentID == "" || conversationID == "" {
+		return nil, false, errors.New("environment_id and conversation_id are required")
+	}
+	existing, err := db.activeObjectiveForConversation(environmentID, conversationID)
+	if err == nil && existing != nil {
+		return existing, false, nil
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "Investigation"
+	}
+	obj, err := db.CreateEnvironmentObjective(environmentID, CreateObjectiveInput{
+		Title:          title,
+		Description:    strings.TrimSpace(description),
+		Status:         ObjectiveStatusActive,
+		ConversationID: conversationID,
+	}, actor)
+	if err != nil {
+		return nil, false, err
+	}
+	return obj, true, nil
+}
+
+// activeObjectiveForConversation returns the most recent active/proposed
+// objective created from a specific conversation.
+func (db *DB) activeObjectiveForConversation(environmentID, conversationID string) (*EnvironmentObjective, error) {
+	return scanObjective(db.QueryRow(`SELECT `+objectiveColumns+` FROM environment_objectives
+		WHERE environment_id = ? AND conversation_id = ? AND status IN (?, ?)
+		ORDER BY created_at DESC LIMIT 1`,
+		environmentID, conversationID, ObjectiveStatusActive, ObjectiveStatusProposed))
+}
+
 // GetEnvironmentObjective returns one objective.
 func (db *DB) GetEnvironmentObjective(environmentID, objectiveID string) (*EnvironmentObjective, error) {
 	o, err := scanObjective(db.QueryRow(`SELECT `+objectiveColumns+` FROM environment_objectives WHERE environment_id=? AND id=?`,
@@ -364,6 +444,7 @@ type CreateWorkItemInput struct {
 	Kind               string
 	Priority           int
 	AcceptanceCriteria []string
+	Stages             []WorkStage
 	Dependencies       []string
 }
 
@@ -395,11 +476,21 @@ func (db *DB) CreateEnvironmentWorkItem(environmentID string, in CreateWorkItemI
 		}
 	}
 	now := time.Now().UTC()
+	stages := in.Stages
+	if stages == nil {
+		stages = []WorkStage{}
+	}
+	for i := range stages {
+		if stages[i].Status == "" {
+			stages[i].Status = "not_started"
+		}
+	}
 	item := &EnvironmentWorkItem{
 		ID: uuid.NewString(), EnvironmentID: environmentID, ObjectiveID: strings.TrimSpace(in.ObjectiveID),
 		ParentID: strings.TrimSpace(in.ParentID), InvestigationID: strings.TrimSpace(in.InvestigationID),
 		Title: title, Description: strings.TrimSpace(in.Description), Kind: kind, Status: WorkStatusOpen,
 		Priority: in.Priority, AcceptanceCriteria: cleanDependencies(in.AcceptanceCriteria),
+		Stages: stages,
 		CreatedBy: strings.TrimSpace(actor), CreatedFromConversation: strings.TrimSpace(conversationID),
 		Dependencies: deps, CreatedAt: now, UpdatedAt: now, Version: 1,
 	}
@@ -421,11 +512,11 @@ func (db *DB) CreateEnvironmentWorkItem(environmentID string, in CreateWorkItemI
 	}
 	if _, err := tx.Exec(`INSERT INTO environment_work_items
 		(id, environment_id, objective_id, parent_id, investigation_id, title, description, kind, status, priority,
-			acceptance_criteria, created_by, created_from_conversation, created_at, updated_at, version)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`,
+			acceptance_criteria, stages_json, created_by, created_from_conversation, created_at, updated_at, version)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`,
 		item.ID, item.EnvironmentID, item.ObjectiveID, item.ParentID, item.InvestigationID, item.Title, item.Description,
-		item.Kind, item.Status, item.Priority, mustMarshalString(item.AcceptanceCriteria), item.CreatedBy,
-		item.CreatedFromConversation, now, now); err != nil {
+		item.Kind, item.Status, item.Priority, mustMarshalString(item.AcceptanceCriteria), mustMarshalString(item.Stages),
+		item.CreatedBy, item.CreatedFromConversation, now, now); err != nil {
 		return nil, err
 	}
 	for _, dep := range deps {
@@ -445,21 +536,23 @@ func (db *DB) CreateEnvironmentWorkItem(environmentID string, in CreateWorkItemI
 	return item, nil
 }
 
-const workItemColumns = `id, environment_id, objective_id, parent_id, investigation_id, title, description, kind, status, priority,
-	blocked_reason, result_summary, acceptance_criteria, claimed_by, claimed_by_conversation, lease_expires_at, claim_count,
+const workItemColumns = `id, environment_id, objective_id, parent_id, investigation_id, title, description, kind, status, outcome, priority,
+	blocked_reason, result_summary, acceptance_criteria, stages_json, claimed_by, claimed_by_conversation, claimed_by_run, claim_generation,
+	lease_expires_at, claim_count,
 	created_by, created_from_conversation, created_at, updated_at, closed_at, version`
 
 func scanWorkItem(r rowScanner) (*EnvironmentWorkItem, error) {
 	w := &EnvironmentWorkItem{}
-	var criteria, created, updated string
+	var criteria, stagesJSON, created, updated string
 	var lease, closed sql.NullString
 	if err := r.Scan(&w.ID, &w.EnvironmentID, &w.ObjectiveID, &w.ParentID, &w.InvestigationID, &w.Title, &w.Description,
-		&w.Kind, &w.Status, &w.Priority, &w.BlockedReason, &w.ResultSummary, &criteria, &w.ClaimedBy,
-		&w.ClaimedByConversation, &lease, &w.ClaimCount, &w.CreatedBy, &w.CreatedFromConversation,
+		&w.Kind, &w.Status, &w.Outcome, &w.Priority, &w.BlockedReason, &w.ResultSummary, &criteria, &stagesJSON, &w.ClaimedBy,
+		&w.ClaimedByConversation, &w.ClaimedByRun, &w.ClaimGeneration, &lease, &w.ClaimCount, &w.CreatedBy, &w.CreatedFromConversation,
 		&created, &updated, &closed, &w.Version); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(criteria), &w.AcceptanceCriteria)
+	_ = json.Unmarshal([]byte(stagesJSON), &w.Stages)
 	if t, err := parseActivityTime(lease.String); err == nil && !t.IsZero() {
 		w.LeaseExpiresAt = &t
 	}
@@ -644,7 +737,7 @@ func (db *DB) reclaimExpiredWorkItems(environmentID, actor, conversationID strin
 	reclaimed := 0
 	for _, e := range list {
 		res, err := db.Exec(`UPDATE environment_work_items SET status='open', claimed_by='', claimed_by_conversation='',
-			lease_expires_at=NULL, updated_at=?, version=version+1
+			claimed_by_run='', lease_expires_at=NULL, updated_at=?, version=version+1
 			WHERE environment_id=? AND id=? AND status='claimed' AND lease_expires_at < ?`,
 			now, environmentID, e.id, deadline)
 		if err != nil {
@@ -694,8 +787,9 @@ func (db *DB) SweepExpiredWorkItems() (int, error) {
 }
 
 // ClaimEnvironmentWorkItem atomically claims a ready item for one worker and
-// conversation with a lease.
-func (db *DB) ClaimEnvironmentWorkItem(environmentID, workItemID, actor, conversationID string, lease time.Duration) (*EnvironmentWorkItem, error) {
+// conversation with a lease. The runID binds this claim to a specific run so
+// that auto-release on termination only affects the run that actually holds it.
+func (db *DB) ClaimEnvironmentWorkItem(environmentID, workItemID, actor, conversationID, runID string, lease time.Duration) (*EnvironmentWorkItem, error) {
 	if lease <= 0 {
 		lease = DefaultWorkLease
 	}
@@ -726,10 +820,12 @@ func (db *DB) ClaimEnvironmentWorkItem(environmentID, workItemID, actor, convers
 	}
 	now := time.Now().UTC()
 	expires := now.Add(lease)
+	newGen := item.ClaimGeneration + 1
 	res, err := db.Exec(`UPDATE environment_work_items SET status='claimed', claimed_by=?, claimed_by_conversation=?,
-		lease_expires_at=?, claim_count=claim_count+1, updated_at=?, version=version+1
+		claimed_by_run=?, claim_generation=?, lease_expires_at=?, claim_count=claim_count+1, updated_at=?, version=version+1
 		WHERE environment_id=? AND id=? AND status='open'`,
-		strings.TrimSpace(actor), strings.TrimSpace(conversationID), formatSQLiteUTC(expires), now, environmentID, workItemID)
+		strings.TrimSpace(actor), strings.TrimSpace(conversationID), strings.TrimSpace(runID),
+		newGen, formatSQLiteUTC(expires), now, environmentID, workItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -737,7 +833,7 @@ func (db *DB) ClaimEnvironmentWorkItem(environmentID, workItemID, actor, convers
 		return nil, ErrWorkItemLeased
 	}
 	_ = db.insertWorkEvent(db, environmentID, workItemID, item.ObjectiveID, "work.claimed", actor, conversationID,
-		map[string]string{"lease_seconds": fmt.Sprint(int(lease.Seconds()))}, now)
+		map[string]interface{}{"lease_seconds": fmt.Sprint(int(lease.Seconds())), "run_id": strings.TrimSpace(runID), "claim_generation": newGen}, now)
 	claimed, err := db.GetEnvironmentWorkItem(environmentID, workItemID)
 	if err != nil {
 		return nil, err
@@ -787,7 +883,7 @@ func (db *DB) ReleaseEnvironmentWorkItem(environmentID, workItemID, actor, conve
 	}
 	now := time.Now().UTC()
 	query := `UPDATE environment_work_items SET status='open', claimed_by='', claimed_by_conversation='',
-		lease_expires_at=NULL, updated_at=?, version=version+1
+		claimed_by_run='', lease_expires_at=NULL, updated_at=?, version=version+1
 		WHERE environment_id=? AND id=? AND status='claimed'`
 	args := []interface{}{now, item.EnvironmentID, item.ID}
 	if strings.TrimSpace(conversationID) != "" {
@@ -806,7 +902,69 @@ func (db *DB) ReleaseEnvironmentWorkItem(environmentID, workItemID, actor, conve
 	return db.GetEnvironmentWorkItem(item.EnvironmentID, item.ID)
 }
 
+// validateEvidenceIDs filters evidence IDs to those that actually exist in the
+// evidence table and belong to the given environment (or have no environment).
+func (db *DB) validateEvidenceIDs(environmentID string, ids []string) []string {
+	var valid []string
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		ev, err := db.GetEvidence(id)
+		if err != nil {
+			continue
+		}
+		if ev.EnvironmentID != "" && ev.EnvironmentID != environmentID {
+			continue
+		}
+		valid = append(valid, id)
+	}
+	return valid
+}
+
+// classifyWorkOutcome determines the semantic result of a work item based on
+// stage execution, acceptance criteria and validated evidence.
+func classifyWorkOutcome(item *EnvironmentWorkItem, validEvidence []string) string {
+	hasEvidence := len(validEvidence) > 0
+	hasCriteria := len(item.AcceptanceCriteria) > 0
+
+	if len(item.Stages) > 0 {
+		executed, failed, skipped := 0, 0, 0
+		for _, s := range item.Stages {
+			switch s.Status {
+			case "executed", "completed", "done", "passed":
+				executed++
+			case "failed", "error":
+				failed++
+			case "skipped":
+				skipped++
+			}
+		}
+		if failed > 0 {
+			return WorkOutcomeFailed
+		}
+		actionable := len(item.Stages) - skipped
+		if actionable > 0 && executed == 0 {
+			return WorkOutcomeInconclusive
+		}
+		if actionable > 0 && executed < actionable {
+			return WorkOutcomePartial
+		}
+	}
+
+	if hasCriteria && !hasEvidence {
+		return WorkOutcomeInconclusive
+	}
+	if !hasEvidence {
+		return WorkOutcomePartial
+	}
+	return WorkOutcomeCompleted
+}
+
 // CompleteEnvironmentWorkItem records a durable result and closes the item.
+// Lifecycle status is derived from the semantic outcome: blocked → status
+// blocked; all others → status done.
 func (db *DB) CompleteEnvironmentWorkItem(environmentID, workItemID, actor, conversationID, result string, evidenceIDs []string) (*EnvironmentWorkItem, error) {
 	item, err := db.GetEnvironmentWorkItem(environmentID, workItemID)
 	if err != nil {
@@ -815,10 +973,19 @@ func (db *DB) CompleteEnvironmentWorkItem(environmentID, workItemID, actor, conv
 	if err := requireWorkClaim(item, actor, conversationID); err != nil {
 		return nil, err
 	}
+
+	validEvidence := db.validateEvidenceIDs(environmentID, evidenceIDs)
+	outcome := classifyWorkOutcome(item, validEvidence)
+
+	lifecycleStatus := WorkStatusDone
+	if outcome == WorkOutcomeBlocked {
+		lifecycleStatus = WorkStatusBlocked
+	}
+
 	now := time.Now().UTC()
-	query := `UPDATE environment_work_items SET status='done', result_summary=?, closed_at=?, updated_at=?,
+	query := `UPDATE environment_work_items SET status=?, outcome=?, result_summary=?, closed_at=?, updated_at=?,
 		version=version+1 WHERE environment_id=? AND id=? AND status='claimed'`
-	args := []interface{}{strings.TrimSpace(result), now, now, item.EnvironmentID, item.ID}
+	args := []interface{}{lifecycleStatus, outcome, strings.TrimSpace(result), now, now, item.EnvironmentID, item.ID}
 	if strings.TrimSpace(conversationID) != "" {
 		query += ` AND claimed_by_conversation=?`
 		args = append(args, strings.TrimSpace(conversationID))
@@ -830,8 +997,56 @@ func (db *DB) CompleteEnvironmentWorkItem(environmentID, workItemID, actor, conv
 	if n, _ := res.RowsAffected(); n != 1 {
 		return nil, ErrWorkItemWrongClaimer
 	}
-	_ = db.insertWorkEvent(db, item.EnvironmentID, item.ID, item.ObjectiveID, "work.completed", actor, conversationID,
-		map[string]interface{}{"result": strings.TrimSpace(result), "evidence_ids": cleanDependencies(evidenceIDs)}, now)
+	eventName := "work.completed"
+	if outcome == WorkOutcomeBlocked {
+		eventName = "work.blocked"
+	} else if outcome == WorkOutcomeFailed {
+		eventName = "work.failed"
+	}
+	_ = db.insertWorkEvent(db, item.EnvironmentID, item.ID, item.ObjectiveID, eventName, actor, conversationID,
+		map[string]interface{}{"result": strings.TrimSpace(result), "evidence_ids": cleanDependencies(validEvidence), "outcome": outcome}, now)
+	return db.GetEnvironmentWorkItem(item.EnvironmentID, item.ID)
+}
+
+// UpdateWorkItemStage sets the status and optional reason for a named stage.
+// Valid stage statuses: not_started, executed, blocked, failed, skipped, not_completed.
+func (db *DB) UpdateWorkItemStage(environmentID, workItemID, actor, conversationID, stageName, stageStatus, reason string) (*EnvironmentWorkItem, error) {
+	item, err := db.GetEnvironmentWorkItem(environmentID, workItemID)
+	if err != nil {
+		return nil, err
+	}
+	if item.Status == WorkStatusDone || item.Status == WorkStatusCancelled {
+		return nil, fmt.Errorf("%w: item is %s", ErrWorkItemInvalidState, item.Status)
+	}
+	if item.Status == WorkStatusClaimed {
+		if err := requireWorkClaim(item, actor, conversationID); err != nil {
+			return nil, err
+		}
+	}
+	stageName = strings.TrimSpace(stageName)
+	stageStatus = strings.TrimSpace(stageStatus)
+	if stageName == "" || stageStatus == "" {
+		return nil, errors.New("stage name and status are required")
+	}
+	found := false
+	for i := range item.Stages {
+		if item.Stages[i].Name == stageName {
+			item.Stages[i].Status = stageStatus
+			item.Stages[i].Reason = strings.TrimSpace(reason)
+			found = true
+			break
+		}
+	}
+	if !found {
+		item.Stages = append(item.Stages, WorkStage{Name: stageName, Status: stageStatus, Reason: strings.TrimSpace(reason)})
+	}
+	now := time.Now().UTC()
+	if _, err := db.Exec(`UPDATE environment_work_items SET stages_json=?, updated_at=?, version=version+1 WHERE environment_id=? AND id=?`,
+		mustMarshalString(item.Stages), now, item.EnvironmentID, item.ID); err != nil {
+		return nil, err
+	}
+	_ = db.insertWorkEvent(db, item.EnvironmentID, item.ID, item.ObjectiveID, "work.stage_updated", actor, conversationID,
+		map[string]string{"stage": stageName, "status": stageStatus, "reason": strings.TrimSpace(reason)}, now)
 	return db.GetEnvironmentWorkItem(item.EnvironmentID, item.ID)
 }
 
@@ -851,7 +1066,7 @@ func (db *DB) BlockEnvironmentWorkItem(environmentID, workItemID, actor, convers
 	}
 	now := time.Now().UTC()
 	if _, err := db.Exec(`UPDATE environment_work_items SET status='blocked', blocked_reason=?, claimed_by='',
-		claimed_by_conversation='', lease_expires_at=NULL, updated_at=?, version=version+1 WHERE environment_id=? AND id=?`,
+		claimed_by_conversation='', claimed_by_run='', lease_expires_at=NULL, updated_at=?, version=version+1 WHERE environment_id=? AND id=?`,
 		strings.TrimSpace(reason), now, item.EnvironmentID, item.ID); err != nil {
 		return nil, err
 	}
@@ -890,7 +1105,7 @@ func (db *DB) CancelEnvironmentWorkItem(environmentID, workItemID, actor, conver
 	}
 	now := time.Now().UTC()
 	if _, err := db.Exec(`UPDATE environment_work_items SET status='cancelled', closed_at=?, claimed_by='',
-		claimed_by_conversation='', lease_expires_at=NULL, updated_at=?, version=version+1 WHERE environment_id=? AND id=?`,
+		claimed_by_conversation='', claimed_by_run='', lease_expires_at=NULL, updated_at=?, version=version+1 WHERE environment_id=? AND id=?`,
 		now, now, item.EnvironmentID, item.ID); err != nil {
 		return nil, err
 	}
@@ -964,12 +1179,16 @@ func (db *DB) ListEnvironmentWorkEvents(environmentID, workItemID string, limit 
 
 // WorkMemoryStats is the bounded work summary used by the environment view.
 type WorkMemoryStats struct {
-	OpenObjectives int `json:"open_objectives"`
-	OpenWorkItems  int `json:"open_work_items"`
-	ReadyWorkItems int `json:"ready_work_items"`
-	ClaimedItems   int `json:"claimed_work_items"`
-	BlockedItems   int `json:"blocked_work_items"`
-	DoneWorkItems  int `json:"done_work_items"`
+	OpenObjectives      int `json:"open_objectives"`
+	OpenWorkItems       int `json:"open_work_items"`
+	ReadyWorkItems      int `json:"ready_work_items"`
+	ClaimedItems        int `json:"claimed_work_items"`
+	BlockedItems        int `json:"blocked_work_items"`
+	DoneWorkItems       int `json:"done_work_items"`
+	CompletedOutcomes   int `json:"completed_outcomes"`
+	PartialOutcomes     int `json:"partial_outcomes"`
+	InconclusiveOutcomes int `json:"inconclusive_outcomes"`
+	FailedOutcomes      int `json:"failed_outcomes"`
 }
 
 // EnvironmentWorkStats counts work by state.
@@ -984,10 +1203,197 @@ func (db *DB) EnvironmentWorkStats(environmentID string) (WorkMemoryStats, error
 	_ = db.QueryRow(`SELECT COUNT(*) FROM environment_work_items WHERE environment_id=? AND status='claimed'`, environmentID).Scan(&s.ClaimedItems)
 	_ = db.QueryRow(`SELECT COUNT(*) FROM environment_work_items WHERE environment_id=? AND status='blocked'`, environmentID).Scan(&s.BlockedItems)
 	_ = db.QueryRow(`SELECT COUNT(*) FROM environment_work_items WHERE environment_id=? AND status='done'`, environmentID).Scan(&s.DoneWorkItems)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM environment_work_items WHERE environment_id=? AND status='done' AND outcome='completed'`, environmentID).Scan(&s.CompletedOutcomes)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM environment_work_items WHERE environment_id=? AND status='done' AND outcome='partial'`, environmentID).Scan(&s.PartialOutcomes)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM environment_work_items WHERE environment_id=? AND status='done' AND outcome='inconclusive'`, environmentID).Scan(&s.InconclusiveOutcomes)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM environment_work_items WHERE environment_id=? AND status='done' AND outcome='failed'`, environmentID).Scan(&s.FailedOutcomes)
 	items, err := db.ListEnvironmentWorkItems(environmentID, WorkItemFilter{ReadyOnly: true, Status: []string{WorkStatusOpen}, Limit: 200}, "", "")
 	if err != nil {
 		return s, err
 	}
 	s.ReadyWorkItems = len(items)
 	return s, nil
+}
+
+// ClaimedWorkItemsForConversation returns work items currently claimed by a
+// specific conversation across all environments. Used by the run lifecycle to
+// release or annotate work when a conversation's run ends.
+func (db *DB) ClaimedWorkItemsForConversation(conversationID string) ([]*EnvironmentWorkItem, error) {
+	conversationID = strings.TrimSpace(conversationID)
+	if conversationID == "" {
+		return nil, nil
+	}
+	rows, err := db.Query(`SELECT `+workItemColumns+` FROM environment_work_items
+		WHERE claimed_by_conversation = ? AND status = 'claimed'
+		ORDER BY updated_at DESC`, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*EnvironmentWorkItem
+	for rows.Next() {
+		w, err := scanWorkItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// ReleaseConversationWorkItems releases work items claimed by a conversation
+// and optionally scoped to a specific run. When runID is non-empty only items
+// claimed by that run are released — this prevents one run from releasing
+// another run's claims. It records the run's outcome and linked execution
+// count for the next worker. Returns the number of items released.
+func (db *DB) ReleaseConversationWorkItems(conversationID, runID, runStatus string, executionIDs []string) (int, error) {
+	items, err := db.ClaimedWorkItemsForConversation(conversationID)
+	if err != nil || len(items) == 0 {
+		return 0, err
+	}
+	now := time.Now().UTC()
+	released := 0
+	runID = strings.TrimSpace(runID)
+	for _, item := range items {
+		if runID != "" && item.ClaimedByRun != "" && item.ClaimedByRun != runID {
+			continue
+		}
+		linkedExecCount := db.countWorkExecutions(item.EnvironmentID, item.ID, item.ClaimGeneration)
+		res, err := db.Exec(`UPDATE environment_work_items SET status='open', claimed_by='', claimed_by_conversation='',
+			claimed_by_run='', lease_expires_at=NULL, updated_at=?, version=version+1
+			WHERE environment_id=? AND id=? AND status='claimed' AND claimed_by_conversation=?`,
+			now, item.EnvironmentID, item.ID, conversationID)
+		if err != nil {
+			continue
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			released++
+			detail := map[string]interface{}{
+				"run_status":           runStatus,
+				"run_id":               runID,
+				"claim_generation":     item.ClaimGeneration,
+				"linked_executions":    linkedExecCount,
+			}
+			_ = db.insertWorkEvent(db, item.EnvironmentID, item.ID, item.ObjectiveID,
+				"work.auto_released", "system:run_lifecycle", conversationID, detail, now)
+		}
+	}
+	return released, nil
+}
+
+// LinkExecutionToWorkItem records that a tool execution was produced while a
+// work item was claimed. This is called by the execution infrastructure, not
+// the model, so provenance is captured even if the model crashes.
+func (db *DB) LinkExecutionToWorkItem(environmentID, workItemID, executionID string, claimGeneration int) error {
+	environmentID = strings.TrimSpace(environmentID)
+	workItemID = strings.TrimSpace(workItemID)
+	executionID = strings.TrimSpace(executionID)
+	if environmentID == "" || workItemID == "" || executionID == "" {
+		return nil
+	}
+	_, err := db.Exec(`INSERT OR IGNORE INTO environment_work_executions
+		(environment_id, work_item_id, execution_id, claim_generation, linked_at)
+		VALUES (?,?,?,?,?)`,
+		environmentID, workItemID, executionID, claimGeneration, time.Now().UTC())
+	return err
+}
+
+// WorkItemExecutionIDs returns execution IDs linked to a specific claim
+// generation of a work item. This is the scoped evidence query — it returns
+// only executions produced during the specified claim, not all executions in
+// the conversation.
+func (db *DB) WorkItemExecutionIDs(environmentID, workItemID string, claimGeneration int) ([]string, error) {
+	rows, err := db.Query(`SELECT execution_id FROM environment_work_executions
+		WHERE environment_id=? AND work_item_id=? AND claim_generation=?
+		ORDER BY linked_at ASC`,
+		strings.TrimSpace(environmentID), strings.TrimSpace(workItemID), claimGeneration)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (db *DB) countWorkExecutions(environmentID, workItemID string, claimGeneration int) int {
+	var n int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM environment_work_executions
+		WHERE environment_id=? AND work_item_id=? AND claim_generation=?`,
+		environmentID, workItemID, claimGeneration).Scan(&n)
+	return n
+}
+
+// WorkItemRecoverySummary builds context for a new agent picking up an
+// auto-released work item. It includes the previous claim's executions and
+// the last progress event so the successor can continue where the predecessor
+// stopped.
+type WorkItemRecoverySummary struct {
+	WorkItemID          string   `json:"work_item_id"`
+	PreviousStatus      string   `json:"previous_status"`
+	RecoveryReason      string   `json:"recovery_reason"`
+	PreviousRunID       string   `json:"previous_run_id,omitempty"`
+	PreviousConversation string  `json:"previous_conversation,omitempty"`
+	ClaimGeneration     int      `json:"claim_generation"`
+	CompletedExecutions []string `json:"completed_executions,omitempty"`
+	LastKnownProgress   string   `json:"last_known_progress,omitempty"`
+	RemainingObjective  string   `json:"remaining_objective,omitempty"`
+}
+
+// BuildRecoverySummary constructs a recovery summary for a work item from its
+// event history and linked executions. The summary is injected into the next
+// agent's context so it can continue the work without repeating steps.
+func (db *DB) BuildRecoverySummary(environmentID, workItemID string) (*WorkItemRecoverySummary, error) {
+	item, err := db.GetEnvironmentWorkItem(environmentID, workItemID)
+	if err != nil {
+		return nil, err
+	}
+	summary := &WorkItemRecoverySummary{
+		WorkItemID:         item.ID,
+		PreviousStatus:     item.Status,
+		ClaimGeneration:    item.ClaimGeneration,
+		RemainingObjective: item.Title,
+	}
+
+	events, err := db.ListEnvironmentWorkEvents(environmentID, workItemID, 20)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range events {
+		switch e.EventType {
+		case "work.auto_released":
+			if summary.RecoveryReason == "" {
+				var detail map[string]interface{}
+				_ = json.Unmarshal([]byte(e.DetailJSON), &detail)
+				if rs, ok := detail["run_status"].(string); ok {
+					summary.RecoveryReason = rs
+				}
+				if rid, ok := detail["run_id"].(string); ok {
+					summary.PreviousRunID = rid
+				}
+				summary.PreviousConversation = e.ConversationID
+			}
+		case "work.execution_completed":
+			if summary.LastKnownProgress == "" {
+				var detail map[string]interface{}
+				_ = json.Unmarshal([]byte(e.DetailJSON), &detail)
+				if tool, ok := detail["tool_name"].(string); ok {
+					summary.LastKnownProgress = "Last executed: " + tool
+				}
+			}
+		}
+	}
+
+	if item.ClaimGeneration > 0 {
+		execIDs, _ := db.WorkItemExecutionIDs(environmentID, workItemID, item.ClaimGeneration)
+		summary.CompletedExecutions = execIDs
+	}
+
+	return summary, nil
 }

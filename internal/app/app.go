@@ -21,6 +21,7 @@ import (
 
 	"veritysec/internal/agent"
 	"veritysec/internal/artifactstream"
+	"veritysec/internal/assessment"
 	"veritysec/internal/audit"
 	"veritysec/internal/authctx"
 	"veritysec/internal/breachintel"
@@ -144,6 +145,9 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		}
 	}
 	db.SetSecretKey(cfg.Security.SecretKey)
+	db.SetEnvironmentPolicyDefaults(database.DefaultPolicyDefaults{
+		RunTokenBudget: cfg.Agent.RunTokenBudget,
+	})
 	multiagent.ModelCallUsageSink = func(conversationID string, callIndex int, usage *schema.TokenUsage, manifestJSON string, costUSD *float64, info multiagent.ModelCallInfo) {
 		model, provider := info.Model, info.Provider
 		// Cost is decided once, now, with the pricing in effect at this moment, and stored with the call.
@@ -672,6 +676,14 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	engagementHandler.SetLiveUsageAIConfig(func() config.AIConfig { return cfg.AI })
 	engagementHandler.SetApprovalTTL(cfg.MultiAgent.EinoMiddleware.EngagementApprovalTTLEffective())
 	engagementHandler.SetNarrativeModel(cfg)
+	assessmentRegistry := assessment.NewRegistry()
+	assessmentsDir := filepath.Join(configDir, "assessments")
+	if err := assessmentRegistry.LoadDir(assessmentsDir); err != nil {
+		log.Logger.Warn("failed to load assessment domains", zap.String("dir", assessmentsDir), zap.Error(err))
+	} else {
+		log.Logger.Info("assessment domains loaded", zap.Int("count", assessmentRegistry.DomainCount()))
+	}
+	assessmentIntelHandler := handler.NewAssessmentIntelligenceHandler(assessmentRegistry)
 	academyHandler := handler.NewAcademyHandler(db, log.Logger)
 	academyHandler.SetAudit(auditSvc)
 	runHandler := handler.NewRunHandler(db, log.Logger)
@@ -719,6 +731,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	registerWebshellManagementTools(mcpServer, db, webshellHandler, log.Logger)
 	registerToolInstallTools(mcpServer)
 	registerEngagementStageTools(mcpServer, db, auditSvc)
+	registerAssessmentTools(mcpServer, assessmentRegistry)
 	evidenceRoot := filepath.Join(filepath.Dir(dbPath), "evidence")
 	registerReadEvidenceTool(mcpServer, db, evidenceRoot)
 	registerQueryExecutionResultTool(mcpServer, db, evidenceRoot)
@@ -766,6 +779,9 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	// Selective delegation between AI participants: the model proposes (delegate_task), the server decides.
 	agentHandler.SetDelegationEvidenceRoot(evidenceRoot)
 	delegation.RegisterOn(mcpServer, agentHandler.DelegationService())
+	SetDelegationApprovalOwner(func(ctx context.Context, args map[string]interface{}) delegation.Asker {
+		return agentHandler.DelegationService().ApprovalOwner(ctx, args, false)
+	})
 	if n := db.RecoverOrphanedDelegations(); n > 0 {
 		log.Logger.Info("cancelled delegations interrupted by a restart", zap.Int("count", n))
 	}
@@ -838,6 +854,9 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		registerQueryExecutionResultTool(mcpServer, db, filepath.Join(filepath.Dir(dbPath), "evidence"))
 		registerPublishFileTool(mcpServer, db, auditSvc, cfg)
 		delegation.RegisterOn(mcpServer, agentHandler.DelegationService())
+	SetDelegationApprovalOwner(func(ctx context.Context, args map[string]interface{}) delegation.Asker {
+		return agentHandler.DelegationService().ApprovalOwner(ctx, args, false)
+	})
 		registerWebTools(mcpServer, getWebSearchStore())
 		return nil
 	}
@@ -959,6 +978,7 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		autofixHandler,
 		goalHandler,
 		academyHandler,
+		assessmentIntelHandler,
 	)
 
 	return app, nil
@@ -1284,6 +1304,7 @@ func setupRoutes(
 	autofixHandler *handler.AutofixHandler,
 	goalHandler *handler.AutonomousGoalHandler,
 	academyHandler *handler.AcademyHandler,
+	assessmentIntelHandler *handler.AssessmentIntelligenceHandler,
 ) {
 	// API routes
 	api := router.Group("/api")
@@ -1782,6 +1803,16 @@ func setupRoutes(
 		protected.GET("/tool-executions/:id/observations", engagementHandler.ListToolObservations)
 		protected.GET("/evidence/:id", engagementHandler.GetEvidence)
 		protected.POST("/evidence/purge", engagementHandler.PurgeEvidence)
+
+		// Assessment Intelligence — domain-independent assessment planning
+		protected.GET("/assessment/domains", assessmentIntelHandler.ListDomains)
+		protected.GET("/assessment/domains/:id", assessmentIntelHandler.GetDomain)
+		protected.POST("/assessment/interpret", assessmentIntelHandler.InterpretIntent)
+		protected.POST("/assessment/classify/file", assessmentIntelHandler.ClassifyFile)
+		protected.POST("/assessment/classify/target", assessmentIntelHandler.ClassifyTarget)
+		protected.POST("/assessment/plan", assessmentIntelHandler.GeneratePlan)
+		protected.POST("/assessment/plan/:id/expand", assessmentIntelHandler.ExpandPlan)
+		protected.POST("/assessment/plan/coverage", assessmentIntelHandler.AnalyzeCoverage)
 
 		// MITRE ATT&CK technique catalog + vulnerability mappings
 		protected.GET("/mitre/techniques", mitreHandler.ListTechniques)

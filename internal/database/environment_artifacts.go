@@ -409,6 +409,26 @@ func (db *DB) CountProjectArtifacts(projectID string) (int, error) {
 	return count, err
 }
 
+// HasEnvironmentArtifactForExecution reports whether a completed, readable
+// environment artifact exists for the given tool execution. The environment is
+// the durable home of tool output; a finding that cites such an execution has
+// real tool evidence even when no evidence-row import has happened yet.
+func (db *DB) HasEnvironmentArtifactForExecution(toolExecutionID string) (bool, error) {
+	toolExecutionID = strings.TrimSpace(toolExecutionID)
+	if toolExecutionID == "" {
+		return false, nil
+	}
+	var count int
+	err := db.QueryRow(`SELECT COUNT(*) FROM environment_artifacts
+		WHERE execution_id = ? AND state = ?
+		  AND (COALESCE(object_path,'') <> '' OR COALESCE(storage_path,'') <> '')`,
+		toolExecutionID, EnvironmentArtifactComplete).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 // ListStreamingEnvironmentArtifacts returns rows a restart must reconcile with
 // the part files on disk.
 func (db *DB) ListStreamingEnvironmentArtifacts() ([]*EnvironmentArtifact, error) {

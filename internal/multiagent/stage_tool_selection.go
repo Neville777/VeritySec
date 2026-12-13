@@ -16,10 +16,11 @@ func SetConversationStageResolver(fn func(conversationID string) string) {
 	stageResolver = fn
 }
 
-// platformToolNames are always sent: they record platform state or read evidence the agent produced.
+// platformToolNames are always sent. Keep this list to the tools nearly every call needs;
+// every other platform tool is still registered and is reached through tool_search. Each
+// schema here is resent on every model call, so the set is deliberately small.
 var platformToolNames = []string{
-	"engagement_stage", "record_vulnerability", "create_asset", "web_fetch", "read_file",
-	"wait_tool_execution", "get_tool_execution", "investigation_check", "investigation_status",
+	"engagement_stage", "record_vulnerability", "web_fetch", "get_tool_execution", "wait_tool_execution",
 }
 
 // stageToolNames lists the tool recipes that are useful in each stage.

@@ -8103,8 +8103,10 @@ Enumerate subdomains of example.com" style="font-family: 'Monaco', 'Menlo', 'Ubu
             <h3 id="vulnerability-download-heading" data-i18n="vulnerabilityDownload.title">Download vulnerability report</h3>
             <p id="vulnerability-download-hint" data-i18n="vulnerabilityDownload.hint">Choose a file format</p>
             <div class="vulnerability-download-formats">
-                <button type="button" class="btn-secondary" data-download-format="md" onclick="downloadSelectedVulnerability('md')" data-i18n="vulnerabilityDownload.markdown">Markdown（.md）</button>
-                <button type="button" class="btn-primary" data-download-format="docx" onclick="downloadSelectedVulnerability('docx')" data-i18n="vulnerabilityDownload.word">Word（.docx）</button>
+                <button type="button" class="btn-secondary" data-download-format="md" onclick="downloadSelectedVulnerability('md')" data-i18n="vulnerabilityDownload.markdown">Markdown (.md)</button>
+                <button type="button" class="btn-primary" data-download-format="docx" onclick="downloadSelectedVulnerability('docx')" data-i18n="vulnerabilityDownload.word">Word (.docx)</button>
+                <button type="button" class="btn-primary" data-download-format="pdf" onclick="downloadSelectedVulnerability('pdf')">PDF (.pdf)</button>
+                <button type="button" class="btn-secondary" data-download-format="csv" onclick="downloadSelectedVulnerability('csv')">Evidence (.csv)</button>
             </div>
             <p id="vulnerability-download-message" role="status" aria-live="polite"></p>
             <button type="button" class="btn-secondary" onclick="closeVulnerabilityDownload()" data-i18n="vulnerabilityDownload.cancel">Cancel</button>
@@ -8148,9 +8150,9 @@ Enumerate subdomains of example.com" style="font-family: 'Monaco', 'Menlo', 'Ubu
     <script src="/static/js/fact-graph.js"></script>
     <script src="/static/js/projects.js?v=20260819-1-pagination-20261027"></script>
     <script src="/static/js/vulnerability.js?v=20261030-format-download"></script>
-    <script src="/static/js/vulnerability-download.js?v=20261030-2"></script>
+    <script src="/static/js/vulnerability-download.js?v=20261213-3"></script>
     <script src="/static/js/webshell.js?v=20261011-token-usage"></script>
-    <script src="/static/js/chat-files.js?v=20261118-file-viewer"></script>
+    <script src="/static/js/chat-files.js?v=20261212-badge-fix"></script>
     <script src="/static/js/tasks.js?v=20261027-pagination-custom-select"></script>
     <script src="/static/js/workflow-package-client.js"></script>
     <script src="/static/js/workflows.js"></script>

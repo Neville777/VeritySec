@@ -2,6 +2,7 @@ package delegation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -12,7 +13,9 @@ import (
 	"veritysec/internal/config"
 	"veritysec/internal/database"
 	"veritysec/internal/mcp"
+	"veritysec/internal/redact"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -30,8 +33,14 @@ type Service struct {
 	// Brief builds the deterministic handover brief for the delegate (may be nil).
 	Brief func(conversationID string, requester *database.Participant, target Target) string
 
+	// AuditSink, when set, receives every audit entry in addition to Audit (tests and extra sinks).
+	AuditSink func(audit.Entry)
+
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
+	// late tracks the goroutines that wait for a provider call that was abandoned (cancel, timeout) so that its
+	// result is accounted and discarded; Wait blocks until they are done.
+	late sync.WaitGroup
 }
 
 var (
@@ -56,16 +65,22 @@ func (s *Service) cfg() config.DelegationConfig {
 	return s.Config()
 }
 
-// Cancel cancels a pending or running delegation. The caller checks that the user may do so (requester or admin).
-func (s *Service) Cancel(id string) error {
+// Wait blocks until every abandoned provider call has returned and been accounted (used by tests and shutdown).
+func (s *Service) Wait() { s.late.Wait() }
+
+// Cancel cancels a pending, approved or running delegation for a reason (database.CancelReason*; empty = user). The
+// transition is conditional on the row not being terminal, so a double cancel or a cancel after completion returns
+// ErrNotCancellable and changes nothing. The in-flight delegate run's context is cancelled so the provider request is
+// aborted where the provider client honours it. The caller checks that the user may do so (requester or admin).
+func (s *Service) Cancel(id, reason string) error {
 	d, err := s.DB.GetDelegation(id)
 	if err != nil {
 		return ErrNotFound
 	}
-	if database.DelegationTerminal(d.Status) {
-		return ErrNotCancellable
+	if reason == "" {
+		reason = database.CancelReasonUser
 	}
-	if !s.DB.FinishDelegation(id, database.DelegationCancelled, "", "", nil, 0) {
+	if !s.DB.CancelDelegation(id, reason) {
 		return ErrNotCancellable
 	}
 	s.mu.Lock()
@@ -74,8 +89,8 @@ func (s *Service) Cancel(id string) error {
 	if cancel != nil {
 		cancel()
 	}
-	d.Status = database.DelegationCancelled
-	s.record("cancelled", "success", d, "delegation cancelled", nil)
+	d.Status, d.CancelReason = database.DelegationCancelled, reason
+	s.record("cancelled", "success", d, "delegation cancelled", map[string]interface{}{"cancelReason": reason, "runId": d.RunID})
 	return nil
 }
 
@@ -95,7 +110,7 @@ func (s *Service) unregister(id string) {
 }
 
 func (s *Service) record(action, result string, d *database.Delegation, msg string, extra map[string]interface{}) {
-	if s.Audit == nil || d == nil {
+	if (s.Audit == nil && s.AuditSink == nil) || d == nil {
 		return
 	}
 	detail := map[string]interface{}{
@@ -111,8 +126,14 @@ func (s *Service) record(action, result string, d *database.Delegation, msg stri
 	if d.RequestedByUserID != "" {
 		actor = "user:" + d.RequestedByUserID
 	}
-	s.Audit.RecordSystem(audit.Entry{Category: "delegation", Action: "delegation." + action, Result: result, Actor: actor,
-		ResourceType: "conversation", ResourceID: d.ConversationID, Message: msg, Detail: detail})
+	entry := audit.Entry{Category: "delegation", Action: "delegation." + action, Result: result, Actor: actor,
+		ResourceType: "conversation", ResourceID: d.ConversationID, Message: msg, Detail: detail}
+	if s.Audit != nil {
+		s.Audit.RecordSystem(entry)
+	}
+	if s.AuditSink != nil {
+		s.AuditSink(entry)
+	}
 }
 
 func eventPayload(d *database.Delegation) map[string]interface{} {
@@ -217,7 +238,7 @@ func (s *Service) Delegate(ctx context.Context, args Args) *Outcome {
 	var requester *database.Participant
 	var target Target
 	denyWith := func(dn *Denial) *Outcome {
-		s.DB.FinishDelegation(d.ID, database.DelegationDenied, dn.Code, "", nil, 0)
+		s.DB.FinishDelegation(d.ID, database.DelegationFinish{Status: database.DelegationDenied, DenialCode: dn.Code})
 		d.Status, d.DenialCode = database.DelegationDenied, dn.Code
 		s.record("denied", "failure", d, dn.Message, nil)
 		emit(turn, "delegation_result", "delegation denied: "+dn.Code, d, nil)
@@ -285,7 +306,9 @@ func (s *Service) Delegate(ctx context.Context, args Args) *Outcome {
 		return denyWith(deny(CodeNotPermitted, "delegation policy denies delegation to %s", t.Provider))
 	case config.DelegationPolicyAllow:
 		approval["decision"], approval["by"] = "approve", "policy"
-		_ = s.DB.SetDelegationApproval(d.ID, database.DelegationApproved, "", approval)
+		if !s.DB.SetDelegationApproval(d.ID, database.DelegationApproved, "", approval) {
+			return s.finishCancelled(d, turn, "", database.CancelReasonUser)
+		}
 		d.Status = database.DelegationApproved
 		s.record("approved", "success", d, "delegation approved by policy", map[string]interface{}{"policy": policy})
 	default:
@@ -305,22 +328,27 @@ func (s *Service) Delegate(ctx context.Context, args Args) *Outcome {
 		approval["by"], approval["comment"], approval["approvalId"] = res.DecidedBy, truncate(res.Comment, 300), res.ApprovalID
 		switch {
 		case res.Cancelled || flowCtx.Err() != nil:
-			return s.finishCancelled(d, turn, "")
+			return s.finishCancelled(d, turn, "", database.CancelReasonUser)
 		case res.TimedOut:
 			approval["decision"] = "timeout"
-			_ = s.DB.SetDelegationApproval(d.ID, database.DelegationPendingApproval, res.ApprovalID, approval)
-			s.DB.FinishDelegation(d.ID, database.DelegationExpired, CodeApprovalTimeout, "", nil, 0)
+			s.DB.SetDelegationApproval(d.ID, database.DelegationPendingApproval, res.ApprovalID, approval)
+			if !s.DB.FinishDelegation(d.ID, database.DelegationFinish{Status: database.DelegationExpired, DenialCode: CodeApprovalTimeout, CancelReason: database.CancelReasonApprovalTimeout}) {
+				return s.finishCancelled(d, turn, "", database.CancelReasonUser)
+			}
 			d.Status, d.DenialCode = database.DelegationExpired, CodeApprovalTimeout
 			s.record("expired", "failure", d, "approval timed out", nil)
 			emit(turn, "delegation_result", "delegation approval timed out", d, nil)
 			return &Outcome{Delegation: d, Status: d.Status, Code: CodeApprovalTimeout, Message: "the approval request timed out; nothing was sent to the delegate", Target: target}
 		case !res.Approved:
 			approval["decision"] = "reject"
-			_ = s.DB.SetDelegationApproval(d.ID, database.DelegationPendingApproval, res.ApprovalID, approval)
+			s.DB.SetDelegationApproval(d.ID, database.DelegationPendingApproval, res.ApprovalID, approval)
 			return denyWith(deny(CodeApprovalDenied, "the user did not approve this delegation"))
 		}
 		approval["decision"] = "approve"
-		_ = s.DB.SetDelegationApproval(d.ID, database.DelegationApproved, res.ApprovalID, approval)
+		if !s.DB.SetDelegationApproval(d.ID, database.DelegationApproved, res.ApprovalID, approval) {
+			// Approve raced with a cancel (or an expiry): the approval does not resurrect the delegation.
+			return s.finishCancelled(d, turn, "", database.CancelReasonUser)
+		}
 		d.Status = database.DelegationApproved
 		s.record("approved", "success", d, "delegation approved by user", map[string]interface{}{"approvalId": res.ApprovalID})
 	}
@@ -328,23 +356,24 @@ func (s *Service) Delegate(ctx context.Context, args Args) *Outcome {
 	// An approval is valid only for the exact request that was shown: re-validate everything it covers now.
 	if stale := s.staleReason(ctx, principal, convID, env.ID, args, perms, digest); stale != "" {
 		approval["decision"] = "stale"
-		_ = s.DB.SetDelegationApproval(d.ID, database.DelegationPendingApproval, d.ApprovalID, approval)
+		s.DB.SetDelegationApproval(d.ID, database.DelegationApproved, d.ApprovalID, approval)
 		return s.fail(d, turn, target, database.DelegationExpired, CodeApprovalStale, "the request changed after it was approved ("+stale+"); a new approval is required", "")
 	}
 
 	// Run.
-	if !s.DB.MarkDelegationRunning(d.ID) {
-		return s.finishCancelled(d, turn, "")
+	runID := uuid.NewString()
+	if !s.DB.MarkDelegationRunning(d.ID, runID) {
+		return s.finishCancelled(d, turn, "", database.CancelReasonUser)
 	}
-	d.Status = database.DelegationRunning
+	d.Status, d.RunID = database.DelegationRunning, runID
 	if s.Runner == nil {
-		return s.fail(d, turn, target, database.DelegationFailed, CodeTargetUnavailable, "no delegate runner is available", "")
+		return s.failRun(d, turn, target, runID, database.DelegationFailed, CodeTargetUnavailable, "no delegate runner is available", "")
 	}
 	msg, part, err := s.DB.AddDelegateMessage(convID, d.ID, "", database.ParticipantInput{
 		ChannelID: t.ChannelID, ChannelName: t.ChannelName, Provider: t.Provider, Model: t.Model,
 	}, database.CompletionIncomplete, nil)
 	if err != nil {
-		return s.fail(d, turn, target, database.DelegationFailed, CodeTargetUnavailable, "the delegate message could not be created", "")
+		return s.failRun(d, turn, target, runID, database.DelegationFailed, CodeTargetUnavailable, "the delegate message could not be created", "")
 	}
 	d.ResultMessageID, d.TargetParticipantID = msg.ID, part.ID
 	_ = s.DB.SetDelegationTarget(d.ID, t.ChannelID, t.ChannelName, t.Provider, t.Model, part.ID, msg.ID)
@@ -360,11 +389,54 @@ func (s *Service) Delegate(ctx context.Context, args Args) *Outcome {
 	_ = s.DB.SetDelegationContext(d.ID, "", storedContext(pkg))
 	runCtx, cancelRun := context.WithTimeout(flowCtx, time.Duration(budget.TimeoutSeconds)*time.Second)
 	defer cancelRun()
-	out := s.Runner.RunDelegate(runCtx, RunRequest{
-		Delegation: d, Target: target, Requester: requester, MessageID: msg.ID, ParticipantID: part.ID, Budget: budget, Principal: principal, Brief: brief, Package: pkg,
+	// The runner gets its own copy: the flow keeps updating d while an abandoned call may still be reading it.
+	runDelegation := *d
+	delegationID := d.ID
+	req := RunRequest{
+		Delegation: &runDelegation, Target: target, Requester: requester, MessageID: msg.ID, ParticipantID: part.ID, Budget: budget, Principal: principal, Brief: brief, Package: pkg,
 		Projection: Projection{Objective: args.Objective, Reason: args.Reason, ExpectedOutput: args.ExpectedOutput, Evidence: evidence},
-	})
-	return s.conclude(d, turn, target, msg.ID, out, runCtx, flowCtx, budget)
+	}
+	// The provider call runs on its own goroutine so cancellation and the time limit take effect at once even when the
+	// provider client is slow to abort. A result that arrives after the delegation was finalized is accounted and
+	// discarded by lateResult, never turned into a contribution.
+	resultMsgID := msg.ID
+	h := &runHandoff{ch: make(chan RunOutput, 1)}
+	s.late.Add(1)
+	go func() {
+		defer s.late.Done()
+		out := s.Runner.RunDelegate(runCtx, req)
+		h.mu.Lock()
+		if h.abandoned {
+			h.mu.Unlock()
+			s.lateResult(delegationID, runID, resultMsgID, target, out)
+			return
+		}
+		h.ch <- out
+		h.mu.Unlock()
+	}()
+	var o *Outcome
+	select {
+	case out := <-h.ch:
+		o = s.conclude(d, turn, target, msg.ID, runID, out, runCtx, flowCtx, budget, false)
+	case <-runCtx.Done():
+		h.mu.Lock()
+		select {
+		case out := <-h.ch:
+			h.mu.Unlock()
+			o = s.conclude(d, turn, target, msg.ID, runID, out, runCtx, flowCtx, budget, false)
+		default:
+			h.abandoned = true
+			h.mu.Unlock()
+			o = s.conclude(d, turn, target, msg.ID, runID, RunOutput{Err: runCtx.Err()}, runCtx, flowCtx, budget, true)
+		}
+	}
+	return o
+}
+
+type runHandoff struct {
+	mu        sync.Mutex
+	abandoned bool
+	ch        chan RunOutput
 }
 
 // baseBudget is the delegation's limit block as set by config and environment policy alone (no live pool state), so
@@ -393,73 +465,156 @@ func (s *Service) budgetFor(envID string, cfg config.DelegationConfig) (Budget, 
 	return b, nil
 }
 
-func (s *Service) finishCancelled(d *database.Delegation, turn *Turn, messageID string) *Outcome {
-	s.DB.FinishDelegation(d.ID, database.DelegationCancelled, "", messageID, nil, 0)
+// finishCancelled finalizes a delegation whose flow ended by cancellation. It is idempotent: the row may already have
+// been cancelled by Cancel (the reason recorded there wins).
+func (s *Service) finishCancelled(d *database.Delegation, turn *Turn, messageID, reason string) *Outcome {
+	s.DB.CancelDelegation(d.ID, reason)
 	if fresh, err := s.DB.GetDelegation(d.ID); err == nil {
 		*d = *fresh
 	}
-	d.Status = database.DelegationCancelled
-	s.record("cancelled", "success", d, "delegation cancelled", nil)
-	emit(turn, "delegation_result", "delegation cancelled", d, nil)
+	if messageID != "" && d.Status == database.DelegationCancelled {
+		_ = s.DB.FinishDelegateMessage(messageID, "", database.CompletionCancelled, nil)
+	}
+	s.record("cancelled", "success", d, "delegation cancelled", map[string]interface{}{"cancelReason": d.CancelReason})
+	emit(turn, "delegation_result", "delegation "+d.Status, d, nil)
 	return &Outcome{Delegation: d, Status: d.Status, Message: "the delegation was cancelled", Target: Target{ChannelID: d.TargetChannelID, ChannelName: d.TargetChannelName, Provider: d.TargetProvider, Model: d.TargetModel}}
 }
 
 func (s *Service) fail(d *database.Delegation, turn *Turn, target Target, status, code, message, messageID string) *Outcome {
-	s.DB.FinishDelegation(d.ID, status, code, messageID, nil, 0)
+	s.DB.FinishDelegation(d.ID, database.DelegationFinish{Status: status, DenialCode: code, ResultMessageID: messageID})
 	d.Status, d.DenialCode = status, code
 	s.record(status, "failure", d, message, nil)
 	emit(turn, "delegation_result", "delegation "+status+": "+code, d, nil)
 	return &Outcome{Delegation: d, Status: status, Code: code, Message: message, Target: target}
 }
 
-// conclude classifies the delegate run, records usage and cost under the delegate's channel/model (already
-// attributed per call by the run), stores the outcome on the message and the row, and builds the tool result.
-func (s *Service) conclude(d *database.Delegation, turn *Turn, target Target, msgID string, out RunOutput, runCtx, flowCtx context.Context, budget Budget) *Outcome {
-	tokens, cost, _ := s.DB.DelegationUsage(msgID)
-	finish := func(status, code, completion string, refusal *database.MessageRefusal, text, message string) *Outcome {
-		changed := s.DB.FinishDelegation(d.ID, status, code, msgID, cost, tokens)
-		if fresh, err := s.DB.GetDelegation(d.ID); err == nil {
-			*d = *fresh
-		}
-		if !changed && d.Status == database.DelegationCancelled {
-			// Cancelled while running: whatever the delegate produced is discarded.
-			status, code, completion, refusal, text, message = database.DelegationCancelled, "", database.CompletionCancelled, nil, "", "the delegation was cancelled"
-		}
-		_ = s.DB.FinishDelegateMessage(msgID, text, completion, refusal)
-		result := "success"
-		if status != database.DelegationCompleted {
-			result = "failure"
-		}
-		s.record(status, result, d, message, map[string]interface{}{"tokens": tokens, "costUsd": cost, "channelId": target.ChannelID})
-		emit(turn, "delegation_result", "delegation "+status, d, nil)
-		return &Outcome{Delegation: d, Status: d.Status, Code: code, Message: message, Contribution: text, Target: target}
+// failRun is fail for a row that is already running under runID.
+func (s *Service) failRun(d *database.Delegation, turn *Turn, target Target, runID, status, code, message, messageID string) *Outcome {
+	s.DB.FinishDelegationRun(d.ID, runID, database.DelegationFinish{Status: status, DenialCode: code, ResultMessageID: messageID})
+	if fresh, err := s.DB.GetDelegation(d.ID); err == nil {
+		*d = *fresh
 	}
+	s.record(status, "failure", d, message, nil)
+	emit(turn, "delegation_result", "delegation "+d.Status+": "+code, d, nil)
+	return &Outcome{Delegation: d, Status: d.Status, Code: code, Message: message, Target: target}
+}
+
+// conclude classifies the delegate run and finishes the row with ONE conditional transition (running + runID ->
+// terminal). Only when that transition happened is the contribution written and returned; otherwise the delegation
+// was cancelled, expired or restarted meanwhile and the result is late: it is discarded (see discardLate).
+// aborted marks a synthetic result (the call was abandoned, the provider has not answered).
+func (s *Service) conclude(d *database.Delegation, turn *Turn, target Target, msgID, runID string, out RunOutput, runCtx, flowCtx context.Context, budget Budget, aborted bool) *Outcome {
+	tokens, cost, _ := s.DB.DelegationUsage(msgID)
+	var (
+		status, code, completion, text, message, cancelReason string
+		refusal                                               *database.MessageRefusal
+	)
+	set := func(st, cd, comp, msg string) { status, code, completion, message = st, cd, comp, msg }
 	switch {
+	case flowCtx.Err() != nil:
+		cancelReason = database.CancelReasonUser
+		set(database.DelegationCancelled, "", database.CompletionCancelled, "the delegation was cancelled")
 	case out.Refusal != nil:
 		// Recorded with its reason, returned as a FAILED contribution. Never retried elsewhere; the refusal text is
 		// never stored as the model's own words.
-		ref := database.NewMessageRefusal(out.Refusal.Category, out.Refusal.Explanation)
-		return finish(database.DelegationRefused, CodeProviderRefusal, database.CompletionRefused, ref, "",
+		refusal = database.NewMessageRefusal(out.Refusal.Category, out.Refusal.Explanation)
+		set(database.DelegationRefused, CodeProviderRefusal, database.CompletionRefused,
 			"the delegate model refused this request"+refusalDetail(out.Refusal)+"; it was not retried on another provider")
-	case flowCtx.Err() != nil:
-		return finish(database.DelegationCancelled, "", database.CompletionCancelled, nil, "", "the delegation was cancelled")
 	case runCtx.Err() != nil:
-		return finish(database.DelegationFailed, CodeTimeout, database.CompletionFailed, nil, "", "the delegate did not finish within its time limit")
+		cancelReason = database.CancelReasonTimeout
+		set(database.DelegationFailed, CodeTimeout, database.CompletionFailed, "the delegate did not finish within its time limit")
 	case out.Err != nil:
-		return finish(database.DelegationFailed, CodeTargetUnavailable, database.CompletionFailed, nil, "", "the delegate run failed")
+		set(database.DelegationFailed, CodeTargetUnavailable, database.CompletionFailed, "the delegate run failed")
 	case strings.TrimSpace(out.Text) == "" && out.BudgetExhausted:
-		return finish(database.DelegationFailed, CodeBudgetExceeded, database.CompletionFailed, nil, "", "the delegate exhausted its budget without a contribution")
+		set(database.DelegationFailed, CodeBudgetExceeded, database.CompletionFailed, "the delegate exhausted its budget without a contribution")
 	case strings.TrimSpace(out.Text) == "":
-		return finish(database.DelegationFailed, CodeTargetUnavailable, database.CompletionFailed, nil, "", "the delegate returned no contribution")
+		set(database.DelegationFailed, CodeTargetUnavailable, database.CompletionFailed, "the delegate returned no contribution")
+	default:
+		status, code, completion = database.DelegationCompleted, "", database.CompletionCompleted
+		text = strings.TrimSpace(out.Text)
+		message = "contribution received; it is an UNVERIFIED claim, verify it against stored evidence before relying on it"
+		if out.BudgetExhausted {
+			message = "contribution received but the delegate hit its budget, so it may be incomplete; it is an UNVERIFIED claim"
+		}
+		if budget.USD > 0 && cost != nil && *cost > budget.USD {
+			message += " (over the USD budget)"
+		}
 	}
-	msg := "contribution received; it is an UNVERIFIED claim, verify it against stored evidence before relying on it"
-	if out.BudgetExhausted {
-		msg = "contribution received but the delegate hit its budget, so it may be incomplete; it is an UNVERIFIED claim"
+	changed := s.DB.FinishDelegationRun(d.ID, runID, database.DelegationFinish{
+		Status: status, DenialCode: code, CancelReason: cancelReason, ResultMessageID: msgID, CostUSD: cost, Tokens: tokens})
+	if fresh, err := s.DB.GetDelegation(d.ID); err == nil {
+		*d = *fresh
 	}
-	if budget.USD > 0 && cost != nil && *cost > budget.USD {
-		msg += " (over the USD budget)"
+	if !changed {
+		return s.discardAtConclude(d, turn, target, msgID, runID, out, aborted)
 	}
-	return finish(database.DelegationCompleted, "", database.CompletionCompleted, nil, strings.TrimSpace(out.Text), msg)
+	_ = s.DB.FinishDelegateMessage(msgID, text, completion, refusal)
+	result := "success"
+	if status != database.DelegationCompleted {
+		result = "failure"
+	}
+	s.record(status, result, d, message, map[string]interface{}{"tokens": tokens, "costUsd": cost, "channelId": target.ChannelID, "runId": runID})
+	emit(turn, "delegation_result", "delegation "+status, d, nil)
+	return &Outcome{Delegation: d, Status: d.Status, Code: code, Message: message, Contribution: text, Target: target}
+}
+
+// discardAtConclude handles a result whose row is no longer running under runID: no contribution, no status change.
+func (s *Service) discardAtConclude(d *database.Delegation, turn *Turn, target Target, msgID, runID string, out RunOutput, aborted bool) *Outcome {
+	if d.Status == database.DelegationCancelled || d.Status == database.DelegationExpired || d.Status == database.DelegationFailed {
+		// The delegate's message never keeps model text of a delegation that did not complete.
+		_ = s.DB.FinishDelegateMessage(msgID, "", database.CompletionCancelled, nil)
+	}
+	if !aborted {
+		s.discardLate(d.ID, runID, msgID, target, out, d.Status)
+	}
+	emit(turn, "delegation_result", "delegation "+d.Status, d, nil)
+	msg := "the delegation was " + d.Status + " before the delegate answered; the late result was discarded"
+	if aborted {
+		msg = "the delegation was " + d.Status
+	}
+	return &Outcome{Delegation: d, Status: d.Status, Code: d.DenialCode, Message: msg, Target: target}
+}
+
+// lateResult handles a provider call that returned after its delegation was finalized (the flow stopped waiting).
+func (s *Service) lateResult(id, runID, msgID string, target Target, out RunOutput) {
+	status := ""
+	if d, err := s.DB.GetDelegation(id); err == nil {
+		status = d.Status
+	}
+	s.discardLate(id, runID, msgID, target, out, status)
+}
+
+const maxLateContentChars = 2000
+
+// discardLate records a late result: an audit event (never with the content), the real cost on the delegation row
+// (the model call itself is already recorded under the delegate's channel by the usage sink) and a redacted, capped
+// copy of the content for admin inspection. It never creates or changes a contribution message and never changes the
+// row's status.
+func (s *Service) discardLate(id, runID, msgID string, target Target, out RunOutput, statusAtArrival string) {
+	tokens, cost, calls := s.DB.DelegationUsage(msgID)
+	outcome := "completed"
+	switch {
+	case out.Refusal != nil:
+		outcome = "refused"
+	case out.Err != nil:
+		outcome = "aborted"
+	case strings.TrimSpace(out.Text) == "":
+		outcome = "empty"
+	}
+	content, _ := redact.Redact(truncate(out.Text, maxLateContentChars))
+	late, _ := json.Marshal(map[string]interface{}{
+		"arrivedAt": time.Now().UTC(), "runId": runID, "statusAtArrival": statusAtArrival, "outcome": outcome,
+		"tokens": tokens, "costUsd": cost, "modelCalls": calls, "contentChars": len([]rune(out.Text)), "content": content, "redacted": true,
+	})
+	_ = s.DB.RecordLateDelegationResult(id, runID, tokens, cost, string(late))
+	d, err := s.DB.GetDelegation(id)
+	if err != nil {
+		return
+	}
+	s.record("late_result_discarded", "failure", d, "a result arrived after the delegation was no longer running and was discarded", map[string]interface{}{
+		"runId": runID, "statusAtArrival": statusAtArrival, "outcome": outcome, "tokens": tokens, "costUsd": cost,
+		"channelId": target.ChannelID, "model": target.Model, "provider": target.Provider,
+	})
 }
 
 func refusalDetail(r *Refusal) string {

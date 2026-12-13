@@ -795,6 +795,11 @@ func (h *AgentHandler) finalizeRobotAgentError(ctx context.Context, assistantMes
 	if shouldPersistEinoAgentTraceAfterRunError(ctx) {
 		h.persistEinoAgentTraceForResume(conversationID, resultMA)
 	}
+	var execIDs []string
+	if resultMA != nil {
+		execIDs = resultMA.MCPExecutionIDs
+	}
+	h.releaseWorkItemsOnRunEnd(conversationID, assistantMessageID, "failed", execIDs)
 	errMsg := "Execution failed: " + multiagent.EinoClientRunErrorMessage(errMA)
 	if assistantMessageID != "" {
 		_, _ = h.db.Exec("UPDATE messages SET content = ?, updated_at = ? WHERE id = ?", errMsg, time.Now(), assistantMessageID)
@@ -959,6 +964,7 @@ func (h *AgentHandler) ProcessMessageForRobot(ctx context.Context, platform stri
 		taskRunID = startedTask.RunID
 	}
 	taskCtx = h.tasks.BindProcessScope(taskCtx, conversationID, taskRunID)
+	taskCtx = agent.WithRunID(taskCtx, assistantMessageID)
 	progressCallback := h.createProgressCallback(taskCtx, cancelWithCause, conversationID, assistantMessageID, nil)
 
 	robotMode := config.NormalizeAgentMode(agentMode)

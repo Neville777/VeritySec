@@ -363,3 +363,105 @@ func contains(l []string, s string) bool {
 	}
 	return false
 }
+
+// With conversation HITL on for ALL tools, a delegate_task call asks a human exactly once: the delegation approval
+// when the policy is ask, the conversation HITL when the policy is allow, nobody when it is deny. An ordinary tool
+// still goes through the generic HITL.
+func TestConversationHITLDoesNotDoublePromptDelegateTask(t *testing.T) {
+	f := newDelegationFx(t)
+	conv, err := f.db.CreateConversation("t", database.ConversationCreateMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := f.db.EnsureParticipant(conv.ID, database.ParticipantInput{ChannelID: "claude-ch", ChannelName: "Claude", Provider: "claude", Model: "opus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.hitlManager.ActivateConversation(conv.ID, &HITLRequest{Enabled: true, Mode: "approval", Reviewer: "human"}) // all tools
+	p := authctx.NewPrincipal(f.userID, "operator1", database.RBACScopeAll, f.perms)
+	ctx := authctx.WithPrincipal(context.Background(), p)
+	ctx = mcp.WithMCPConversationID(ctx, conv.ID)
+	ctx = mcp.WithMCPActingParticipantID(ctx, req.ID)
+	args := `{"target":"gpt-ch","objective":"analyse"}`
+	pending := func(tool string) int {
+		var n int
+		_ = f.db.QueryRow(`SELECT COUNT(*) FROM hitl_interrupts WHERE conversation_id = ? AND tool_name = ?`, conv.ID, tool).Scan(&n)
+		return n
+	}
+	intercept := func(tool, a string) chan error {
+		ch := make(chan error, 1)
+		go func() {
+			_, err := f.h.interceptHITLForEinoTool(ctx, func(error) {}, conv.ID, "", nil, tool, a)
+			ch <- err
+		}()
+		return ch
+	}
+	// ask (default): the delegation service will ask, the generic HITL stays silent.
+	select {
+	case err := <-intercept("delegate_task", args):
+		if err != nil || pending("delegate_task") != 0 {
+			t.Fatalf("policy ask: err=%v interrupts=%d", err, pending("delegate_task"))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("policy ask: the generic HITL must not wait for delegate_task")
+	}
+	// deny: refused without asking anyone.
+	f.cfg.Delegation.Default = config.DelegationPolicyDeny
+	select {
+	case err := <-intercept("delegate_task", args):
+		if err != nil || pending("delegate_task") != 0 {
+			t.Fatalf("policy deny: err=%v interrupts=%d", err, pending("delegate_task"))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("policy deny must not prompt")
+	}
+	// allow: the conversation HITL applies, once.
+	f.cfg.Delegation.Default = config.DelegationPolicyAllow
+	done := intercept("delegate_task", args)
+	waitFor := func(tool string) string {
+		var id string
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && id == ""; time.Sleep(25 * time.Millisecond) {
+			_ = f.db.QueryRow(`SELECT id FROM hitl_interrupts WHERE conversation_id = ? AND tool_name = ? AND status = 'pending'`, conv.ID, tool).Scan(&id)
+		}
+		return id
+	}
+	id := waitFor("delegate_task")
+	if id == "" {
+		t.Fatal("policy allow with conversation HITL on must ask through the conversation HITL")
+	}
+	if err := f.h.hitlManager.ResolveInterrupt(id, "approve", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || pending("delegate_task") != 1 {
+		t.Fatalf("policy allow: err=%v interrupts=%d", err, pending("delegate_task"))
+	}
+	// An ordinary tool is unaffected.
+	other := intercept("nmap", `{}`)
+	oid := waitFor("nmap")
+	if oid == "" {
+		t.Fatal("ordinary tools must still be intercepted")
+	}
+	_ = f.h.hitlManager.ResolveInterrupt(oid, "approve", "", nil)
+	<-other
+}
+
+func TestCancelDelegationAfterCompletionIs409AndCancelReasonIsSurfaced(t *testing.T) {
+	f := newDelegationFx(t)
+	conv, _ := f.db.CreateConversation("t", database.ConversationCreateMeta{})
+	d := &database.Delegation{ConversationID: conv.ID, RequestedByUserID: f.userID, Objective: "x", Status: database.DelegationApproved}
+	if err := f.db.CreateDelegation(d); err != nil {
+		t.Fatal(err)
+	}
+	f.db.MarkDelegationRunning(d.ID, "run-1")
+	if code, body := f.call(http.MethodPost, "/api/delegations/"+d.ID+"/cancel", nil); code != http.StatusOK {
+		t.Fatalf("cancel = %d %v", code, body)
+	}
+	if code, _ := f.call(http.MethodPost, "/api/delegations/"+d.ID+"/cancel", nil); code != http.StatusConflict {
+		t.Fatalf("second cancel = %d", code)
+	}
+	code, body := f.call(http.MethodGet, "/api/delegations/"+d.ID, nil)
+	row, _ := body["delegation"].(map[string]any)
+	if code != http.StatusOK || row["cancelReason"] != "user" || row["runId"] != "run-1" || row["status"] != "cancelled" {
+		t.Fatalf("get = %d %v", code, row)
+	}
+}

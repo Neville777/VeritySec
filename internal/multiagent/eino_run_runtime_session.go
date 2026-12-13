@@ -206,7 +206,9 @@ func (s *einoRunRuntimeSession) FinishTokenBudgetPaused(used, budget int) *RunRe
 	if s == nil || s.resultBuilder == nil {
 		return &RunResult{Status: RunStatusTokenBudgetPaused}
 	}
-	explanation := fmt.Sprintf("Run paused: token consumption is high (%d tokens used) and no new tool results arrived for several model calls (run_token_pause_budget=%d). Work completed so far is preserved; send a follow-up message to continue, or raise agent.run_token_pause_budget.", used, budget)
+	explanation := fmt.Sprintf("\n\n---\n**Run paused** — high token consumption (%dk tokens used) with no new tool results for several consecutive model calls (pause_budget=%dk). "+
+		"The model may be stuck in a loop. The status report above (if present) describes what was completed. "+
+		"Send a follow-up message to continue, or raise `run_token_pause_budget` in the environment policy.", used/1000, budget/1000)
 	err := fmt.Errorf("%w: used %d, pause budget %d", errRunTokenBudgetPaused, used, budget)
 	if p := s.pending(); p != nil {
 		p.FlushAsFailed(err)

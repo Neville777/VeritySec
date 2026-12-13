@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"veritysec/internal/agent"
 	"veritysec/internal/authctx"
 	"veritysec/internal/database"
+	"veritysec/internal/delegation"
 	"veritysec/internal/mcp"
 	"veritysec/internal/mcp/builtin"
 	"veritysec/internal/security"
@@ -386,7 +388,8 @@ environmentPolicy:
 		}
 		slotHeld = true
 	}
-	if strings.EqualFold(policy.ApprovalMode, database.EnvironmentApprovalRequired) && !database.EnvironmentMetadataTool(toolName) {
+	if strings.EqualFold(policy.ApprovalMode, database.EnvironmentApprovalRequired) && !database.EnvironmentMetadataTool(toolName) &&
+		!delegationHoldSuppressed(ctx, toolName, args) {
 		egressVersion := 0
 		if ref := mcp.ResolvedEnvironmentFromContext(ctx); ref != nil {
 			egressVersion = ref.EgressVersion
@@ -448,6 +451,30 @@ func resolveExecutionEnvironment(ctx context.Context, db *database.DB, principal
 		return db.EngagementEnvironmentID(engagementID), "", nil
 	}
 	return "", "", nil
+}
+
+// delegationApprovalOwner decides who asks a human for a delegate_task call (set by the app once the delegation
+// service exists). Without it nothing is suppressed.
+var delegationApprovalOwner atomic.Value // func(context.Context, map[string]interface{}) delegation.Asker
+
+// SetDelegationApprovalOwner installs the resolver used to keep the environment approval hold from adding a second
+// prompt to a delegate_task call that the delegation service itself approves.
+func SetDelegationApprovalOwner(fn func(context.Context, map[string]interface{}) delegation.Asker) {
+	delegationApprovalOwner.Store(fn)
+}
+
+// delegationHoldSuppressed reports whether the environment approval hold must not hold this call: it is a
+// delegate_task call whose single authoritative approval is the delegation's own (or the call is refused anyway).
+// The environment still decides whether delegation is permitted at all (EnvironmentToolAllowed, checked before).
+func delegationHoldSuppressed(ctx context.Context, toolName string, args map[string]interface{}) bool {
+	if !strings.EqualFold(strings.TrimSpace(toolName), builtin.ToolDelegateTask) {
+		return false
+	}
+	fn, _ := delegationApprovalOwner.Load().(func(context.Context, map[string]interface{}) delegation.Asker)
+	if fn == nil {
+		return false
+	}
+	return fn(ctx, args).SuppressesEnvironmentHold()
 }
 
 // authorizeEnvironmentApproval consumes an approval bound to this exact

@@ -1,13 +1,13 @@
 /**
- * CyberStrike AI — Neon Cyber Theme Controller
+ * VeritySec — Neon Cyber Theme Controller
  * Per-chat toggle for cyberpunk visual mode.
  * Manages toggle button, localStorage persistence, and class application.
  */
 (function () {
     'use strict';
 
-    const STORAGE_KEY_PREFIX = 'cyberstrike_cyber_mode_';
-    const GLOBAL_STORAGE_KEY = 'cyberstrike_cyber_mode_default';
+    const STORAGE_KEY_PREFIX = 'veritysec_cyber_mode_';
+    const GLOBAL_STORAGE_KEY = 'veritysec_cyber_mode_default';
 
     let _enabled = false;
     let _toggleBtn = null;

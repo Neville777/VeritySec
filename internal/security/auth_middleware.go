@@ -138,7 +138,8 @@ func extractTokenFromRequest(c *gin.Context) string {
 	if token := c.Query("token"); token != "" && c.Request.Method == http.MethodGet {
 		acceptsSSE := strings.Contains(strings.ToLower(c.GetHeader("Accept")), "text/event-stream")
 		upgradesWebSocket := strings.EqualFold(strings.TrimSpace(c.GetHeader("Upgrade")), "websocket")
-		if acceptsSSE || upgradesWebSocket {
+		isDownload := strings.Contains(c.Request.URL.Path, "/download")
+		if acceptsSSE || upgradesWebSocket || isDownload {
 			return strings.TrimSpace(token)
 		}
 	}
