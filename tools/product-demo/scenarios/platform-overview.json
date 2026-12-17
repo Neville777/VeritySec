@@ -1,0 +1,60 @@
+{
+  "id": "platform-overview",
+  "title": "VeritySec Platform Overview",
+  "objective": "Complete tour of the security assessment platform — dashboard, projects, vulnerabilities, MITRE, and Academy",
+  "audience": "Security teams evaluating assessment platforms",
+  "viewport": { "width": 1920, "height": 1080 },
+  "colorScheme": "dark",
+  "scenes": [
+    {
+      "id": "login",
+      "actions": [
+        { "type": "login" }
+      ]
+    },
+    {
+      "id": "dashboard",
+      "actions": [
+        { "type": "pause", "duration": 3000 }
+      ]
+    },
+    {
+      "id": "projects",
+      "actions": [
+        { "type": "switchPage", "page": "projects", "wait": 2500 }
+      ]
+    },
+    {
+      "id": "vulnerabilities",
+      "actions": [
+        { "type": "switchPage", "page": "vulnerabilities", "wait": 2500 }
+      ]
+    },
+    {
+      "id": "mitre-attack",
+      "actions": [
+        { "type": "switchPage", "page": "mitre-attack", "wait": 2500 }
+      ]
+    },
+    {
+      "id": "academy",
+      "actions": [
+        { "type": "switchPage", "page": "academy", "wait": 2500 }
+      ]
+    },
+    {
+      "id": "academy-labs",
+      "actions": [
+        { "type": "click", "selector": "button[data-tab='labs']", "wait": 2000 }
+      ],
+      "hold": 2000
+    },
+    {
+      "id": "dashboard-final",
+      "actions": [
+        { "type": "switchPage", "page": "dashboard", "wait": 2000 }
+      ],
+      "hold": 2000
+    }
+  ]
+}

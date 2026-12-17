@@ -1,0 +1,48 @@
+[
+  {
+    "assessment_id": "assess_001",
+    "claim_id": "test_claim_001",
+    "source_id": "scanner_alpha",
+    "outcome": "supported",
+    "assessor_type": "deterministic",
+    "evidence_freshness": "fresh",
+    "evidence_completeness": "full",
+    "reason_code": "event_found",
+    "reason": "Event nmap_scan_complete found in action log at offset 42.5s",
+    "captured_at": "2026-12-16T06:00:00Z",
+    "evidence": [
+      {
+        "evidence_id": "ev_log_001",
+        "source_recording_id": "rec_001",
+        "captured_at": "2026-12-16T06:00:00Z",
+        "recording_offset": 42.5,
+        "sufficiency": "sufficient",
+        "role": "primary"
+      }
+    ],
+    "active": true
+  },
+  {
+    "assessment_id": "assess_002",
+    "claim_id": "test_claim_001",
+    "source_id": "scanner_beta",
+    "outcome": "supported",
+    "assessor_type": "deterministic",
+    "evidence_freshness": "fresh",
+    "evidence_completeness": "full",
+    "reason_code": "event_confirmed",
+    "reason": "Independent confirmation of nmap_scan_complete event",
+    "captured_at": "2026-12-16T06:00:30Z",
+    "evidence": [
+      {
+        "evidence_id": "ev_log_002",
+        "source_recording_id": "rec_001",
+        "captured_at": "2026-12-16T06:00:30Z",
+        "recording_offset": 73.0,
+        "sufficiency": "sufficient",
+        "role": "primary"
+      }
+    ],
+    "active": true
+  }
+]

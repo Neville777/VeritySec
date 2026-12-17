@@ -1,0 +1,63 @@
+{
+  "id": "academy-tour",
+  "title": "VeritySec Academy",
+  "objective": "Demonstrate the Academy learning system — structured paths, exercises, labs, and progress tracking",
+  "audience": "Cybersecurity professionals evaluating training platforms",
+  "viewport": { "width": 1920, "height": 1080 },
+  "colorScheme": "dark",
+  "scenes": [
+    {
+      "id": "login",
+      "actions": [
+        { "type": "login" },
+        { "type": "pause", "duration": 1000 }
+      ]
+    },
+    {
+      "id": "dashboard",
+      "actions": [
+        { "type": "pause", "duration": 2500 }
+      ],
+      "hold": 1000
+    },
+    {
+      "id": "academy-overview",
+      "actions": [
+        { "type": "switchPage", "page": "academy", "wait": 2000 },
+        { "type": "pause", "duration": 1500 }
+      ]
+    },
+    {
+      "id": "learning-paths",
+      "actions": [
+        { "type": "pause", "duration": 2000 }
+      ]
+    },
+    {
+      "id": "enrollments",
+      "actions": [
+        { "type": "click", "selector": "button[data-tab='enrollments']", "wait": 2000 }
+      ]
+    },
+    {
+      "id": "progress",
+      "actions": [
+        { "type": "click", "selector": "button[data-tab='progress']", "wait": 2000 }
+      ]
+    },
+    {
+      "id": "labs",
+      "actions": [
+        { "type": "click", "selector": "button[data-tab='labs']", "wait": 2000 }
+      ],
+      "hold": 2000
+    },
+    {
+      "id": "dashboard-return",
+      "actions": [
+        { "type": "switchPage", "page": "dashboard", "wait": 2000 }
+      ],
+      "hold": 1500
+    }
+  ]
+}

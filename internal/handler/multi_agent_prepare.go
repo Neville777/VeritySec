@@ -183,7 +183,7 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 		// No project chosen for a new chat: create one, named from the first message, and bind the chat to it.
 		if projectID == "" && webshellID == "" && h.config != nil && h.config.Project.AutoCreateChatProjectsEnabled() &&
 			session.Permissions["project:write"] && strings.TrimSpace(req.Message) != "" {
-			if proj, perr := h.db.CreateProject(&database.Project{Name: h.autoNameProject(c.Request.Context(), req.Message), Status: "active"}); perr == nil {
+			if proj, perr := h.db.CreateProject(&database.Project{Name: h.autoNameProject(c.Request.Context(), req.Message, turnChan.ID), Status: "active"}); perr == nil {
 				projectID = proj.ID
 				_ = h.db.SetResourceOwner("project", proj.ID, session.UserID)
 			}
@@ -412,20 +412,20 @@ func (h *AgentHandler) prepareMultiAgentSession(req *ChatRequest, c *gin.Context
 	}
 
 	return &multiAgentPrepared{
-		ConversationID:     conversationID,
-		CreatedNew:         createdNew,
-		History:            agentHistoryMessages,
-		FinalMessage:       finalMessage,
-		RoleTools:          roleTools,
-		RoleProfile:        roleProfile,
-		RoleName:           req.Role,
-		Phase:              phase,
-		AssistantMessageID: assistantMessageID,
-		UserMessageID:      userMessageID,
-		OwnerUserID:        session.UserID,
-		Channel:            turnChan,
-		RetryOfMessageID:   retryOfID(retry),
-		ParticipantID:      participantID,
+		ConversationID:      conversationID,
+		CreatedNew:          createdNew,
+		History:             agentHistoryMessages,
+		FinalMessage:        finalMessage,
+		RoleTools:           roleTools,
+		RoleProfile:         roleProfile,
+		RoleName:            req.Role,
+		Phase:               phase,
+		AssistantMessageID:  assistantMessageID,
+		UserMessageID:       userMessageID,
+		OwnerUserID:         session.UserID,
+		Channel:             turnChan,
+		RetryOfMessageID:    retryOfID(retry),
+		ParticipantID:       participantID,
 		ActingParticipantID: actingParticipantID,
 	}, nil
 }

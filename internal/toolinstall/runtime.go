@@ -3,6 +3,7 @@ package toolinstall
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,11 @@ import (
 
 	"veritysec/internal/sandbox"
 )
+
+// ErrInfrastructure marks an install failure caused by the execution runtime
+// (sandbox validation, scratch storage, or the container runtime), rather than
+// by invalid agent arguments.
+var ErrInfrastructure = errors.New("tool installation infrastructure unavailable")
 
 // Runtime says where installers run. The zero value installs on the host;
 // Container routes installs into the sandbox image and stores the results in a
@@ -26,6 +32,7 @@ type Runtime struct {
 	CapAdd        []string
 	ToolsDir      string // host directory mounted at /opt/tools/local
 	WorkDir       string // host scratch dir for the installer container
+	PathMaps      []sandbox.PathMap
 }
 
 var (
@@ -65,9 +72,9 @@ func (r *Runtime) runArgs(script string) ([]string, error) {
 		work = os.TempDir()
 	}
 	if err := os.MkdirAll(work, 0o700); err != nil {
-		return nil, fmt.Errorf("install: scratch dir: %w", err)
+		return nil, fmt.Errorf("%w: install: scratch dir: %v", ErrInfrastructure, err)
 	}
-	return sandbox.BuildRunArgs(sandbox.Options{
+	args, err := sandbox.BuildRunArgs(sandbox.Options{
 		Image:         r.Image,
 		Network:       r.Network,
 		BridgeNetwork: r.BridgeNetwork,
@@ -76,8 +83,13 @@ func (r *Runtime) runArgs(script string) ([]string, error) {
 		CapAdd:        r.CapAdd,
 		WorkDir:       work,
 		ToolsDir:      r.ToolsDir,
+		PathMaps:      r.PathMaps,
 		Argv:          []string{"sh", "-c", script},
 	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInfrastructure, err)
+	}
+	return args, nil
 }
 
 // containerScript builds the in-container installer command. Only table values
@@ -118,7 +130,7 @@ const sandboxToolsMount = "/opt/tools/local"
 func startInContainer(r *Runtime, s Spec, action string, job *Job) error {
 	script, err := containerScript(s, action)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrInfrastructure, err)
 	}
 	dargs, err := r.runArgs(script)
 	if err != nil {

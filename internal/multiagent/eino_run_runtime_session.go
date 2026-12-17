@@ -6,9 +6,16 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"veritysec/internal/redact"
+
 	"github.com/cloudwego/eino/adk"
 	"go.uber.org/zap"
 )
+
+// RunStatusIterationLimitReached is returned when the agent reaches its hard
+// iteration ceiling. The partial report collected so far is preserved and
+// returned instead of a raw runner error.
+const RunStatusIterationLimitReached = "iteration_limit_reached"
 
 type einoRunRuntimeSessionConfig struct {
 	Context        context.Context
@@ -233,6 +240,103 @@ func (s *einoRunRuntimeSession) FinishTokenBudgetPaused(used, budget int) *RunRe
 	res.Status = RunStatusTokenBudgetPaused
 	res.CompletionReason = RunStatusTokenBudgetPaused
 	return res
+}
+
+// FinishIterationLimitReached ends the run cleanly when the agent hits
+// max_iterations: pending tool calls are flushed, a progress event is emitted,
+// and the partial result is returned with status iteration_limit_reached.
+func (s *einoRunRuntimeSession) FinishIterationLimitReached(maxIterations int) *RunResult {
+	if s == nil || s.resultBuilder == nil {
+		return &RunResult{Status: RunStatusIterationLimitReached}
+	}
+	explanation := runIterationLimitExplanation(maxIterations)
+	err := fmt.Errorf("agent iteration limit reached (%d iterations)", maxIterations)
+	if p := s.pending(); p != nil {
+		p.FlushAsFailed(err)
+	}
+	if s.progress != nil {
+		s.progress(RunStatusIterationLimitReached, explanation, map[string]interface{}{
+			"conversationId": s.conversationID,
+			"source":         "eino",
+			"orchestration":  s.orchMode,
+			"maxIterations":  maxIterations,
+		})
+	}
+	s.emitUsageSummary(RunStatusIterationLimitReached)
+	res := s.resultBuilder.BuildFinal()
+	if strings.TrimSpace(res.Response) == "" || res.Response == s.emptyHint {
+		res.Response = explanation
+	} else {
+		res.Response += "\n\n" + explanation
+	}
+	res.LastAgentTraceOutput = res.Response
+	res.Status = RunStatusIterationLimitReached
+	res.CompletionReason = RunStatusIterationLimitReached
+	return res
+}
+
+func runIterationLimitExplanation(maxIterations int) string {
+	if maxIterations > 0 {
+		return fmt.Sprintf("\n\n---\n**Run stopped** — the agent reached the maximum iteration limit (%d rounds). "+
+			"The partial report above contains what was completed before the limit; no further tool calls were made. "+
+			"Send a follow-up message to continue, or raise `agent.max_iterations` if this investigation legitimately needs more rounds.",
+			maxIterations)
+	}
+	return "\n\n---\n**Run stopped** — the agent reached its maximum iteration limit. " +
+		"The partial report above contains what was completed before the limit; no further tool calls were made. " +
+		"Send a follow-up message to continue."
+}
+
+// FinishInfrastructureUnavailable ends the run immediately when the infrastructure
+// failure circuit breaker trips. It does not invoke the model again: the breaker
+// exists specifically to avoid spending another model call after the execution
+// runtime has repeatedly failed.
+func (s *einoRunRuntimeSession) FinishInfrastructureUnavailable(snapshot infrastructureFailureSnapshot) *RunResult {
+	if s == nil || s.resultBuilder == nil {
+		return &RunResult{Status: RunStatusInfrastructureUnavailable}
+	}
+	explanation := runInfrastructureFailureExplanation(snapshot)
+	err := fmt.Errorf("%w: %d total failures (%d consecutive)", errRunInfrastructureUnavailable, snapshot.Total, snapshot.Consecutive)
+	if p := s.pending(); p != nil {
+		p.FlushAsFailed(err)
+	}
+	if s.progress != nil {
+		s.progress(RunStatusInfrastructureUnavailable, explanation, map[string]interface{}{
+			"conversationId":      s.conversationID,
+			"source":              "eino",
+			"orchestration":       s.orchMode,
+			"totalFailures":       snapshot.Total,
+			"consecutiveFailures": snapshot.Consecutive,
+			"lastFailedTool":      snapshot.LastTool,
+		})
+	}
+	s.emitUsageSummary(RunStatusInfrastructureUnavailable)
+	res := s.resultBuilder.BuildFinal()
+	if strings.TrimSpace(res.Response) == "" || res.Response == s.emptyHint {
+		res.Response = explanation
+	} else {
+		res.Response += "\n\n" + explanation
+	}
+	res.LastAgentTraceOutput = res.Response
+	res.Status = RunStatusInfrastructureUnavailable
+	res.CompletionReason = RunStatusInfrastructureUnavailable
+	return res
+}
+
+func runInfrastructureFailureExplanation(snapshot infrastructureFailureSnapshot) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n\n---\n**Run stopped** — tool infrastructure is unavailable after %d infrastructure failures (%d consecutive).",
+		snapshot.Total, snapshot.Consecutive)
+	if strings.TrimSpace(snapshot.LastTool) != "" {
+		fmt.Fprintf(&b, " Last failed tool: `%s`.", strings.TrimSpace(snapshot.LastTool))
+	}
+	if detail := strings.TrimSpace(snapshot.LastError); detail != "" {
+		if redacted, _ := redact.Redact(detail); strings.TrimSpace(redacted) != "" {
+			fmt.Fprintf(&b, "\n\nLast error:\n```text\n%s\n```", redacted)
+		}
+	}
+	b.WriteString("\n\nNo further tools were attempted in this run. Fix the execution runtime (for example the Docker daemon or the configured tool image), then resend the request. A later run may succeed; recheck current availability instead of treating this failure as permanent. Existing evidence and artifacts remain saved.")
+	return b.String()
 }
 
 func (s *einoRunRuntimeSession) takePartial(err error) (*RunResult, error) {

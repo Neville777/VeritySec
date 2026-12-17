@@ -3,6 +3,7 @@ package database
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -319,6 +320,52 @@ func (db *DB) CreateEnvironment(ownerID, name, description string) (*Environment
 	}
 	db.seedDefaultPolicy(id)
 	return db.GetEnvironment(id)
+}
+
+// LinkProjectToEnvironment associates an existing project with an existing
+// environment without moving or re-creating either one. This is how an
+// investigation that accumulated state in a project-less environment can later
+// become project-scoped while keeping its artifacts and history. A project can
+// link to one environment (idx_environment_projects_project).
+func (db *DB) LinkProjectToEnvironment(environmentID, projectID string) error {
+	environmentID = strings.TrimSpace(environmentID)
+	projectID = strings.TrimSpace(projectID)
+	if environmentID == "" || projectID == "" {
+		return errors.New("environment_id and project_id are required")
+	}
+	if _, err := db.GetEnvironment(environmentID); err != nil {
+		return err
+	}
+	if _, err := db.GetProject(projectID); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var linkedEnvironment string
+	err = tx.QueryRow(`SELECT environment_id FROM environment_projects WHERE project_id = ?`, projectID).Scan(&linkedEnvironment)
+	if err == nil && linkedEnvironment != environmentID {
+		return fmt.Errorf("project %s is already linked to environment %s", projectID, linkedEnvironment)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO environment_projects (environment_id, project_id, linked_at) VALUES (?,?,?)`,
+		environmentID, projectID, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE environments SET project_id = COALESCE(NULLIF(project_id, ''), ?), updated_at = ? WHERE id = ?`,
+		projectID, now, environmentID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE environment_artifacts SET project_id = ? WHERE environment_id = ? AND COALESCE(project_id, '') = ''`,
+		projectID, environmentID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (db *DB) seedDefaultPolicy(environmentID string) {

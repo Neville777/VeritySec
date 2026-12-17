@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"veritysec/internal/mcp"
+	"veritysec/internal/security"
 	"veritysec/internal/toolinstall"
 	"veritysec/internal/toolrisk"
 )
@@ -63,7 +65,14 @@ func registerToolInstallTools(mcpServer *mcp.Server) {
 		}
 		job, err := toolinstall.Start(command, action)
 		if err != nil {
-			return textResult(err.Error(), true), nil
+			msg := err.Error()
+			if errors.Is(err, toolinstall.ErrInfrastructure) {
+				msg = security.InfrastructureFailureMarker + "\n" + msg +
+					"\n\nThis is an infrastructure error (sandbox configuration or container runtime unavailable). " +
+					"Retrying in this run will produce the same failure. Report this error to the user and stop. " +
+					"A later run may succeed after the runtime is fixed; recheck current availability before treating it as permanent."
+			}
+			return textResult(msg, true), nil
 		}
 		return textResult(job, false), nil
 	}
@@ -106,6 +115,11 @@ func registerToolInstallTools(mcpServer *mcp.Server) {
 		job, ok := toolinstall.GetJob(strings.TrimSpace(id))
 		if !ok {
 			return textResult(fmt.Sprintf("job not found: %s", id), true), nil
+		}
+		if job.Status == "failed" && security.IsInfrastructureError(0, job.Output) {
+			marked := *job
+			marked.Output = security.InfrastructureFailureMarker + "\n" + marked.Output
+			return textResult(marked, true), nil
 		}
 		return textResult(job, job.Status == "failed"), nil
 	}

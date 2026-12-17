@@ -185,3 +185,43 @@ because = "The broker is the planned replacement for mounting docker.sock into t
 rejected = ["A separate image for the broker", "Committing the token or derived config"]
 links = ["Dockerfile", ".gitignore", ".dockerignore", "docs/security/docker-control-plane.md"]
 proposed_by = "claude-sonnet-5-5 (AI-proposed; pending human review)"
+
+[[decision]]
+id = "academy-attempt-evidence-is-attempt-scoped"
+decision = "academy_attempts is the attempt record; academy_attempt_execution_associations and academy_attempt_evidence_occurrences link attempts to canonical tool_executions and evidence, academy_attempt_capture_journals stores raw command output for attempt evaluation when no engagement-scoped evidence row exists, and academy_evaluators configures deterministic scoring for an exercise. The canonical tool_executions and evidence tables remain the owners of executable runs and engagement evidence."
+because = "Academy attempts are student/exercise-scoped learning records and can exist without an engagement. tool_executions and evidence are canonical execution/investigation records; adding nullable attempt ownership to them would mix grading state with production evidence, while copying their rows would fork the canonical records. The association and occurrence tables preserve both canonical identities and attempt provenance, and academy_attempt_capture_journals holds the bounded per-attempt output that has no engagement scope. The table suffixes are deliberately distinct so each association table names its own relationship rather than claiming the canonical concept."
+rejected = ["Adding nullable attempt_id columns to tool_executions and evidence", "Storing attempt links only in a JSON blob on academy_attempts", "Forking tool_executions or evidence into academy copies"]
+links = ["academy_attempts", "academy_attempt_execution_associations", "academy_attempt_evidence_occurrences", "academy_attempt_capture_journals", "academy_evaluators", "tool_executions", "evidence", "internal/database/schemas/application.sql"]
+proposed_by = "codex (AI-proposed; pending human review)"
+
+[[decision]]
+id = "claimcheck-adjudication-policy-is-standalone"
+decision = "AdjudicationPolicy in tools/product-demo is the standalone ClaimCheck engine policy for deterministic claim/evidence adjudication, not the Environment observation policy used by the VeritySec server."
+because = "ClaimCheck is an independent prototype with its own CLI, HTTP API and MCP surface. Its policy controls assessment freshness, evidence aggregation and model-promotion rules for standalone claims; Environment observation policy controls access and lifecycle of server-owned observations. They share the word policy but operate on different data models and trust boundaries."
+rejected = ["Moving ClaimCheck under environment_observation_policies", "Sharing a policy object between the standalone engine and server observation access control"]
+links = ["tools/product-demo/scripts/claim-adjudicator.mjs::tools/product-demo/scripts/claim-adjudicator.mjs", "tools/product-demo/scripts/claim-adjudicator.mjs::AdjudicationPolicy", "tools/product-demo/scripts/claim-adjudicator.mjs::DEFAULT_POLICY", "tools/product-demo/scripts/claim-adjudicator.mjs::EVIDENCE_AGGREGATION", "tools/product-demo/scripts/claim-adjudicator.mjs::EVIDENCE_ELIGIBILITY", "tools/product-demo/scripts/claim-adjudicator.mjs::EVIDENCE_ROLE", "tools/product-demo/scripts/claim-adjudicator.mjs::EVIDENCE_SUFFICIENCY", "tools/product-demo/scripts/claim-adjudicator.mjs::TEMPORAL_RELEVANCE", "environment_observation_policies"]
+proposed_by = "codex (AI-proposed; pending human review)"
+
+[[decision]]
+id = "claimcheck-demo-package-and-validator-rollup"
+decision = "The ClaimCheck prototype under tools/product-demo remains a self-contained package: its package metadata, lockfile, scenarios and API page are standalone demo assets; engine.mjs and creative-director.mjs compose those artifacts, while claim-validator.mjs owns the deterministic claim and evidence vocabulary used by the validator and adjudicator."
+because = "The prototype is being committed as a runnable demo and integration surface without becoming part of the Go server's runtime dependency graph. Keeping its fixtures, validator vocabulary and composition modules linked to one package-level decision makes the boundary visible and prevents those names from being mistaken for Environment concepts."
+rejected = ["Moving the demo files into the Go server runtime", "Treating ClaimCheck enums as Environment observation schema", "Committing only the test files without the runnable package"]
+links = ["tools/product-demo/api/public/index.html", "tools/product-demo/package.json", "tools/product-demo/package-lock.json", "tools/product-demo/scenarios/academy-tour.json", "tools/product-demo/scenarios/chat-nmap-scan.json", "tools/product-demo/scenarios/platform-overview.json", "tools/product-demo/lib/engine.mjs::tools/product-demo/lib/engine.mjs", "tools/product-demo/scripts/claim-validator.mjs::tools/product-demo/scripts/claim-validator.mjs", "tools/product-demo/scripts/claim-validator.mjs::ASSESSOR_TYPE", "tools/product-demo/scripts/claim-validator.mjs::CLAIM_TYPES", "tools/product-demo/scripts/claim-validator.mjs::CLAIM_VALIDITY_REQUIREMENTS", "tools/product-demo/scripts/claim-validator.mjs::EVIDENCE", "tools/product-demo/scripts/claim-validator.mjs::EVIDENCE_COMPLETENESS", "tools/product-demo/scripts/claim-validator.mjs::EVIDENCE_FRESHNESS", "tools/product-demo/scripts/claim-validator.mjs::RESOLUTION_STRATEGY", "tools/product-demo/scripts/claim-validator.mjs::UNVERIFIABLE_REASON", "tools/product-demo/scripts/claim-validator.mjs::VALIDATOR_NAMES", "tools/product-demo/scripts/claim-validator.mjs::VALIDITY_SCOPE", "tools/product-demo/scripts/claim-validator.mjs::VERDICT", "tools/product-demo/scripts/claim-validator.mjs::VERIFICATION_METHOD", "tools/product-demo/scripts/creative-director.mjs::tools/product-demo/scripts/creative-director.mjs"]
+proposed_by = "codex (AI-proposed; pending human review)"
+
+[[decision]]
+id = "docker-tool-runtime-and-host-path-translation"
+decision = "The Docker tool sandbox builds its Python environment with system site packages on PATH, validates the pip tool bundle at image build time, and keeps tool binaries at their real installed paths. Direct-mode app containers translate app-side /app/data and /app/tmp paths to the host daemon via VERITYSEC_HOST_PATH_MAP, mount config.yaml read-write so settings and storage cleanup persist, and provide a bounded disk-cleanup script."
+because = "Tool availability and file capture depend on the image and the host path plane agreeing: a venv missing system packages fails at runtime, a broken archive extraction hides tools, and app-relative mount paths otherwise land outside the host data directory. Translating the path at the Docker boundary and making build-time validation explicit keeps the sandbox usable without giving the app arbitrary host access."
+rejected = ["Baking host-specific directories into the image", "Letting each tool install choose an untranslated mount path", "Mounting config.yaml read-only in direct mode while Storage settings are editable"]
+links = ["docker/tools/Dockerfile", ".gitignore", "scripts/run-container.sh", "scripts/clean-docker-space.sh", "config.example.yaml", "README.md", "docs/security/docker-control-plane.md"]
+proposed_by = "codex (AI-proposed; pending human review)"
+
+[[decision]]
+id = "environment-panel-always-accessible"
+decision = "The persistent Environment toggle and floating action remain available before a conversation exists; opening the panel is always possible and the chat panel is pushed left rather than covered. The environment script keeps a valid JavaScript syntax boundary so it can be parsed and audited."
+because = "Environment continuity is independent of a single conversation. Disabling the entry point when no conversation is attached hid durable environment state and made the panel appear chat-only, which contradicts the Environment-as-persistence-boundary decision. Keeping the script syntactically valid is required for the UI to load and for structural governance to observe its changes."
+rejected = ["Hiding the Environment panel until a conversation is created", "Covering the chat with a modal whenever the panel opens", "Leaving a syntax error in the environment script because the browser happened not to load that path"]
+links = ["web/templates/index.html", "web/static/js/environment.js", "web/static/js/environment.js::CAPABILITY_ACTIONS", "web/static/js/environment.js::syncButton"]
+proposed_by = "codex (AI-proposed; pending human review)"

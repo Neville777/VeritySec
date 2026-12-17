@@ -137,6 +137,29 @@ func TestExecuteSystemCommand_FailureFormat(t *testing.T) {
 	}
 }
 
+func TestExecuteSystemCommand_InfrastructureFailureIsMarked(t *testing.T) {
+	executor, _ := setupTestExecutor(t)
+	res, err := executor.executeSystemCommand(context.Background(), map[string]interface{}{
+		"command": "echo \"Unable to find image 'veritysec-tools:latest' locally\" >&2; exit 125",
+		"shell":   "sh",
+	})
+	if err != nil {
+		t.Fatalf("executeSystemCommand: %v", err)
+	}
+	if res == nil || !res.IsError {
+		t.Fatalf("expected IsError, got %+v", res)
+	}
+	if text := res.Content[0].Text; !strings.Contains(text, InfrastructureFailureMarker) {
+		t.Fatalf("infrastructure failure marker missing: %q", text)
+	}
+}
+
+func TestIsInfrastructureErrorRecognizesMissingDockerImage(t *testing.T) {
+	if !IsInfrastructureError(0, "Unable to find image 'veritysec-tools:latest' locally") {
+		t.Fatal("missing Docker image should be classified as an infrastructure error")
+	}
+}
+
 func TestExecuteSystemCommand_OutputIsSourceLimited(t *testing.T) {
 	executor, _ := setupTestExecutor(t)
 	spillRoot := t.TempDir()

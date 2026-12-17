@@ -3577,6 +3577,34 @@ function handleStreamEvent(event, progressElement, progressId,
             break;
         }
 
+        case 'escalation': {
+            const d = event.data || {};
+            // Phase escalation (light → investigation). Update the agent phase UI
+            // and show a clean transition in the timeline instead of an error.
+            if (d.agentPhase && d.conversationId) {
+                try {
+                    if (typeof chatAgentPhaseState !== 'undefined' && typeof renderChatAgentPhase === 'function') {
+                        chatAgentPhaseState = { id: d.conversationId, phase: d.agentPhase, role: d.roleName || '' };
+                        if (typeof window.setCurrentRole === 'function' && d.roleName) window.setCurrentRole(d.roleName);
+                        renderChatAgentPhase();
+                    }
+                } catch (e) { /* cosmetic */ }
+            }
+            addTimelineItem(timeline, 'info', {
+                title: '🔄 ' + (event.message || 'Routing to investigation agent…'),
+                message: '',
+                data: d
+            });
+            // Reset the progress header so it no longer says "Failed" from the light phase.
+            const escProgTitle = document.querySelector(`#${progressId} .progress-stage`);
+            if (escProgTitle) {
+                escProgTitle.textContent = typeof window.t === 'function'
+                    ? window.t('chat.processing', { defaultValue: 'Processing…' })
+                    : 'Processing…';
+            }
+            break;
+        }
+
         case 'eino_empty_response_continue': {
             const d = event.data || {};
             const title = typeof window.t === 'function'

@@ -68,9 +68,9 @@ func persistedOutputPath(content string) (string, bool) {
 //
 // SECURITY: the pointer text is attacker-influenced (a file or scan output can contain a forged
 // "<persisted-output>... saved to: /app/config.yaml" notice), so a pointer target is followed ONLY
-// when it resolves, after symlinks, inside pointerRoot (this session's reduction root) and is not a
-// denylisted secret name. An empty pointerRoot follows nothing.
-func resolvePersistedOutput(content string, maxHops int, pointerRoot string) (string, string, bool) {
+// when it resolves, after symlinks, inside one of pointerRoots (this session's current or legacy
+// reduction roots) and is not a denylisted secret name. No roots follows nothing.
+func resolvePersistedOutput(content string, maxHops int, pointerRoots ...string) (string, string, bool) {
 	resolved := false
 	lastPath := ""
 	for hop := 0; hop < maxHops; hop++ {
@@ -79,7 +79,7 @@ func resolvePersistedOutput(content string, maxHops int, pointerRoot string) (st
 			return content, lastPath, resolved
 		}
 		lastPath = path
-		if !pointerTargetAllowed(path, pointerRoot) {
+		if !pointerTargetAllowed(path, pointerRoots...) {
 			return content, lastPath, resolved
 		}
 		data, err := os.ReadFile(path)
@@ -96,11 +96,11 @@ func resolvePersistedOutput(content string, maxHops int, pointerRoot string) (st
 // spill path, it does not create a new artifact: the file already exists on disk, so the model is
 // told to request another section of the same file with offset/limit. Re-reading without
 // offset/limit therefore yields the same bounded view instead of a fresh pointer each round.
-func boundReadFileToolResult(path, result string, maxBytes int, pointerRoot string) string {
+func boundReadFileToolResult(path, result string, maxBytes int, pointerRoots ...string) string {
 	if maxBytes <= 0 || result == "" {
 		return result
 	}
-	if resolved, finalPath, ok := resolvePersistedOutput(result, readFilePointerMaxHops, pointerRoot); ok {
+	if resolved, finalPath, ok := resolvePersistedOutput(result, readFilePointerMaxHops, pointerRoots...); ok {
 		result = resolved
 		if finalPath != "" {
 			path = finalPath
@@ -108,7 +108,7 @@ func boundReadFileToolResult(path, result string, maxBytes int, pointerRoot stri
 	} else if pointerPath, isPointer := persistedOutputPath(result); isPointer {
 		// The artifact is recorded but unreadable. Say so explicitly instead of handing the
 		// model another pointer to chase.
-		if !pointerTargetAllowed(pointerPath, pointerRoot) {
+		if !pointerTargetAllowed(pointerPath, pointerRoots...) {
 			// Refused by the pointer guard (the guard itself is unchanged): typically an artifact spilled
 			// before per-participant scoping, which lives at the session root, outside this participant's
 			// reduction root. Tell the model why and how to get the data.

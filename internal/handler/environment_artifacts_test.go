@@ -42,6 +42,35 @@ func TestEnvironmentArtifactsRequireMembership(t *testing.T) {
 	wantStatus(t, w, http.StatusOK, "member")
 }
 
+func TestLinkEnvironmentProject(t *testing.T) {
+	f := newEnvAuthFixture(t)
+	env, err := f.db.CreateEnvironment(f.admin.ID, "Linkable", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := f.db.CreateProject(&database.Project{Name: "Linked project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph := NewProjectHandler(f.db, zap.NewNop())
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(security.ContextSessionKey, security.Session{UserID: f.admin.ID, Scope: database.RBACScopeAll, Permissions: map[string]bool{"project:write": true}})
+		c.Next()
+	})
+	router.POST("/api/environments/:id/projects", ph.LinkEnvironmentProject)
+
+	w := serveJSON(t, router, http.MethodPost, "/api/environments/"+env.ID+"/projects", map[string]string{"project_id": project.ID})
+	wantStatus(t, w, http.StatusOK, "link project")
+	updated, err := f.db.GetEnvironment(env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ProjectID != project.ID {
+		t.Fatalf("environment project = %q, want %q", updated.ProjectID, project.ID)
+	}
+}
+
 func TestEnvironmentArtifactProjectFilterMustBeLinked(t *testing.T) {
 	f := newEnvAuthFixture(t)
 	env, err := f.db.CreateEnvironment(f.admin.ID, "Linked", "")

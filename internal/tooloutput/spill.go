@@ -99,6 +99,33 @@ func ParticipantSessionRoot(configuredBase, projectID, conversationID, participa
 	return root
 }
 
+// ParticipantSessionRoots returns the current participant reduction root first,
+// followed by the legacy conversation-scoped root when a conversation was later
+// bound to a project. Reads may use either root so spills created before the
+// project binding remain recoverable.
+func ParticipantSessionRoots(configuredBase, projectID, conversationID, participantID string) []string {
+	current := ParticipantSessionRoot(configuredBase, projectID, conversationID, participantID)
+	roots := []string{current}
+	if strings.TrimSpace(projectID) != "" {
+		legacy := ParticipantSessionRoot(configuredBase, "", conversationID, participantID)
+		if legacy != current {
+			roots = append(roots, legacy)
+		}
+	}
+	return roots
+}
+
+// ConversationArtifactsRoot returns the conversation-scoped artifact directory
+// (for example summarization snapshots), or "" when the artifacts root is not
+// configured.
+func ConversationArtifactsRoot(configuredBase, conversationID string) string {
+	base := strings.TrimSpace(configuredBase)
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, sanitizeSegment(conversationID))
+}
+
 // WriteTruncFile writes full content under {sessionRoot}/trunc/{id} and returns
 // an absolute path suitable for read_file.
 func WriteTruncFile(opts SpillOpts, content string) (string, error) {
@@ -161,7 +188,7 @@ func formatPersisted(originalSize int, filePath, previewSrc string, maxBytes int
 	}
 	// Always keep the absolute path readable for read_file, even under tight budgets.
 	minimal := fmt.Sprintf(
-		"<persisted-output>\nOutput too large (%d). Full output saved to: %s\nUse %s to read.\n</persisted-output>",
+		"<persisted-output>\nOutput too large (%d). Full output saved to: %s\nUse %s with this exact absolute path; do not prepend the workspace directory.\n</persisted-output>",
 		originalSize, filePath, readFileHint,
 	)
 	if len(minimal) > maxBytes {
@@ -191,7 +218,7 @@ func formatPersisted(originalSize int, filePath, previewSrc string, maxBytes int
 		head := clampPrefix(previewSrc, half)
 		tail := clampSuffix(previewSrc, previewBudget-half)
 		notice := fmt.Sprintf(
-			"<persisted-output>\nOutput too large (%d). Full output saved to: %s\nUse %s with offset/limit to read parts of the file.\nPreview (first %d):\n%s\n\nPreview (last %d):\n%s\n\n</persisted-output>",
+			"<persisted-output>\nOutput too large (%d). Full output saved to: %s\nUse %s with offset/limit and this exact absolute path; do not prepend the workspace directory.\nPreview (first %d):\n%s\n\nPreview (last %d):\n%s\n\n</persisted-output>",
 			originalSize, filePath, readFileHint, len(head), head, len(tail), tail,
 		)
 		if len(notice) <= maxBytes {

@@ -44,6 +44,17 @@ func TestShouldAutoContinueAfterFinalization(t *testing.T) {
 	if shouldAutoContinueAfterFinalization(awaitingHITL, 0) {
 		t.Fatal("awaiting HITL should not auto-continue without approval")
 	}
+
+	infrastructureUnavailable := agentfinalizer.Decision{
+		Status:           agentfinalizer.StatusInfrastructureUnavailable,
+		CompletionReason: agentfinalizer.ReasonInfrastructureUnavailable,
+	}
+	if shouldAutoContinueAfterFinalization(infrastructureUnavailable, 0) {
+		t.Fatal("infrastructure failure circuit breaker should not auto-continue")
+	}
+	if shouldNudgeForEngagementStage(infrastructureUnavailable, &database.AssessmentStage{Status: database.StageRunning}) {
+		t.Fatal("engagement-stage gate should not restart a run stopped by the infrastructure breaker")
+	}
 }
 
 func TestRequestRequiresExecutionEvidenceUsesExplicitPolicyOnly(t *testing.T) {

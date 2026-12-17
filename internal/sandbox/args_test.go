@@ -56,6 +56,30 @@ func TestBuildRunArgsValid(t *testing.T) {
 	}
 }
 
+func TestBuildRunArgsTranslatesPathMaps(t *testing.T) {
+	d := tempDir(t)
+	tools := filepath.Join(d, "tools")
+	if err := os.MkdirAll(tools, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := BuildRunArgs(Options{
+		Image: "veritysec-tools:latest", Network: "none",
+		Memory: "512m", PidsLimit: 128,
+		WorkDir: d, ToolsDir: tools, Argv: []string{"nmap"},
+		PathMaps: []PathMap{{App: d, Host: "/host/repo/data"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(got, " ")
+	if !strings.Contains(joined, "/host/repo/data:/work:rw") {
+		t.Fatalf("work mount not translated: %s", joined)
+	}
+	if !strings.Contains(joined, "/host/repo/data/tools:/opt/tools/local:rw") {
+		t.Fatalf("tools mount not translated: %s", joined)
+	}
+}
+
 func TestBuildRunArgsRefusals(t *testing.T) {
 	d := tempDir(t)
 	home, err := os.UserHomeDir()

@@ -1795,6 +1795,10 @@ CREATE TABLE academy_lab_instances (
     status TEXT NOT NULL DEFAULT 'provisioning' CHECK (status IN ('provisioning','running','stopped','failed','expired','destroyed')),
     container_ids_json TEXT NOT NULL DEFAULT '[]',
     targets_json TEXT NOT NULL DEFAULT '[]',
+    sandbox_container_id TEXT NOT NULL DEFAULT '',
+    sandbox_container_name TEXT NOT NULL DEFAULT '',
+    target_ip TEXT NOT NULL DEFAULT '',
+    engagement_id TEXT NOT NULL DEFAULT '',
     started_at DATETIME,
     expires_at DATETIME,
     stopped_at DATETIME,
@@ -1831,11 +1835,15 @@ CREATE TABLE academy_progress (
     last_attempt_at DATETIME,
     conversation_id TEXT,
     lab_instance_id TEXT,
+    best_score INTEGER NOT NULL DEFAULT 0,
+    total_attempts INTEGER NOT NULL DEFAULT 0,
+    last_attempt_id TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (exercise_id) REFERENCES academy_exercises(id) ON DELETE CASCADE,
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL,
-    FOREIGN KEY (lab_instance_id) REFERENCES academy_lab_instances(id) ON DELETE SET NULL
+    FOREIGN KEY (lab_instance_id) REFERENCES academy_lab_instances(id) ON DELETE SET NULL,
+    FOREIGN KEY (last_attempt_id) REFERENCES academy_attempts(id) ON DELETE SET NULL
 );
 
 CREATE UNIQUE INDEX idx_academy_progress_user_exercise ON academy_progress(user_id, exercise_id);
@@ -1904,6 +1912,84 @@ CREATE TABLE academy_assessments (
 );
 
 CREATE INDEX idx_academy_assessments_user ON academy_assessments(user_id, status);
+
+CREATE TABLE academy_attempts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    exercise_id TEXT NOT NULL,
+    progress_id TEXT NOT NULL,
+    attempt_number INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'in_progress'
+        CHECK (status IN ('in_progress','submitted','evaluating','passed','failed','expired','abandoned')),
+    answer TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    score INTEGER NOT NULL DEFAULT 0,
+    evaluation_json TEXT NOT NULL DEFAULT '{}',
+    feedback TEXT NOT NULL DEFAULT '',
+    conversation_id TEXT,
+    lab_instance_id TEXT,
+    hints_revealed INTEGER NOT NULL DEFAULT 0,
+    started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    submitted_at DATETIME,
+    evaluated_at DATETIME,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (exercise_id) REFERENCES academy_exercises(id) ON DELETE CASCADE,
+    FOREIGN KEY (progress_id) REFERENCES academy_progress(id) ON DELETE CASCADE,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL,
+    FOREIGN KEY (lab_instance_id) REFERENCES academy_lab_instances(id) ON DELETE SET NULL
+);
+
+CREATE INDEX idx_academy_attempts_progress ON academy_attempts(progress_id, attempt_number);
+CREATE INDEX idx_academy_attempts_conversation ON academy_attempts(conversation_id);
+CREATE INDEX idx_academy_attempts_user ON academy_attempts(user_id, exercise_id);
+
+CREATE TABLE academy_attempt_execution_associations (
+    attempt_id TEXT NOT NULL,
+    tool_execution_id TEXT NOT NULL,
+    relevance TEXT NOT NULL DEFAULT 'direct'
+        CHECK (relevance IN ('direct','supporting','incidental')),
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (attempt_id, tool_execution_id),
+    FOREIGN KEY (attempt_id) REFERENCES academy_attempts(id) ON DELETE CASCADE,
+    FOREIGN KEY (tool_execution_id) REFERENCES tool_executions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE academy_attempt_evidence_occurrences (
+    attempt_id TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (attempt_id, evidence_id),
+    FOREIGN KEY (attempt_id) REFERENCES academy_attempts(id) ON DELETE CASCADE,
+    FOREIGN KEY (evidence_id) REFERENCES evidence(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS academy_attempt_capture_journals (
+    id TEXT PRIMARY KEY,
+    attempt_id TEXT NOT NULL,
+    source_tool TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    storage_path TEXT NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (attempt_id) REFERENCES academy_attempts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_academy_attempt_capture_journals_attempt ON academy_attempt_capture_journals(attempt_id);
+
+CREATE TABLE academy_evaluators (
+    id TEXT PRIMARY KEY,
+    exercise_id TEXT NOT NULL,
+    evaluator_type TEXT NOT NULL DEFAULT 'criteria_match'
+        CHECK (evaluator_type IN ('criteria_match','output_check','evidence_check','tool_sequence','composite')),
+    config_json TEXT NOT NULL DEFAULT '{}',
+    weight REAL NOT NULL DEFAULT 1.0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (exercise_id) REFERENCES academy_exercises(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_academy_evaluators_exercise ON academy_evaluators(exercise_id);
 
 CREATE TABLE IF NOT EXISTS learned_methodologies (
     id TEXT PRIMARY KEY,

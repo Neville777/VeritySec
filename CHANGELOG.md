@@ -4,6 +4,21 @@
 
 ### Added
 
+- Academy exercises now have a server-managed attempt lifecycle: attempts and conversation links,
+  progressive hints, server-side criteria/output/evidence/tool-sequence evaluation, best-score and
+  competency updates, ownership-scoped attempt/lab APIs, and isolated Docker lab provisioning,
+  command execution, evidence capture, and teardown. The Academy UI and chat context menu can
+  start and continue a learning session from a conversation.
+- Added `POST /api/environments/:id/projects` to link an existing project to an Environment without
+  moving or recreating it. Linking is idempotent, rejects cross-Environment project collisions, and
+  preserves existing artifacts and conversation history while associating unowned artifacts with
+  the project.
+- Successful `web_search`, `web_fetch`, `web_browse`, and optional web-provider results are now
+  captured as Environment artifacts, while failed calls remain ordinary tool errors.
+- Added the `tools/product-demo` ClaimCheck prototype: a deterministic claim/evidence validation
+  and adjudication engine with CLI, authenticated HTTP API, MCP server, cybersecurity and
+  VeritySec adapters, plus integration and adversarial test suites.
+
 - AI channel `api_key`, `base_url`, and `model` accept `${ENV_VAR}` / `${ENV_VAR:-default}` placeholders, resolved when a channel is turned into a runtime model config, so an environment-held secret is never written back into `config.yaml` by saving settings. Vision and HITL audit credentials, connection tests, and model-list probes expand the same syntax.
 
 - Added a `silkcompute` provider and channel example for Silk Compute (OpenAI-compatible, `/v1` base URL, `reasoning_effort` pass-through); it is also selectable as a per-user BYOK provider.
@@ -19,6 +34,54 @@
 - At startup, automatically check all project management tables using the unified latest SQLite definitions: create missing tables, add missing columns, no need to maintain per-column migration lists; preserves existing data and extra tables/columns, rolls back and blocks startup on structure completion failure. HITL and notification tables are included in unified initialization; historical vulnerability foreign key migration preserves extra columns, indexes, triggers, and dependent records.
 
 ### Fixed
+
+- Auxiliary model calls (attack chains, investigation planner/evaluator, vulnerability verifiers,
+  HITL audit decisions, and auto-generated project names) now resolve the conversation's serving
+  AI channel instead of silently using the default channel. A named channel that is unavailable
+  fails closed rather than falling through; configured model/provider identity is injected into
+  agent prompts without exposing API keys, so a DeepSeek/Silk Compute conversation no longer claims
+  to be Claude. Claude channels use a guardrail-compatible prompt without changing authorization
+  or tool availability.
+- Run progress is now measured from newly observed, non-duplicate, substantive tool output rather
+  than tool-result message counts. Repeated failed/duplicate actions trigger a deterministic
+  no-evidence replan instruction, token pauses require sustained stagnation above the pause budget,
+  and the budget wrap-up instruction fires only near the hard budget instead of at the warning or
+  pause thresholds.
+- Reaching `agent.max_iterations` now returns the partial report with status
+  `iteration_limit_reached` (completion `incomplete`) instead of a raw runner error; the model gets
+  an iteration wrap-up instruction before the ceiling, and finalization does not mark the partial
+  result verified.
+- Repeated execution-runtime failures (missing Docker image, unavailable daemon, permission denied,
+  or sandbox misconfiguration) carry a shared infrastructure marker and trip a per-run circuit
+  breaker after three consecutive or five total failures. The run stops without another model
+  call, returns `infrastructure_unavailable`, redacts error details, and preserves evidence;
+  tool-install errors propagate the same classification.
+- `agent.max_input_tokens_per_call` is now enforced as an upper bound on the per-call compaction
+  window, and the example configuration uses a 48k cap plus a DeepSeek-compatible summarization
+  profile and lower clear/trigger thresholds to stop long investigations re-sending huge prompts.
+- Persisted tool output and conversation snapshot paths remain readable after project binding:
+  current and legacy participant roots are accepted, conversation artifact roots are allowed,
+  `read_file` is kept through reduction, and absolute paths are used verbatim rather than prefixed
+  with the workspace. Malformed double-prefixed paths recover only inside an allowed root.
+- Light-to-investigation phase escalation now emits an informational transition event instead of
+  showing `Failed`/`context canceled`; the Environment button and floating action remain available
+  before a conversation exists, and the Environment panel script's empty-state string is escaped so
+  the script parses and loads cleanly. Academy progress lists now show best score and total attempts.
+
+- Docker tool sandbox image: Python tools (including `http-framework-test`) now run from the
+  `/opt/tools/venv` environment, which is built with `--system-site-packages` and is on `PATH` in
+  both the image and `internal/sandbox`'s default `PATH`. The pip tool bundle (arjun, netexec,
+  checkov, prowler, kube-hunter, volatility3, ...) is validated at build time instead of being
+  silently skipped, `trivy` copies the `.deb`'s real `/usr/bin/trivy` binary, and the rustscan /
+  terrascan downloads no longer fail on extraction.
+- Direct Docker runs from the app container now translate app-side paths (`/app/data`, `/app/tmp`)
+  to the host daemon's paths via `VERITYSEC_HOST_PATH_MAP` (set by `scripts/run-container.sh`).
+  This fixes `install_tool` failing with permission errors on `/opt/tools/local/pipx` and tool
+  files written to `/work` landing outside the repo's `data/sandbox-runs` (so work-dir capture and
+  artifact ingestion read the files the tool actually wrote).
+- `scripts/run-container.sh` mounts `config.yaml` read-write in direct mode so Settings saves
+  (including the Storage cleanup policy) persist; added `scripts/clean-docker-space.sh` and a
+  README note to reclaim space left by repeated image rebuilds.
 
 - The Docker tool sandbox image (`docker/tools`) now really provides the tools the recipes
   reference: radare2 is installed with `ldconfig` so `r2` finds its libraries, `volatility3` is

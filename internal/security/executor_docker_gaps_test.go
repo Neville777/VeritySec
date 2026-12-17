@@ -60,7 +60,8 @@ func TestExecToolRefusedInDocker(t *testing.T) {
 	for _, cmd := range []string{"touch " + marker, "touch " + marker + " &"} {
 		res, err := e.executeSystemCommand(context.Background(), map[string]interface{}{"command": cmd})
 		if err != nil || res == nil || !res.IsError ||
-			!strings.Contains(res.Content[0].Text, "not available while container_runtime is docker") {
+			!strings.Contains(res.Content[0].Text, "not available while container_runtime is docker") ||
+			!strings.Contains(res.Content[0].Text, InfrastructureFailureMarker) {
 			t.Fatalf("expected refusal, got %+v %v", res, err)
 		}
 	}
@@ -71,7 +72,7 @@ func TestExecToolRefusedInDocker(t *testing.T) {
 		t.Fatal("docker was invoked")
 	}
 	sh := NewEinoStreamingShell()
-	if _, serr := sh.ExecuteStreaming(context.Background(), &filesystem.ExecuteRequest{Command: "touch " + marker}); serr == nil {
+	if _, serr := sh.ExecuteStreaming(context.Background(), &filesystem.ExecuteRequest{Command: "touch " + marker}); serr == nil || !strings.Contains(serr.Error(), InfrastructureFailureMarker) {
 		t.Fatal("shell stream should refuse in docker mode")
 	}
 	if _, serr := os.Stat(marker); !os.IsNotExist(serr) {
@@ -80,6 +81,20 @@ func TestExecToolRefusedInDocker(t *testing.T) {
 	e.SetToolExecution(config.ToolExecutionConfig{}, t.TempDir())
 	if hostExecRefusedInDocker.Load() {
 		t.Fatal("flag should reset in none mode")
+	}
+}
+
+func TestSandboxInstallerRuntimeResolvesRelativeWorkDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	rt := sandboxInstallerRuntime(dockerCfg(), "data", true)
+	if rt == nil {
+		t.Fatal("expected docker installer runtime")
+	}
+	if !filepath.IsAbs(rt.WorkDir) {
+		t.Fatalf("installer WorkDir = %q, want absolute path", rt.WorkDir)
+	}
+	if !filepath.IsAbs(rt.ToolsDir) {
+		t.Fatalf("installer ToolsDir = %q, want absolute path", rt.ToolsDir)
 	}
 }
 

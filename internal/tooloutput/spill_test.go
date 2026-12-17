@@ -98,3 +98,40 @@ func TestSpillIsPerParticipantAndLegacyLayoutUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestParticipantSessionRootsIncludeLegacyAfterProjectBinding(t *testing.T) {
+	root := t.TempDir()
+	current := ParticipantSessionRoot(root, "project-1", "conv-1", "part-A")
+	legacy := ParticipantSessionRoot(root, "", "conv-1", "part-A")
+	roots := ParticipantSessionRoots(root, "project-1", "conv-1", "part-A")
+	if len(roots) != 2 || roots[0] != current || roots[1] != legacy {
+		t.Fatalf("ParticipantSessionRoots = %v, want [%s %s]", roots, current, legacy)
+	}
+	if got := ParticipantSessionRoots(root, "", "conv-1", "part-A"); len(got) != 1 {
+		t.Fatalf("projectless roots = %v, want one", got)
+	}
+}
+
+func TestConversationArtifactsRootIsConversationScoped(t *testing.T) {
+	root := t.TempDir()
+	got := ConversationArtifactsRoot(root, "conv/../1")
+	want := filepath.Join(root, "conv-__-1")
+	if got != want {
+		t.Fatalf("ConversationArtifactsRoot = %q, want %q", got, want)
+	}
+	if got := ConversationArtifactsRoot("", "conv-1"); got != "" {
+		t.Fatalf("empty base returned %q", got)
+	}
+}
+
+func TestPersistedNoticeRequiresExactAbsolutePath(t *testing.T) {
+	root := t.TempDir()
+	path, err := WriteTruncFile(SpillOpts{RootDir: root, ConversationID: "conv-1", ExecutionID: "exec-1"}, strings.Repeat("x", 4000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice := FormatPersistedFromFile(path, 4000, 12000)
+	if !strings.Contains(notice, "exact absolute path") || !strings.Contains(notice, "do not prepend the workspace directory") {
+		t.Fatalf("notice lacks exact-path guidance: %q", notice)
+	}
+}

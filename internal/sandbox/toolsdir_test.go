@@ -27,6 +27,9 @@ func TestToolsDirMountsWritableWithPath(t *testing.T) {
 	if !strings.Contains(joined, "PATH="+toolsMount+"/bin:") {
 		t.Fatalf("tools dir not first on PATH: %s", joined)
 	}
+	if !strings.Contains(joined, "/opt/tools/venv/bin") {
+		t.Fatalf("tools venv not on PATH: %s", joined)
+	}
 	if !strings.Contains(joined, "GOBIN="+toolsMount+"/bin") || !strings.Contains(joined, "PIPX_HOME=") {
 		t.Fatalf("installer env missing: %s", joined)
 	}

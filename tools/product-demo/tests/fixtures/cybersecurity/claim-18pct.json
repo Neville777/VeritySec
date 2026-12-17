@@ -1,0 +1,7 @@
+{
+  "claim_id": "claim_exposed_services_18pct",
+  "statement": "Exposed services increased by 18% between Q3 and Q4 2026",
+  "metric": "open_tcp_ports",
+  "expected_change_percent": 18,
+  "tolerance_percent": 1.0
+}

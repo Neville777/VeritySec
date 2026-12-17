@@ -55,6 +55,7 @@ type Executor struct {
 	toolExec                config.ToolExecutionConfig // zero value => runtime "none"
 	sandboxBroker           config.BrokerConfig        // sandbox.broker: when Enabled, tool containers are started by the broker
 	sandboxBaseDir          string                     // data directory under which per-run work dirs are created
+	sandboxPathMaps         []sandbox.PathMap          // app -> host mount-source translation (container talking to host docker)
 	egressObserver          EgressObserver
 	durableOutput           DurableSinkFactory
 	artifactIngest          func(ctx context.Context, toolName, title, path string) error
@@ -68,10 +69,34 @@ var commandBuilder = exec.CommandContext
 func (e *Executor) SetToolExecution(cfg config.ToolExecutionConfig, dataDir string) {
 	e.toolExec = cfg
 	e.sandboxBaseDir = dataDir
+	e.sandboxPathMaps = sandboxPathMapsFromEnv()
 	dockerRuntime := cfg.ContainerRuntimeEffective() == "docker"
 	hostExecRefusedInDocker.Store(dockerRuntime)
 	projectprompt.SetShellExecUnavailable(dockerRuntime)
 	toolinstall.Configure(sandboxInstallerRuntime(cfg, dataDir, dockerRuntime))
+}
+
+// sandboxPathMapsFromEnv parses VERITYSEC_HOST_PATH_MAP ("APP=HOST APP2=HOST2")
+// so that bind-mount sources can be translated from the app container's view to
+// the host daemon's paths. Entries that are not clean absolute paths are skipped.
+func sandboxPathMapsFromEnv() []sandbox.PathMap {
+	raw := strings.TrimSpace(os.Getenv("VERITYSEC_HOST_PATH_MAP"))
+	if raw == "" {
+		return nil
+	}
+	var maps []sandbox.PathMap
+	for _, entry := range strings.Fields(raw) {
+		app, host, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		app = filepath.Clean(strings.TrimSpace(app))
+		host = filepath.Clean(strings.TrimSpace(host))
+		if filepath.IsAbs(app) && filepath.IsAbs(host) && app != "/" && host != "/" && app != host {
+			maps = append(maps, sandbox.PathMap{App: app, Host: host})
+		}
+	}
+	return maps
 }
 
 // sandboxInstallerRuntime maps the tool-execution config onto the installer
@@ -81,6 +106,10 @@ func sandboxInstallerRuntime(cfg config.ToolExecutionConfig, dataDir string, doc
 		return nil
 	}
 	toolsDir, err := sandboxToolsDir(dataDir)
+	if err != nil {
+		return nil
+	}
+	workDir, err := filepath.Abs(filepath.Join(dataDir, "sandbox-runs", "tool-install"))
 	if err != nil {
 		return nil
 	}
@@ -97,7 +126,8 @@ func sandboxInstallerRuntime(cfg config.ToolExecutionConfig, dataDir string, doc
 		PidsLimit:     cfg.PidsLimit,
 		CapAdd:        cfg.CapAdd,
 		ToolsDir:      toolsDir,
-		WorkDir:       filepath.Join(dataDir, "sandbox-runs", "tool-install"),
+		WorkDir:       workDir,
+		PathMaps:      sandboxPathMapsFromEnv(),
 	}
 }
 
@@ -177,6 +207,7 @@ func (e *Executor) newToolCommand(ctx context.Context, toolName, name string, ar
 		WorkDir:       workDir,
 		Argv:          append([]string{sandboxArgv0(name)}, args...),
 		EnvFile:       envFile,
+		PathMaps:      e.sandboxPathMaps,
 	}
 	// Validate with the shared policy function before anything runs, whichever runner executes it.
 	// (The direct runner builds the same args again below; the broker re-validates on its side.)
@@ -323,7 +354,7 @@ var hostExecRefusedInDocker atomic.Bool
 // for launch paths that would otherwise run directly on the host.
 func (e *Executor) refuseHostExecInDocker(tool string) error {
 	if e.toolExec.ContainerRuntimeEffective() == "docker" {
-		return fmt.Errorf("not available while container_runtime is docker: %s", tool)
+		return fmt.Errorf("%s\nnot available while container_runtime is docker: %s", InfrastructureFailureMarker, tool)
 	}
 	return nil
 }
@@ -552,9 +583,9 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 	cmd, ctx, cleanupCmd, cmdErr := e.newToolCommand(ctx, toolName, toolConfig.Command, cmdArgs)
 	if cmdErr != nil {
 		errText := fmt.Sprintf("tool %s not run: %v", toolName, cmdErr)
-		if isInfrastructureError(0, errText) {
-			errText = "INFRASTRUCTURE FAILURE — DO NOT RETRY.\n" + errText +
-				"\n\nThis is an infrastructure error. Retrying will produce the same failure. Report this error to the user with the exit tool and stop."
+		if IsInfrastructureError(0, errText) {
+			errText = InfrastructureFailureMarker + "\n" + errText +
+				"\n\nThis is an infrastructure error. Retrying in this run will produce the same failure. Report this error to the user with the exit tool and stop. A later run may succeed after the runtime or tooling is fixed; recheck current availability before treating it as permanent."
 		}
 		return &mcp.ToolResult{
 			Content: []mcp.Content{{Type: "text", Text: errText}},
@@ -659,10 +690,11 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 			zap.String("output", string(output)),
 		)
 		errMsg := fmt.Sprintf("tool execution failed: %v\nOutput: %s", err, string(output))
-		if isInfrastructureError(exitCodeVal, errMsg) {
-			errMsg = "INFRASTRUCTURE FAILURE — DO NOT RETRY.\n" + errMsg +
+		if IsInfrastructureError(exitCodeVal, errMsg) {
+			errMsg = InfrastructureFailureMarker + "\n" + errMsg +
 				"\n\nThis is an infrastructure error (Docker image missing, permission denied, or sandbox misconfigured). " +
-				"Retrying will produce the same failure. Report this error to the user with the exit tool and stop."
+				"Retrying in this run will produce the same failure. Report this error to the user with the exit tool and stop. " +
+				"A later run may succeed after the runtime or tooling is fixed; recheck current availability before treating it as permanent."
 		}
 		return &mcp.ToolResult{
 			Content: []mcp.Content{
@@ -691,13 +723,19 @@ func (e *Executor) ExecuteTool(ctx context.Context, toolName string, args map[st
 	}, nil
 }
 
-func isInfrastructureError(exitCode int, msg string) bool {
+// InfrastructureFailureMarker is prepended to tool errors that indicate the execution
+// runtime itself is unavailable or misconfigured. The model sees this text, and the
+// run-level infrastructure guard also uses it to stop a run that keeps hitting the
+// same class of failure across different tools.
+const InfrastructureFailureMarker = "INFRASTRUCTURE FAILURE — DO NOT RETRY IN THIS RUN."
+
+func IsInfrastructureError(exitCode int, msg string) bool {
 	if exitCode == 125 {
 		return true
 	}
 	lower := strings.ToLower(msg)
 	for _, pattern := range []string{
-		"no such image", "image not found", "pull access denied",
+		"no such image", "image not found", "unable to find image", "pull access denied",
 		"cannot connect to the docker daemon", "docker daemon is not running",
 		"permission denied", "sandbox: data directory not configured",
 	} {
@@ -1311,6 +1349,14 @@ func (e *Executor) executeSystemCommand(ctx context.Context, args map[string]int
 		}
 	}
 	if err != nil {
+		failureText := FormatCommandFailureFromErr(err, output)
+		exitCodeVal := getExitCodeValue(err)
+		if IsInfrastructureError(exitCodeVal, failureText) {
+			failureText = InfrastructureFailureMarker + "\n" + failureText +
+				"\n\nThis is an infrastructure error (Docker image missing, permission denied, or sandbox misconfigured). " +
+				"Retrying in this run will produce the same failure. Report this error to the user with the exit tool and stop. " +
+				"A later run may succeed after the runtime or tooling is fixed; recheck current availability before treating it as permanent."
+		}
 		e.logger.Error("system command execution failed",
 			zap.String("command", command),
 			zap.Error(err),
@@ -1320,7 +1366,7 @@ func (e *Executor) executeSystemCommand(ctx context.Context, args map[string]int
 			Content: []mcp.Content{
 				{
 					Type: "text",
-					Text: FormatCommandFailureFromErr(err, output),
+					Text: failureText,
 				},
 			},
 			IsError: true,

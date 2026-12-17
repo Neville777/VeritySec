@@ -127,7 +127,7 @@ ai:
     #   max_total_tokens: 1048576
     #   max_completion_tokens: 65536
     #   reasoning:
-    #     profile: openai_compat # passes reasoning_effort through unchanged
+    #     profile: deepseek_compat # disables DeepSeek thinking for summarization requests
     qwen-max:
       name: Qwen Max
       provider: openai_compatible
@@ -228,6 +228,7 @@ agent:
   # Restart the service after changes; they apply to new tasks. For example 1440 = 24 hours; the per-tool timeout takes effect independently.
   task_timeout_minutes: 600 # Task execution timeout (minutes); unset = 600, 0 = unlimited, negative is invalid; resumed runs restart the timer
   max_iterations: 12000 # Global maximum iterations (inherited by single-agent / Deep / Supervisor / Plan-Execute main executor / sub-agents; max_iterations>0 in agents/*.md can override it individually)
+  max_input_tokens_per_call: 48000 # Cap the per-call input window used for context compaction/summarization (0 = off). Keep it well below the model's context limit so long investigations compact before every call re-sends a huge prompt.
   tool_timeout_minutes: 60 # Maximum duration of a single tool execution (minutes); terminated automatically on timeout; 0 means unlimited (not recommended, prone to long hangs)
   tool_wait_timeout_seconds: 300 # Maximum time a tool is waited on in this round (seconds); on expiry it returns execution_id, the worker keeps running in the background, and wait_tool_execution can be used to keep waiting; 0 = wait until completion
   external_mcp_max_concurrent_per_server: 5 # Number of tools a single external MCP server runs concurrently; 0 = default 2; negative = unlimited
@@ -456,11 +457,11 @@ multi_agent:
     plantask_rel_dir: .eino/plantask # Task files are relative to skills_dir, with a subdirectory per session: skills/.eino/plantask/<conversationId>/
     reduction_enable: true # true: truncate large tool output and persist it to a local file (tmp/reduction/.../trunc/<id>), leaving only a <persisted-output> preview in the context; does not depend on eino_skills
     reduction_max_length_for_trunc: 100000 # When a single tool result exceeds this many bytes: the full text is written to a local trunc file and a truncated preview with the path is returned (MCP/exec and reduction share this threshold)
-    reduction_max_tokens_for_clear: 60000 # Threshold (tokens) for clearing historical tool results; should be lower than max_total_tokens * summarization_trigger_ratio
+    reduction_max_tokens_for_clear: 28000 # Threshold (tokens) for clearing historical tool results; should be lower than max_total_tokens * summarization_trigger_ratio
     reduction_root_dir: "" # Non-empty: root path where truncated/cleared content is persisted; empty: tmp/reduction under the project directory (isolated per session/project)
     reduction_clear_exclude: [] # Extra list of tool names excluded from the "clear phase" (merged with built-in exclusions such as task/transfer/exit); fill in as a YAML list when needed
     reduction_sub_agents: true # true: sub-agents also mount reduction; false: only the orchestrating main agent uses reduction
-    summarization_trigger_ratio: 0.8 # Trigger ratio for summarization (max_total_tokens * ratio), 0.75~0.85 recommended
+    summarization_trigger_ratio: 0.7 # Trigger ratio for summarization (max_total_tokens * ratio)
     summarization_output_reserve_tokens: 40960 # Tokens reserved for summarization model output; summarization input budget = trigger threshold - this value
     summarization_emit_internal_events: true # true: emit summarization internal events (helps diagnostics)
     summarization_user_intent_ledger_max_runes: 96000 # Total character cap of the "original user input and constraints ledger" injected into the model context after compression; original DB messages are not trimmed

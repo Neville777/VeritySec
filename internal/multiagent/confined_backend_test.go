@@ -261,3 +261,98 @@ func TestConfinedBackendReadFilePointerRegression(t *testing.T) {
 		t.Fatalf("pointer not resolved through confined session: %.200q", got)
 	}
 }
+
+func TestConfinedBackendLegacyRootsAfterProjectBinding(t *testing.T) {
+	e := newConfEnv(t, "project-1", "part-A")
+	ctx := context.Background()
+
+	legacyWS := filepath.Join(e.wsBase, "conversations", "conv1", "participants", "part-A")
+	peerWS := filepath.Join(e.wsBase, "conversations", "conv1", "participants", "part-B")
+	legacyRed := tooloutput.ParticipantSessionRoot(e.redBase, "", "conv1", "part-A")
+	peerRed := tooloutput.ParticipantSessionRoot(e.redBase, "", "conv1", "part-B")
+	ownWSFile := e.put(t, filepath.Join(legacyWS, "notes.txt"), "legacy workspace")
+	ownRedFile := e.put(t, filepath.Join(legacyRed, "trunc", "old"), "legacy reduction")
+	peerWSFile := e.put(t, filepath.Join(peerWS, "secret.txt"), "peer workspace")
+	peerRedFile := e.put(t, filepath.Join(peerRed, "trunc", "secret"), "peer reduction")
+
+	for _, path := range []string{ownWSFile, ownRedFile} {
+		if _, err := e.b.Read(ctx, &filesystem.ReadRequest{FilePath: path}); err != nil {
+			t.Fatalf("legacy own file %s unreadable: %v", path, err)
+		}
+	}
+	for _, path := range []string{peerWSFile, peerRedFile} {
+		if _, err := e.b.Read(ctx, &filesystem.ReadRequest{FilePath: path}); err == nil {
+			t.Fatalf("legacy peer file %s readable", path)
+		}
+	}
+	if err := e.b.Write(ctx, &filesystem.WriteRequest{FilePath: filepath.Join(legacyRed, "trunc", "new"), Content: "x"}); err == nil {
+		t.Fatal("legacy reduction root must stay read-only")
+	}
+}
+
+func TestConfinedBackendConversationArtifactsAndPathRecovery(t *testing.T) {
+	e := newConfEnv(t, "project-1", "part-A")
+	ctx := context.Background()
+	artBase := filepath.Join(e.repo, "data", "conversation_artifacts")
+	e.b.conf.ConversationArtifactsBase = artBase
+
+	snapshot := e.put(t, filepath.Join(artBase, "conv1", "summarization", "snapshots", "snap.json"), "snapshot")
+	otherSnapshot := e.put(t, filepath.Join(artBase, "conv2", "summarization", "snapshots", "snap.json"), "other")
+	if _, err := e.b.Read(ctx, &filesystem.ReadRequest{FilePath: snapshot}); err != nil {
+		t.Fatalf("snapshot absolute read failed: %v", err)
+	}
+	if _, err := e.b.Read(ctx, &filesystem.ReadRequest{FilePath: "data/conversation_artifacts/conv1/summarization/snapshots/snap.json"}); err != nil {
+		t.Fatalf("snapshot relative read failed: %v", err)
+	}
+	if _, err := e.b.Read(ctx, &filesystem.ReadRequest{FilePath: otherSnapshot}); err == nil {
+		t.Fatal("other conversation snapshot readable")
+	}
+	if err := e.b.Write(ctx, &filesystem.WriteRequest{FilePath: filepath.Join(artBase, "conv1", "summarization", "new"), Content: "x"}); err == nil {
+		t.Fatal("conversation artifacts root must stay read-only")
+	}
+
+	correctRed := e.put(t, filepath.Join(e.redBase, "projects", "project-1", "participants", "part-A", "trunc", "scan"), "scan output")
+	wrongRed := filepath.Join(e.ws, "tmp", "reduction", "projects", "project-1", "participants", "part-A", "trunc", "scan")
+	if _, err := os.Stat(wrongRed); err == nil {
+		t.Fatal("malformed path unexpectedly exists")
+	}
+	fc, err := e.b.Read(ctx, &filesystem.ReadRequest{FilePath: wrongRed})
+	if err != nil || fc.Content != "scan output" || !strings.Contains(correctRed, "trunc/scan") {
+		t.Fatalf("workspace-prefixed reduction path not recovered: content=%v err=%v", fc, err)
+	}
+
+	correctSnap := snapshot
+	wrongSnap := filepath.Join(e.ws, "data", "conversation_artifacts", "conv1", "summarization", "snapshots", "snap.json")
+	fc, err = e.b.Read(ctx, &filesystem.ReadRequest{FilePath: wrongSnap})
+	if err != nil || fc.Content != "snapshot" || correctSnap == "" {
+		t.Fatalf("workspace-prefixed snapshot path not recovered: content=%v err=%v", fc, err)
+	}
+}
+
+func TestPointerGuardAcceptsCurrentAndLegacyParticipantRoots(t *testing.T) {
+	root := t.TempDir()
+	current := tooloutput.ParticipantSessionRoot(root, "project-1", "conv1", "part-A")
+	legacy := tooloutput.ParticipantSessionRoot(root, "", "conv1", "part-A")
+	peer := tooloutput.ParticipantSessionRoot(root, "", "conv1", "part-B")
+	ownCurrent := filepath.Join(current, "trunc", "a")
+	ownLegacy := filepath.Join(legacy, "trunc", "b")
+	peerLegacy := filepath.Join(peer, "trunc", "c")
+	for _, path := range []string{ownCurrent, ownLegacy, peerLegacy} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	allowed := tooloutput.ParticipantSessionRoots(root, "project-1", "conv1", "part-A")
+	if !pointerTargetAllowed(ownCurrent, allowed...) {
+		t.Fatal("current root target refused")
+	}
+	if !pointerTargetAllowed(ownLegacy, allowed...) {
+		t.Fatal("legacy own root target refused")
+	}
+	if pointerTargetAllowed(peerLegacy, allowed...) {
+		t.Fatal("legacy peer root target allowed")
+	}
+}

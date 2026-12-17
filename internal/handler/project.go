@@ -840,6 +840,48 @@ func (h *ProjectHandler) AttachEnvironmentConversation(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"attachment": attachment, "environment": env})
 }
 
+// LinkEnvironmentProject POST /api/environments/:id/projects
+// Associates an existing project with an existing environment so accumulated
+// artifacts and work remain in one environment.
+func (h *ProjectHandler) LinkEnvironmentProject(c *gin.Context) {
+	session, ok := security.CurrentSession(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	env, err := h.db.GetEnvironment(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if allowed, reason := h.environmentManageCheck(c, env); !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+	var req struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ProjectID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "project_id is required"})
+		return
+	}
+	projectID := strings.TrimSpace(req.ProjectID)
+	if !h.db.UserCanAccessResource(session.UserID, session.ScopeFor("project:write"), "project", projectID) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no access to the target project"})
+		return
+	}
+	if err := h.db.LinkProjectToEnvironment(env.ID, projectID); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	updated, err := h.db.GetEnvironment(env.ID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"environment": updated})
+}
+
 // DetachEnvironmentConversation DELETE /api/environments/:id/conversations/:conversationId
 func (h *ProjectHandler) DetachEnvironmentConversation(c *gin.Context) {
 	env, err := h.db.GetEnvironment(c.Param("id"))

@@ -12,8 +12,17 @@ import (
 	"veritysec/internal/websearch"
 )
 
+type webToolCapture func(ctx context.Context, toolName, title string, data []byte)
+
+func captureWebToolResult(ctx context.Context, capture webToolCapture, toolName, title string, result *mcp.ToolResult) {
+	if capture == nil || result == nil || result.IsError || len(result.Content) == 0 || result.Content[0].Type != "text" {
+		return
+	}
+	capture(ctx, toolName, title, []byte(result.Content[0].Text))
+}
+
 // registerWebTools gives the agent web search, page fetching and (when enabled) a headless browser.
-func registerWebTools(mcpServer *mcp.Server, store *websearch.Store) {
+func registerWebTools(mcpServer *mcp.Server, store *websearch.Store, capture webToolCapture) {
 	textResult := func(v interface{}, isErr bool) *mcp.ToolResult {
 		b, _ := json.MarshalIndent(v, "", "  ")
 		return &mcp.ToolResult{Content: []mcp.Content{{Type: "text", Text: string(b)}}, IsError: isErr}
@@ -42,7 +51,9 @@ func registerWebTools(mcpServer *mcp.Server, store *websearch.Store) {
 		if err != nil {
 			return textResult(map[string]interface{}{"error": err.Error(), "attempts": attempts}, true), nil
 		}
-		return textResult(map[string]interface{}{"provider": provider, "results": results, "failedProviders": attempts}, false), nil
+		result := textResult(map[string]interface{}{"provider": provider, "results": results, "failedProviders": attempts}, false)
+		captureWebToolResult(ctx, capture, "web_search", "web search: "+strings.TrimSpace(query), result)
+		return result, nil
 	})
 
 	fetchTool := mcp.Tool{
@@ -63,7 +74,9 @@ func registerWebTools(mcpServer *mcp.Server, store *websearch.Store) {
 		if err != nil {
 			return textResult(fmt.Sprintf("fetch failed: %v", err), true), nil
 		}
-		return textResult(map[string]interface{}{"status": status, "text": text}, false), nil
+		result := textResult(map[string]interface{}{"status": status, "text": text}, false)
+		captureWebToolResult(ctx, capture, "web_fetch", "web_fetch: "+strings.TrimSpace(raw), result)
+		return result, nil
 	})
 
 	browseTool := mcp.Tool{
@@ -93,10 +106,12 @@ func registerWebTools(mcpServer *mcp.Server, store *websearch.Store) {
 		if err != nil {
 			return textResult(fmt.Sprintf("browse failed: %v", err), true), nil
 		}
-		return textResult(map[string]interface{}{"text": text}, false), nil
+		result := textResult(map[string]interface{}{"text": text}, false)
+		captureWebToolResult(ctx, capture, "web_browse", "web_browse: "+strings.TrimSpace(raw), result)
+		return result, nil
 	})
 
-	registerOptionalWebTools(mcpServer, store, textResult)
+	registerOptionalWebTools(mcpServer, store, textResult, capture)
 }
 
 // providerState returns the provider's key and whether it is enabled and configured.
@@ -122,7 +137,7 @@ var urlToolSchema = map[string]interface{}{
 // engagement scope guard checks like any other url argument. The handlers re-check the setting
 // on every call, so turning a provider off stops the tool at once; turning one on registers the
 // tool the next time tools are registered (config apply or restart).
-func registerOptionalWebTools(mcpServer *mcp.Server, store *websearch.Store, textResult func(interface{}, bool) *mcp.ToolResult) {
+func registerOptionalWebTools(mcpServer *mcp.Server, store *websearch.Store, textResult func(interface{}, bool) *mcp.ToolResult, capture webToolCapture) {
 	if _, ready := providerState(store, "firecrawl"); ready {
 		mcpServer.RegisterTool(mcp.Tool{
 			Name:             "web_firecrawl_scrape",
@@ -139,7 +154,9 @@ func registerOptionalWebTools(mcpServer *mcp.Server, store *websearch.Store, tex
 			if err != nil {
 				return textResult(fmt.Sprintf("firecrawl failed: %v", err), true), nil
 			}
-			return textResult(map[string]interface{}{"markdown": text}, false), nil
+			result := textResult(map[string]interface{}{"markdown": text}, false)
+			captureWebToolResult(ctx, capture, "web_firecrawl_scrape", "web_firecrawl_scrape: "+strings.TrimSpace(raw), result)
+			return result, nil
 		})
 	}
 	if _, ready := providerState(store, "playwright"); ready {
@@ -157,7 +174,9 @@ func registerOptionalWebTools(mcpServer *mcp.Server, store *websearch.Store, tex
 			if err != nil {
 				return textResult(fmt.Sprintf("playwright failed: %v", err), true), nil
 			}
-			return textResult(map[string]interface{}{"text": text}, false), nil
+			result := textResult(map[string]interface{}{"text": text}, false)
+			captureWebToolResult(ctx, capture, "web_playwright_fetch", "web_playwright_fetch: "+strings.TrimSpace(raw), result)
+			return result, nil
 		})
 	}
 }

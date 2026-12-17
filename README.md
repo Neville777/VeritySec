@@ -353,6 +353,10 @@ docker build -t veritysec-tools:latest docker/tools
 docker build --build-arg WITH_HEAVY=true -t veritysec-tools:latest docker/tools
 ```
 
+Rebuilding leaves the previous image and build layers on disk. Reclaim them with
+`./scripts/clean-docker-space.sh` (dangling images + build cache older than 24h;
+`--all` also clears the full build cache).
+
 Enable sandbox mode in `config.yaml`:
 
 ```yaml

@@ -114,7 +114,7 @@ func (h *AgentHandler) runEinoSingleTurn(
 	h.logger.Info("light turn escalated; re-running the same user message as an investigation",
 		zap.String("conversationId", conversationID), zap.String("role", st.Name))
 	if progress != nil {
-		progress("progress", "Switched to the investigation agent ("+displayRole(st.Name)+"); continuing with your request...", map[string]interface{}{
+		progress("escalation", "Switched to the investigation agent ("+displayRole(st.Name)+"); continuing with your request…", map[string]interface{}{
 			"conversationId": conversationID,
 			"source":         "agent_phase",
 			"agentPhase":     database.AgentPhaseInvestigation,

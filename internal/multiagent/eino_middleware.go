@@ -147,6 +147,14 @@ func toolRegistryStateDir(mw *config.MultiAgentEinoMiddlewareConfig, projectID, 
 	)
 }
 
+// read_file results are already bounded by the read_file wrapper. Clearing one
+// replaces it with a persisted pointer to the file; reading that pointer can in
+// turn be cleared into another pointer, trapping the model in a pointer chain.
+var defaultReductionClearExcludeTools = []string{
+	"read_file", "task", "transfer_to_agent", "exit", "write_todos", "skill", "tool_search",
+	"TaskCreate", "TaskGet", "TaskUpdate", "TaskList",
+}
+
 func buildReductionMiddleware(ctx context.Context, mw config.MultiAgentEinoMiddlewareConfig, projectID, convID string, loc *localbk.Local, logger *zap.Logger) (adk.ChatModelAgentMiddleware, error) {
 	if loc == nil {
 		return nil, fmt.Errorf("reduction: local backend nil")
@@ -156,11 +164,7 @@ func buildReductionMiddleware(ctx context.Context, mw config.MultiAgentEinoMiddl
 		return nil, fmt.Errorf("reduction root: %w", err)
 	}
 	excl := append([]string(nil), mw.ReductionClearExclude...)
-	defaultExcl := []string{
-		"task", "transfer_to_agent", "exit", "write_todos", "skill", "tool_search",
-		"TaskCreate", "TaskGet", "TaskUpdate", "TaskList",
-	}
-	excl = append(excl, defaultExcl...)
+	excl = append(excl, defaultReductionClearExcludeTools...)
 	redMW, err := reduction.New(ctx, &reduction.Config{
 		Backend:           newPointerSafeBackend(loc, logger),
 		RootDir:           root,
@@ -194,11 +198,7 @@ func buildAgenticReductionMiddleware(
 		return nil, fmt.Errorf("agentic reduction root: %w", err)
 	}
 	excl := append([]string(nil), mw.ReductionClearExclude...)
-	defaultExcl := []string{
-		"task", "transfer_to_agent", "exit", "write_todos", "skill", "tool_search",
-		"TaskCreate", "TaskGet", "TaskUpdate", "TaskList",
-	}
-	excl = append(excl, defaultExcl...)
+	excl = append(excl, defaultReductionClearExcludeTools...)
 	redMW, err := reduction.NewTyped[*schema.AgenticMessage](ctx, &reduction.TypedConfig[*schema.AgenticMessage]{
 		Backend:           newPointerSafeBackend(loc, logger),
 		RootDir:           root,

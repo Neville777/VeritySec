@@ -100,6 +100,7 @@ func RunDeepAgent(
 	defer commitBudget(0)
 	// agent.run_token_budget (0 = off): per-run guard checked before every model call, on every agent of the run.
 	tokenGuard := newRunTokenGuard(appCfg, logger)
+	infraGuard := newRunInfrastructureGuard(logger)
 	runtimeUserMessage := prepareLatestUserMessageForModel(userMessage, appCfg, &ma.EinoMiddleware, conversationID, logger)
 
 	effectiveSubs := ma.SubAgents
@@ -142,7 +143,8 @@ func RunDeepAgent(
 	}
 	// Model-facing file tools (ls/read_file/write_file/edit_file/glob/grep) get a path-confined view;
 	// reduction/plantask/skill internals keep the raw backend.
-	agenticFS := confineAgenticFS(agenticLoc, appCfg.Agent.WorkspaceRootDir, appCfg.SkillsDir, ma.EinoMiddleware.ReductionRootDir, conversationID, projectID, mcp.MCPParticipantIDFromContext(ctx), logger)
+	agenticFS := confineAgenticFS(agenticLoc, appCfg.Agent.WorkspaceRootDir, appCfg.SkillsDir, ma.EinoMiddleware.ReductionRootDir,
+		db.ConversationArtifactsBaseDir(), conversationID, projectID, mcp.MCPParticipantIDFromContext(ctx), logger)
 
 	holder := &einomcp.ConversationHolder{}
 	holder.Set(conversationID)
@@ -189,6 +191,7 @@ func RunDeepAgent(
 	)
 
 	deepMaxIter := agentMaxIterations(appCfg)
+	tokenGuard.SetMaxIterations(deepMaxIter)
 
 	var subAgents []adk.TypedAgent[*schema.AgenticMessage]
 	var supervisorSubAgents []adk.Agent
@@ -241,9 +244,16 @@ func RunDeepAgent(
 				return nil, fmt.Errorf("sub-agent %q eino middleware: %w", id, err)
 			}
 
-			// Token-budget guard runs before reduction/summarization on every sub-agent model call.
+			// Token-budget and infrastructure guards run before reduction/summarization on every sub-agent model call.
+			var subGuards []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]
 			if tgMW := tokenGuard.Middleware(); tgMW != nil {
-				subPre = append([]adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]{tgMW}, subPre...)
+				subGuards = append(subGuards, tgMW)
+			}
+			if igMW := infraGuard.Middleware(); igMW != nil {
+				subGuards = append(subGuards, igMW)
+			}
+			if len(subGuards) > 0 {
+				subPre = append(subGuards, subPre...)
 			}
 
 			subMax := resolveMaxIterations(appCfg, sub.MaxIterations)
@@ -279,7 +289,8 @@ func RunDeepAgent(
 				middlewareConfig:     &ma.EinoMiddleware,
 			})
 
-			subInstrFinal := project.AppendVisionImageAnalysisIfReady(instr, appCfg.Vision.Ready())
+			subInstrFinal := project.AppendSystemPromptBlock(instr, ModelIdentityInstruction(appCfg, appCfg.OpenAI))
+			subInstrFinal = project.AppendVisionImageAnalysisIfReady(subInstrFinal, appCfg.Vision.Ready())
 			subSkipToolNames := subToolSearchActive && isEinoAgenticClaudeProvider(appCfg.OpenAI.Provider)
 			subInstrFinal = injectToolNamesOnlyInstruction(ctx, subInstrFinal, subTools, subToolSearchActive, subSkipToolNames)
 			if logger != nil {
@@ -365,11 +376,22 @@ func RunDeepAgent(
 	// Production context management for deep / supervisor / plan_execute executor: mainAgenticOrchestratorPre carries
 	// patchtoolcalls + reduction + toolsearch + plantask from prependEinoAgenticMiddlewares. The token-budget guard goes first
 	// so it runs before reduction/summarization (plan_execute reuses this slice as AgenticExecPreMiddlewares).
+	var orchestratorGuards []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]
 	if tgMW := tokenGuard.Middleware(); tgMW != nil {
-		mainAgenticOrchestratorPre = append([]adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]{tgMW}, mainAgenticOrchestratorPre...)
+		orchestratorGuards = append(orchestratorGuards, tgMW)
+	}
+	if igMW := infraGuard.Middleware(); igMW != nil {
+		orchestratorGuards = append(orchestratorGuards, igMW)
+	}
+	if len(orchestratorGuards) > 0 {
+		mainAgenticOrchestratorPre = append(orchestratorGuards, mainAgenticOrchestratorPre...)
 	}
 
+	if isEinoAgenticClaudeProvider(appCfg.OpenAI.Provider) {
+		orchInstruction = agent.ClaudeSafeSystemPrompt()
+	}
 	orchInstruction = project.AppendSystemPromptBlock(orchInstruction, systemPromptExtra)
+	orchInstruction = project.AppendSystemPromptBlock(orchInstruction, ModelIdentityInstruction(appCfg, appCfg.OpenAI))
 	orchInstruction = project.AppendVisionImageAnalysisIfReady(orchInstruction, appCfg.Vision.Ready())
 	orchSkipToolNames := mainToolSearchActive && isEinoAgenticClaudeProvider(appCfg.OpenAI.Provider)
 	orchInstruction = injectToolNamesOnlyInstruction(ctx, orchInstruction, mainTools, mainToolSearchActive, orchSkipToolNames)
@@ -690,6 +712,8 @@ func RunDeepAgent(
 		MCPExecutionBinder:      mcpExecBinder,
 		ToolInvokeNotify:        toolInvokeNotify,
 		TokenGuard:              tokenGuard,
+		InfrastructureGuard:     infraGuard,
+		MaxIterations:           deepMaxIter,
 		DA:                      da,
 		ModelFacingTrace:        modelFacingTrace,
 		EinoCallbacks:           &ma.EinoCallbacks,

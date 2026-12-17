@@ -27,11 +27,11 @@ config.yaml.backup
 skills/.eino/
 
 # Build outputs
-veritysec
-veritysec.exe
-server
+/veritysec
+/veritysec.exe
+/server
 *.test
-bin/
+/bin/
 dist/
 build/
 .build/
@@ -72,6 +72,8 @@ __pycache__/
 
 # Node / browser extension
 node_modules/
+tools/product-demo/output/
+tools/product-demo/assets/*.mp4
 
 # macOS / Windows / editors
 .DS_Store

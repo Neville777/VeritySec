@@ -28,11 +28,11 @@ import (
 	"veritysec/internal/c2"
 	"veritysec/internal/config"
 	"veritysec/internal/database"
+	"veritysec/internal/delegation"
 	"veritysec/internal/einomcp"
 	"veritysec/internal/einoobserve"
 	"veritysec/internal/email"
 	"veritysec/internal/handler"
-	"veritysec/internal/delegation"
 	"veritysec/internal/hitl"
 	"veritysec/internal/investigation"
 	"veritysec/internal/knowledge"
@@ -662,8 +662,10 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	authHandler := handler.NewAuthHandler(authManager, cfg, configPath, log.Logger)
 	authHandler.SetAudit(auditSvc)
 	attackChainHandler := handler.NewAttackChainHandler(db, &cfg.OpenAI, log.Logger)
+	attackChainHandler.SetConfig(cfg)
 	vulnerabilityHandler := handler.NewVulnerabilityHandler(db, log.Logger)
 	investigationHandler := handler.NewInvestigationHandler(db, &cfg.OpenAI, log.Logger)
+	investigationHandler.SetConfig(cfg)
 	investigationHandler.SetDispatcher(&investigation.MCPDispatcher{Server: mcpServer, DB: db, Logger: log.Logger})
 	vulnerabilityHandler.SetTaskStateProvider(agentHandler)
 	vulnerabilityHandler.SetVerifier(&database.EvidenceStore{Root: filepath.Join(filepath.Dir(dbPath), "evidence")}, cfg)
@@ -686,6 +688,8 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	assessmentIntelHandler := handler.NewAssessmentIntelligenceHandler(assessmentRegistry)
 	academyHandler := handler.NewAcademyHandler(db, log.Logger)
 	academyHandler.SetAudit(auditSvc)
+	labService := handler.NewLabService(db, log.Logger, "data/academy-evidence")
+	academyHandler.SetLabService(labService)
 	runHandler := handler.NewRunHandler(db, log.Logger)
 	rbacHandler := handler.NewRBACHandler(db, log.Logger)
 	rbacHandler.SetAudit(auditSvc)
@@ -736,7 +740,12 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 	registerReadEvidenceTool(mcpServer, db, evidenceRoot)
 	registerQueryExecutionResultTool(mcpServer, db, evidenceRoot)
 	registerPublishFileTool(mcpServer, db, auditSvc, cfg)
-	registerWebTools(mcpServer, getWebSearchStore())
+	captureWebToolOutput := func(ctx context.Context, toolName, title string, data []byte) {
+		if err := artifactStore.CaptureBytes(ctx, toolName, title, data); err != nil {
+			log.Logger.Warn("web tool result capture failed", zap.String("tool", toolName), zap.Error(err))
+		}
+	}
+	registerWebTools(mcpServer, getWebSearchStore(), captureWebToolOutput)
 	configHandler := handler.NewConfigHandler(configPath, cfg, mcpServer, executor, agent, attackChainHandler, externalMCPMgr, log.Logger)
 	configHandler.SetDB(db)
 	configHandler.SetModelWorkloadBuilder(newModelWorkloadBuilder(agent))
@@ -854,10 +863,10 @@ func New(cfg *config.Config, log *logger.Logger, configPath string) (*App, error
 		registerQueryExecutionResultTool(mcpServer, db, filepath.Join(filepath.Dir(dbPath), "evidence"))
 		registerPublishFileTool(mcpServer, db, auditSvc, cfg)
 		delegation.RegisterOn(mcpServer, agentHandler.DelegationService())
-	SetDelegationApprovalOwner(func(ctx context.Context, args map[string]interface{}) delegation.Asker {
-		return agentHandler.DelegationService().ApprovalOwner(ctx, args, false)
-	})
-		registerWebTools(mcpServer, getWebSearchStore())
+		SetDelegationApprovalOwner(func(ctx context.Context, args map[string]interface{}) delegation.Asker {
+			return agentHandler.DelegationService().ApprovalOwner(ctx, args, false)
+		})
+		registerWebTools(mcpServer, getWebSearchStore(), captureWebToolOutput)
 		return nil
 	}
 	configHandler.SetWebshellToolRegistrar(webshellRegistrar)
@@ -1892,6 +1901,7 @@ func setupRoutes(
 		protected.GET("/environments/:id/summary", security.RequirePermission("project:read"), projectHandler.GetEnvironmentSummary)
 		protected.GET("/environments/:id/conversations", security.RequirePermission("project:read"), projectHandler.ListEnvironmentConversations)
 		protected.POST("/environments/:id/conversations", security.RequirePermission("project:write"), projectHandler.AttachEnvironmentConversation)
+		protected.POST("/environments/:id/projects", security.RequirePermission("project:write"), projectHandler.LinkEnvironmentProject)
 		protected.DELETE("/environments/:id/conversations/:conversationId", security.RequirePermission("project:write"), projectHandler.DetachEnvironmentConversation)
 		protected.GET("/environments/:id/investigations", security.RequirePermission("project:read"), projectHandler.ListEnvironmentInvestigations)
 		protected.GET("/environments/:id/evidence", security.RequirePermission("project:read"), projectHandler.ListEnvironmentEvidence)
@@ -2167,6 +2177,13 @@ func setupRoutes(
 		academy.POST("/exercises/:id/start", academyHandler.StartExercise)
 		academy.POST("/exercises/:id/submit", academyHandler.SubmitExercise)
 		academy.POST("/exercises/:id/executions", academyHandler.RecordExecution)
+		academy.POST("/exercises/:id/attempts", academyHandler.CreateAttempt)
+		academy.GET("/exercises/:id/attempts", academyHandler.ListAttempts)
+		academy.GET("/attempts/:id", academyHandler.GetAttempt)
+		academy.POST("/attempts/:id/submit", academyHandler.SubmitAttempt)
+		academy.POST("/attempts/:id/abandon", academyHandler.AbandonAttempt)
+		academy.POST("/attempts/:id/conversation", academyHandler.LinkAttemptConversation)
+		academy.POST("/attempts/:id/hint", academyHandler.RevealHint)
 
 		academy.GET("/labs", academyHandler.ListLabs)
 		academy.POST("/labs", academyHandler.CreateLab)
@@ -2176,7 +2193,9 @@ func setupRoutes(
 
 		academy.POST("/lab-instances", academyHandler.LaunchLabInstance)
 		academy.GET("/lab-instances", academyHandler.ListLabInstances)
+		academy.GET("/lab-instances/:id", academyHandler.GetLabInstance)
 		academy.POST("/lab-instances/:id/stop", academyHandler.StopLabInstance)
+		academy.POST("/lab-instances/:id/exec", academyHandler.ExecInLabInstance)
 
 		academy.GET("/enrollments", academyHandler.ListEnrollments)
 		academy.PUT("/enrollments/:id", academyHandler.UpdateEnrollment)

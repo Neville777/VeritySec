@@ -76,6 +76,9 @@ func RunEinoSingleChatModelAgent(
 	defer commitBudget(0)
 	// agent.run_token_budget (0 = off): per-run guard checked before every model call (see run_token_budget.go).
 	tokenGuard := newRunTokenGuard(appCfg, logger)
+	maxIter := agentMaxIterations(appCfg)
+	tokenGuard.SetMaxIterations(maxIter)
+	infraGuard := newRunInfrastructureGuard(logger)
 	runtimeUserMessage := prepareLatestUserMessageForModel(userMessage, appCfg, &ma.EinoMiddleware, conversationID, logger)
 
 	einoLoc, einoSkillMW, einoFSTools, skillsRoot, einoErr := prepareEinoAgenticSkills(ctx, appCfg.SkillsDir, ma, logger)
@@ -84,7 +87,8 @@ func RunEinoSingleChatModelAgent(
 	}
 	// Model-facing file tools (ls/read_file/write_file/edit_file/glob/grep) get a path-confined view;
 	// reduction/plantask/skill internals keep the raw backend.
-	einoFS := confineAgenticFS(einoLoc, appCfg.Agent.WorkspaceRootDir, appCfg.SkillsDir, ma.EinoMiddleware.ReductionRootDir, conversationID, projectID, mcp.MCPParticipantIDFromContext(ctx), logger)
+	einoFS := confineAgenticFS(einoLoc, appCfg.Agent.WorkspaceRootDir, appCfg.SkillsDir, ma.EinoMiddleware.ReductionRootDir,
+		db.ConversationArtifactsBaseDir(), conversationID, projectID, mcp.MCPParticipantIDFromContext(ctx), logger)
 
 	roleProfile := RoleProfileFromContext(ctx)
 	if isLight {
@@ -179,6 +183,9 @@ func RunEinoSingleChatModelAgent(
 	if tgMW := tokenGuard.Middleware(); tgMW != nil {
 		handlers = append(handlers, tgMW)
 	}
+	if igMW := infraGuard.Middleware(); igMW != nil {
+		handlers = append(handlers, igMW)
+	}
 	// mainOrchestratorPre comes from prependEinoAgenticMiddlewares: patchtoolcalls, reduction (eino reduction library; keeps
 	// tool-call/tool-result pairs intact), toolsearch, plantask, manifest. This is the production path for context reduction.
 	if len(mainOrchestratorPre) > 0 {
@@ -207,8 +214,6 @@ func RunEinoSingleChatModelAgent(
 		middlewareConfig:     &ma.EinoMiddleware,
 	})
 
-	maxIter := agentMaxIterations(appCfg)
-
 	toolMiddlewares := []compose.ToolMiddleware{
 		modelOutputExecutionGuardMiddleware(),
 		investigationActionGateMiddleware(db, conversationID, ma.EinoMiddleware.InvestigationActionGateAfterEffective()),
@@ -228,10 +233,14 @@ func RunEinoSingleChatModelAgent(
 		EmitInternalEvents: true,
 	}
 	baseInstruction := ag.EinoSingleAgentSystemInstruction()
+	if isEinoAgenticClaudeProvider(appCfg.OpenAI.Provider) {
+		baseInstruction = agent.ClaudeSafeSystemPrompt()
+	}
 	if roleProfile.SystemPrompt != "" {
 		baseInstruction = agent.RoleSystemInstruction(roleProfile.SystemPrompt)
 	}
 	ins := project.AppendSystemPromptBlock(baseInstruction, systemPromptExtra)
+	ins = project.AppendSystemPromptBlock(ins, ModelIdentityInstruction(appCfg, appCfg.OpenAI))
 	ins = project.AppendVisionImageAnalysisIfReady(ins, appCfg.Vision.Ready())
 	skipToolNames := singleToolSearchActive && isEinoAgenticClaudeProvider(appCfg.OpenAI.Provider)
 	ins = injectToolNamesOnlyInstruction(ctx, ins, mainTools, singleToolSearchActive, skipToolNames)
@@ -279,11 +288,38 @@ func RunEinoSingleChatModelAgent(
 		return "orchestrator"
 	}
 
+	// For light-phase turns, wrap the progress callback so that once escalation
+	// fires (lightEscalated becomes true), error events from the cancelled context
+	// are suppressed. The user sees "Routing to investigation agent" instead of
+	// "Failed" / "context canceled".
+	loopProgress := progress
+	if isLight {
+		var escalationEventSent atomic.Bool
+		loopProgress = func(eventType, msg string, data interface{}) {
+			if progress == nil {
+				return
+			}
+			if lightEscalated.Load() {
+				if !escalationEventSent.CompareAndSwap(false, true) {
+					// Already sent the escalation event; drop all further light-phase events.
+					return
+				}
+				// Replace the error with a clean escalation event.
+				progress("escalation", "Routing to investigation agent…", map[string]interface{}{
+					"conversationId": conversationID,
+					"source":         "light_phase_escalation",
+				})
+				return
+			}
+			progress(eventType, msg, data)
+		}
+	}
+
 	res, loopErr := runEinoADKAgentLoop(ctx, &einoADKRunLoopArgs{
 		OrchMode:             "eino_single",
 		OrchestratorName:     einoSingleAgentName,
 		ConversationID:       conversationID,
-		Progress:             progress,
+		Progress:             loopProgress,
 		Logger:               logger,
 		SnapshotMCPIDs:       snapshotMCPIDs,
 		StreamsMainAssistant: streamsMainAssistant,
@@ -301,6 +337,8 @@ func RunEinoSingleChatModelAgent(
 		MCPExecutionBinder:      mcpExecBinder,
 		ToolInvokeNotify:        toolInvokeNotify,
 		TokenGuard:              tokenGuard,
+		InfrastructureGuard:     infraGuard,
+		MaxIterations:           maxIter,
 		DA:                      chatAgent,
 		ModelFacingTrace:        modelFacingTrace,
 		EinoCallbacks:           &ma.EinoCallbacks,

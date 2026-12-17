@@ -110,7 +110,7 @@ func formatExtraction(extraction Extraction, path string, originalBytes, rawLine
 	}
 	summary := "<result-summary>\n" + string(b) +
 		"\n</result-summary>\n<persisted-output>Full output saved to: " + path +
-		"\nUse read_file with offset/limit for the raw output.</persisted-output>"
+		"\nUse read_file with offset/limit and this exact absolute path; do not prepend the workspace directory.</persisted-output>"
 	if maxBytes > 0 && len(summary) > maxBytes {
 		extraction.Summary = compactSummary(extraction.Summary)
 		if b, err = json.Marshal(extraction); err == nil {

@@ -421,7 +421,7 @@ func (db *DB) FinalizeInvestigation(investigationID, runStatus string) (*Investi
 		status = InvestigationStatusFailed
 		evaluation = fmt.Sprintf("%d required check(s) failed", failed)
 	}
-	if status == InvestigationStatusAnswered && (runStatus == "token_budget_exhausted" || runStatus == "token_budget_paused") {
+	if status == InvestigationStatusAnswered && (runStatus == "token_budget_exhausted" || runStatus == "token_budget_paused" || runStatus == "iteration_limit_reached") {
 		status = InvestigationStatusNeedsReview
 		evaluation = "checklist is terminal but the run stopped on a token budget; independent review is required"
 	}

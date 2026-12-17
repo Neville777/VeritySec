@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"veritysec/internal/audit"
 	"veritysec/internal/database"
@@ -14,9 +16,10 @@ import (
 )
 
 type AcademyHandler struct {
-	db     *database.DB
-	logger *zap.Logger
-	audit  *audit.Service
+	db         *database.DB
+	logger     *zap.Logger
+	audit      *audit.Service
+	labService *LabService
 }
 
 func NewAcademyHandler(db *database.DB, logger *zap.Logger) *AcademyHandler {
@@ -24,6 +27,8 @@ func NewAcademyHandler(db *database.DB, logger *zap.Logger) *AcademyHandler {
 }
 
 func (h *AcademyHandler) SetAudit(s *audit.Service) { h.audit = s }
+
+func (h *AcademyHandler) SetLabService(ls *LabService) { h.labService = ls }
 
 func (h *AcademyHandler) record(c *gin.Context, action, message, resourceType, resourceID string) {
 	if h.audit != nil {
@@ -42,7 +47,8 @@ func (h *AcademyHandler) writeErr(c *gin.Context, err error) {
 		errors.Is(err, database.ErrEnrollmentNotFound),
 		errors.Is(err, database.ErrProgressNotFound),
 		errors.Is(err, database.ErrAssessmentNotFound),
-		errors.Is(err, database.ErrCompetencyNotFound):
+		errors.Is(err, database.ErrCompetencyNotFound),
+		errors.Is(err, database.ErrAttemptNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 	case errors.Is(err, database.ErrAlreadyEnrolled):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
@@ -483,7 +489,7 @@ func (h *AcademyHandler) Enroll(c *gin.Context) {
 
 func (h *AcademyHandler) ListEnrollments(c *gin.Context) {
 	userID := sessionUserID(c)
-	enrollments, err := h.db.ListEnrollments(userID)
+	enrollments, err := h.db.ListEnrollmentsWithTitles(userID)
 	if err != nil {
 		h.writeErr(c, err)
 		return
@@ -628,13 +634,16 @@ func (h *AcademyHandler) RecordExecution(c *gin.Context) {
 func (h *AcademyHandler) ListUserProgress(c *gin.Context) {
 	userID := sessionUserID(c)
 	courseID := strings.TrimSpace(c.Query("course_id"))
-	var progress []*database.Progress
-	var err error
 	if courseID != "" {
-		progress, err = h.db.ListProgressByCourse(userID, courseID)
-	} else {
-		progress, err = h.db.ListProgressByUser(userID)
+		progress, err := h.db.ListProgressByCourse(userID, courseID)
+		if err != nil {
+			h.writeErr(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"progress": progress, "total": len(progress)})
+		return
 	}
+	progress, err := h.db.ListProgressWithTitles(userID)
 	if err != nil {
 		h.writeErr(c, err)
 		return
@@ -771,5 +780,450 @@ func (h *AcademyHandler) GetDashboard(c *gin.Context) {
 		"stats":        stats,
 		"enrollments":  enrollments,
 		"competencies": comps,
+	})
+}
+
+// ---- Attempts ----
+
+func (h *AcademyHandler) CreateAttempt(c *gin.Context) {
+	userID := sessionUserID(c)
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	exerciseID := c.Param("id")
+	attempt, err := h.db.CreateAttempt(userID, exerciseID)
+	if err != nil {
+		if strings.Contains(err.Error(), "maximum attempts") {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		h.writeErr(c, err)
+		return
+	}
+
+	exercise, _ := h.db.GetExercise(exerciseID)
+
+	// Get linked labs for this exercise
+	labs, _ := h.db.ListLabsForExercise(exerciseID)
+
+	// Auto-provision lab for practical exercises
+	var labResult *LabProvisionResult
+	if h.labService != nil && len(labs) > 0 && attempt.LabInstanceID == "" {
+		lab := labs[0]
+		result, err := h.labService.ProvisionForAttempt(c.Request.Context(), lab, userID)
+		if err != nil {
+			h.logger.Warn("lab provisioning failed", zap.Error(err))
+		} else {
+			attempt.LabInstanceID = result.Instance.ID
+			h.db.UpdateAttempt(attempt)
+			labResult = result
+		}
+	}
+
+	resp := gin.H{
+		"attempt":  attempt,
+		"exercise": exercise,
+		"labs":     labs,
+	}
+	if labResult != nil {
+		resp["lab_instance"] = labResult.Instance
+		resp["target_ip"] = labResult.TargetIP
+	}
+
+	h.record(c, "start_attempt", "Started exercise attempt", "attempt", attempt.ID)
+	c.JSON(http.StatusOK, resp)
+}
+
+func (h *AcademyHandler) GetAttempt(c *gin.Context) {
+	userID := sessionUserID(c)
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	attempt, err := h.db.GetAttempt(c.Param("id"))
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+	if attempt.UserID != userID {
+		session, ok := security.CurrentSession(c)
+		if !ok || session.Scope != database.RBACScopeAll {
+			c.JSON(http.StatusForbidden, gin.H{"error": "not your attempt"})
+			return
+		}
+	}
+	c.JSON(http.StatusOK, attempt)
+}
+
+func (h *AcademyHandler) ListAttempts(c *gin.Context) {
+	userID := sessionUserID(c)
+	exerciseID := c.Param("id")
+	attempts, err := h.db.ListAttempts(userID, exerciseID)
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"attempts": attempts, "total": len(attempts)})
+}
+
+func (h *AcademyHandler) SubmitAttempt(c *gin.Context) {
+	userID := sessionUserID(c)
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+
+	var req struct {
+		Answer string `json:"answer"`
+		Notes  string `json:"notes"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	attempt, err := h.db.GetAttempt(c.Param("id"))
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+	if attempt.UserID != userID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "not your attempt"})
+		return
+	}
+	if attempt.Status != database.AttemptInProgress {
+		c.JSON(http.StatusConflict, gin.H{"error": "attempt is not in progress"})
+		return
+	}
+
+	exercise, err := h.db.GetExercise(attempt.ExerciseID)
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+
+	// Record submission
+	now := timeNow()
+	attempt.Answer = req.Answer
+	attempt.Notes = req.Notes
+	attempt.Status = database.AttemptEvaluating
+	attempt.SubmittedAt = &now
+
+	// Server-side evaluation
+	evaluation := h.evaluateAttempt(attempt, exercise)
+
+	attempt.Score = evaluation.Score
+	attempt.Feedback = evaluation.Feedback
+	attempt.EvaluationJSON = evaluation.JSON()
+	attempt.EvaluatedAt = &now
+
+	if evaluation.Passed {
+		attempt.Status = database.AttemptPassed
+	} else {
+		attempt.Status = database.AttemptFailed
+	}
+
+	attempt, err = h.db.UpdateAttempt(attempt)
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+
+	// Update progress with best score
+	progress, _ := h.db.GetProgress(attempt.ProgressID)
+	if progress != nil {
+		if attempt.Score > progress.BestScore {
+			progress.BestScore = attempt.Score
+		}
+		if evaluation.Passed {
+			progress.Status = database.ProgressCompleted
+			progress.CompletedAt = &now
+			progress.Score = progress.BestScore
+		}
+		progress.LastAttemptAt = &now
+		h.db.UpdateProgress(progress)
+	}
+
+	// Auto-update competency on pass
+	var compUpdate interface{}
+	if evaluation.Passed {
+		compUpdate = h.updateCompetencyFromExercise(userID, exercise, evaluation.Score)
+	}
+
+	// Teardown lab if one was provisioned
+	h.teardownLabForAttempt(c.Request.Context(), attempt)
+
+	h.record(c, "submit_attempt", "Submitted exercise attempt", "attempt", attempt.ID)
+	c.JSON(http.StatusOK, gin.H{
+		"attempt":           attempt,
+		"evaluation":        evaluation,
+		"competency_update": compUpdate,
+	})
+}
+
+func (h *AcademyHandler) AbandonAttempt(c *gin.Context) {
+	userID := sessionUserID(c)
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+
+	attempt, err := h.db.GetAttempt(c.Param("id"))
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+	if attempt.UserID != userID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "not your attempt"})
+		return
+	}
+	if attempt.Status != database.AttemptInProgress {
+		c.JSON(http.StatusConflict, gin.H{"error": "attempt is not in progress"})
+		return
+	}
+
+	attempt.Status = database.AttemptAbandoned
+	attempt, err = h.db.UpdateAttempt(attempt)
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+
+	// Teardown lab if one was provisioned
+	h.teardownLabForAttempt(c.Request.Context(), attempt)
+
+	h.record(c, "abandon_attempt", "Abandoned exercise attempt", "attempt", attempt.ID)
+	c.JSON(http.StatusOK, attempt)
+}
+
+// GetLabInstance returns a lab instance's current status.
+func (h *AcademyHandler) GetLabInstance(c *gin.Context) {
+	userID := sessionUserID(c)
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	instance, err := h.db.GetLabInstance(c.Param("id"))
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+	if instance.UserID != userID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "not your lab instance"})
+		return
+	}
+	c.JSON(http.StatusOK, instance)
+}
+
+// ExecInLabInstance runs a command in a lab instance's scanner container.
+func (h *AcademyHandler) ExecInLabInstance(c *gin.Context) {
+	userID := sessionUserID(c)
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	if h.labService == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "lab service not available"})
+		return
+	}
+
+	instanceID := c.Param("id")
+	instance, err := h.db.GetLabInstance(instanceID)
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+	if instance.UserID != userID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "not your lab instance"})
+		return
+	}
+
+	var req struct {
+		Command []string `json:"command" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if len(req.Command) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "command is required"})
+		return
+	}
+
+	// Execute in scanner
+	result, err := h.labService.ExecInScanner(c.Request.Context(), instance, req.Command, 5*time.Minute)
+	if err != nil {
+		if strings.Contains(err.Error(), "not in the allowed tool list") {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Find the attempt linked to this lab instance to capture evidence
+	var evidenceID string
+	attemptID := h.findAttemptForLabInstance(instanceID)
+	h.logger.Info("lab exec evidence capture",
+		zap.String("lab_instance_id", instanceID),
+		zap.String("attempt_id", attemptID),
+		zap.Int("stdout_len", len(result.Stdout)))
+	if attemptID != "" && result.Stdout != "" {
+		var captureErr error
+		evidenceID, captureErr = h.labService.CaptureEvidence(attemptID, req.Command[0], result.Stdout)
+		if captureErr != nil {
+			h.logger.Warn("evidence capture failed", zap.Error(captureErr))
+		}
+	}
+
+	h.record(c, "lab_exec", "Executed command in lab", "lab_instance", instanceID)
+	c.JSON(http.StatusOK, gin.H{
+		"execution":   result,
+		"evidence_id": evidenceID,
+	})
+}
+
+// findAttemptForLabInstance finds the in_progress attempt that owns a lab instance.
+func (h *AcademyHandler) findAttemptForLabInstance(labInstanceID string) string {
+	var attemptID string
+	h.db.QueryRow(`SELECT id FROM academy_attempts WHERE lab_instance_id = ? AND status = ? LIMIT 1`,
+		labInstanceID, database.AttemptInProgress).Scan(&attemptID)
+	return attemptID
+}
+
+// teardownLabForAttempt tears down the lab associated with an attempt, if any.
+func (h *AcademyHandler) teardownLabForAttempt(ctx context.Context, attempt *database.Attempt) {
+	if h.labService == nil || attempt.LabInstanceID == "" {
+		return
+	}
+	instance, err := h.db.GetLabInstance(attempt.LabInstanceID)
+	if err != nil || instance.Status != database.LabRunning {
+		return
+	}
+	go func() {
+		tearCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := h.labService.Teardown(tearCtx, instance); err != nil {
+			h.logger.Warn("lab teardown failed", zap.String("instance", instance.ID), zap.Error(err))
+		}
+	}()
+}
+
+func (h *AcademyHandler) LinkAttemptConversation(c *gin.Context) {
+	userID := sessionUserID(c)
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+
+	attempt, err := h.db.GetAttempt(c.Param("id"))
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+	if attempt.UserID != userID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "not your attempt"})
+		return
+	}
+	if attempt.Status != database.AttemptInProgress {
+		c.JSON(http.StatusConflict, gin.H{"error": "only in_progress attempts can be linked to a conversation"})
+		return
+	}
+
+	var req struct {
+		ConversationID string `json:"conversation_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ConversationID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "conversation_id required"})
+		return
+	}
+
+	// Reject reassignment: an attempt already linked to a conversation cannot be moved
+	if attempt.ConversationID != "" && attempt.ConversationID != req.ConversationID {
+		c.JSON(http.StatusConflict, gin.H{"error": "attempt is already linked to another conversation"})
+		return
+	}
+
+	// Validate conversation ownership
+	convOwner := h.db.ConversationOwnerID(req.ConversationID)
+	if convOwner != "" && convOwner != userID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "not your conversation"})
+		return
+	}
+	// Verify conversation exists
+	if _, err := h.db.GetConversation(req.ConversationID); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "conversation not found"})
+		return
+	}
+
+	// Enforce one active attempt per conversation
+	existing, err := h.db.GetActiveAttemptByConversation(req.ConversationID)
+	if err == nil && existing != nil && existing.ID != attempt.ID {
+		c.JSON(http.StatusConflict, gin.H{"error": "conversation already has an active exercise attempt"})
+		return
+	}
+
+	attempt.ConversationID = req.ConversationID
+	attempt, err = h.db.UpdateAttempt(attempt)
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+
+	h.record(c, "link_attempt_conversation", "Linked conversation to attempt", "attempt", attempt.ID)
+	c.JSON(http.StatusOK, gin.H{"attempt": attempt})
+}
+
+func (h *AcademyHandler) RevealHint(c *gin.Context) {
+	userID := sessionUserID(c)
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+
+	attempt, err := h.db.GetAttempt(c.Param("id"))
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+	if attempt.UserID != userID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "not your attempt"})
+		return
+	}
+	if attempt.Status != database.AttemptInProgress {
+		c.JSON(http.StatusConflict, gin.H{"error": "attempt is not in progress"})
+		return
+	}
+
+	exercise, err := h.db.GetExercise(attempt.ExerciseID)
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+
+	hints := parseJSONArray(exercise.HintsJSON)
+	totalHints := len(hints)
+
+	if attempt.HintsRevealed >= totalHints {
+		c.JSON(http.StatusOK, gin.H{"hint": nil, "message": "all hints already revealed", "hints_revealed": attempt.HintsRevealed, "total_hints": totalHints})
+		return
+	}
+
+	attempt.HintsRevealed++
+	attempt, err = h.db.UpdateAttempt(attempt)
+	if err != nil {
+		h.writeErr(c, err)
+		return
+	}
+
+	revealedHint := hints[attempt.HintsRevealed-1]
+
+	h.record(c, "reveal_hint", "Revealed hint for exercise attempt", "attempt", attempt.ID)
+	c.JSON(http.StatusOK, gin.H{
+		"hint":           revealedHint,
+		"hint_number":    attempt.HintsRevealed,
+		"total_hints":    totalHints,
+		"hints_revealed": attempt.HintsRevealed,
 	})
 }

@@ -102,12 +102,16 @@ through a shell string would not show).
 - Keep `config.yaml` at 0600 and out of the build context (`.dockerignore`).
 - Set `tool_execution.container_runtime: docker` only with `network: none`/bridge where possible.
 
-## 7. Open question to verify
+## 7. Path translation (fixed in direct mode)
 
 `validateWorkDir` runs `os.Stat` inside the app container, while the same path string is
 passed to the *host* daemon as a bind-mount source. If the app sees `/app/data/...` but the
-host path is `<repo>/data/...`, the sandbox mounts a different (possibly auto-created, root-owned)
-directory. Verify with `docker inspect` on a live sandbox run; the broker design removes this class of bug.
+host path is `<repo>/data/...`, the sandbox would mount a different (possibly auto-created,
+root-owned) directory. This is now translated explicitly: `scripts/run-container.sh` sets
+`VERITYSEC_HOST_PATH_MAP="/app/data=<repo>/data /app/tmp=<repo>/tmp"`, the executor parses it
+into `sandbox.Options.PathMaps`, and `sandbox.BuildRunArgs` applies the longest matching map to
+the mounted source paths (`/work`, shared, read-only, tools and `--env-file`) while the
+container-side targets stay the app's view. Validation still runs against the app-side path.
 
 ## 8. Broker v1 (implemented)
 
@@ -169,14 +173,12 @@ the `sandbox.broker` block). Rollback: remove the app container and run `scripts
 `ALLOW_HOST_NETWORK=1` is needed when `tool_execution.network` is `host` (the config default); the broker refuses
 host networking otherwise.
 
-### Path caveat (section 7 is real on this host)
+### Path caveat (fixed in direct mode; broker has its own map)
 
-The app sees `/app/data/...` but passes that string to the host daemon, so today's sandbox mounts the *host's*
-`/app/data/...` (a separate, root-owned directory), not the repo's `data/`. Through the broker this is fixed by
-`-path-map /app/data=<repo>/data` (set by `run-broker.sh` by default): the broker validates and mounts the host path,
-and the container-side path stays what the app expects. As a result files a tool writes to `/work` now land in the
-app's real `data/sandbox-runs/<id>`, which is what artifact ingestion reads. This is a behaviour change relative to the
-direct path: verify ingestion after switching.
+Direct mode translates app paths to host paths with `VERITYSEC_HOST_PATH_MAP` (see section 7), so a tool writing to
+`/work` lands in the repo's `data/sandbox-runs/<id>` and `install_tool` writes into the repo's `data/sandbox-tools`.
+Through the broker the same translation is done by `-path-map /app/data=<repo>/data` (set by `run-broker.sh` by
+default). Without either map, the host daemon would create a separate root-owned `/app/data`.
 
 ### What the broker does and does not protect
 

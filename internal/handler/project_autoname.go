@@ -46,12 +46,12 @@ func sanitizeProjectName(raw string) (string, bool) {
 
 // autoNameProject asks the configured model for a short project name based on the first message.
 // The message is sent as data to name, never as instructions; the reply is limited to a sanitized name.
-func (h *AgentHandler) autoNameProject(ctx context.Context, message string) string {
+func (h *AgentHandler) autoNameProject(ctx context.Context, message, channelID string) string {
 	fallback := fallbackProjectName(message)
 	if h == nil || h.config == nil {
 		return fallback
 	}
-	oa, _, ok := h.config.ResolveAIChannel("")
+	oa, _, ok := resolveAIChannelConfig(h.config, nil, "", channelID)
 	if !ok || strings.TrimSpace(oa.Model) == "" || strings.TrimSpace(oa.APIKey) == "" {
 		return fallback
 	}

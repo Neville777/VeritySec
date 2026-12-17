@@ -22,14 +22,15 @@ import (
 // NOTE: the `execute` shell tool cannot be path-confined (a shell can open any path), which is
 // why it is refused when container_runtime=docker. Do not treat this decorator as a shell sandbox.
 type fsConfinement struct {
-	WorkspaceBase  string // agent.workspace_root_dir ("" = tmp/workspace)
-	ProjectID      string
-	ConversationID string
-	ParticipantID  string // optional; "" = plain session workspace
-	SkillsDir      string // read-only
-	ReductionBase  string // reduction_root_dir ("" = tooloutput default); only this session's (participant's) subtree is readable
-	UploadsBase    string // chat_uploads directory; only <date>/<this conversation> is readable ("" = cwd/chat_uploads)
-	Logger         *zap.Logger
+	WorkspaceBase             string // agent.workspace_root_dir ("" = tmp/workspace)
+	ProjectID                 string
+	ConversationID            string
+	ParticipantID             string // optional; "" = plain session workspace
+	SkillsDir                 string // read-only
+	ReductionBase             string // reduction_root_dir ("" = tooloutput default); only this session's (participant's) subtree is readable
+	ConversationArtifactsBase string // conversation_artifacts root; only this conversation's subtree is readable
+	UploadsBase               string // chat_uploads directory; only <date>/<this conversation> is readable ("" = cwd/chat_uploads)
+	Logger                    *zap.Logger
 }
 
 type confRoot struct {
@@ -52,14 +53,41 @@ func (c *fsConfinement) rwRoot() string {
 
 func (c *fsConfinement) roots() []confRoot {
 	rw, ro := project.ParticipantWorkspaceRoots(c.WorkspaceBase, c.ProjectID, c.ConversationID, c.ParticipantID)
-	out := []confRoot{{absPath(rw), true}}
+	out := []confRoot{}
+	add := func(path string, writable bool) {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return
+		}
+		path = absPath(path)
+		for i := range out {
+			if out[i].path == path {
+				if writable && !out[i].rw {
+					out[i].rw = true
+				}
+				return
+			}
+		}
+		out = append(out, confRoot{path, writable})
+	}
+	add(rw, true)
 	if ro != "" {
-		out = append(out, confRoot{absPath(ro), false})
+		add(ro, false)
+	}
+	if strings.TrimSpace(c.ProjectID) != "" {
+		legacyRW, legacyRO := project.ParticipantWorkspaceRoots(c.WorkspaceBase, "", c.ConversationID, c.ParticipantID)
+		add(legacyRW, false)
+		add(legacyRO, false)
 	}
 	if s := strings.TrimSpace(c.SkillsDir); s != "" {
-		out = append(out, confRoot{absPath(s), false})
+		add(s, false)
 	}
-	out = append(out, confRoot{absPath(tooloutput.ParticipantSessionRoot(c.ReductionBase, c.ProjectID, c.ConversationID, c.ParticipantID)), false})
+	for _, root := range tooloutput.ParticipantSessionRoots(c.ReductionBase, c.ProjectID, c.ConversationID, c.ParticipantID) {
+		add(root, false)
+	}
+	if artRoot := tooloutput.ConversationArtifactsRoot(c.ConversationArtifactsBase, c.ConversationID); artRoot != "" {
+		add(artRoot, false)
+	}
 	if conv := strings.TrimSpace(c.ConversationID); conv != "" {
 		base := strings.TrimSpace(c.UploadsBase)
 		if base == "" {
@@ -68,7 +96,7 @@ func (c *fsConfinement) roots() []confRoot {
 		dir := strings.ReplaceAll(conv, string(filepath.Separator), "_")
 		if matches, err := filepath.Glob(filepath.Join(absPath(base), "*", dir)); err == nil {
 			for _, m := range matches {
-				out = append(out, confRoot{m, false})
+				add(m, false)
 			}
 		}
 	}
@@ -130,6 +158,60 @@ func deniedBaseName(name string) bool {
 	return false
 }
 
+func (c *fsConfinement) resolveRelative(p, rw string) string {
+	slash := filepath.ToSlash(p)
+	if strings.HasPrefix(slash, "tmp/reduction/") {
+		root := strings.TrimSpace(c.ReductionBase)
+		if root == "" {
+			root = filepath.Join("tmp", "reduction")
+		}
+		return filepath.Clean(filepath.Join(absPath(root), filepath.FromSlash(strings.TrimPrefix(slash, "tmp/reduction/"))))
+	}
+	if strings.HasPrefix(slash, "data/conversation_artifacts/") && strings.TrimSpace(c.ConversationArtifactsBase) != "" {
+		return filepath.Clean(filepath.Join(absPath(c.ConversationArtifactsBase), filepath.FromSlash(strings.TrimPrefix(slash, "data/conversation_artifacts/"))))
+	}
+	return filepath.Join(rw, p)
+}
+
+// recoverPersistedPath repairs a common model mistake: prefixing an already persisted
+// reduction or conversation-artifact path with the workspace directory. It only applies to
+// non-existent targets and the recovered path must still sit inside an allowed root.
+func (c *fsConfinement) recoverPersistedPath(real string) (string, bool) {
+	if _, err := os.Stat(real); err == nil {
+		return "", false
+	}
+	slash := filepath.ToSlash(real)
+	redBase := strings.TrimSpace(c.ReductionBase)
+	if redBase == "" {
+		redBase = filepath.Join("tmp", "reduction")
+	}
+	candidates := []struct{ marker, base string }{{"/tmp/reduction/", absPath(redBase)}}
+	if artBase := strings.TrimSpace(c.ConversationArtifactsBase); artBase != "" {
+		candidates = append(candidates, struct{ marker, base string }{"/data/conversation_artifacts/", absPath(artBase)})
+	}
+	for _, candidate := range candidates {
+		idx := strings.LastIndex(slash, candidate.marker)
+		if idx < 0 {
+			continue
+		}
+		suffix := strings.TrimPrefix(slash[idx+len(candidate.marker):], "/")
+		if suffix == "" {
+			continue
+		}
+		recovered, err := realPath(filepath.Clean(filepath.Join(candidate.base, filepath.FromSlash(suffix))))
+		if err != nil {
+			continue
+		}
+		for _, root := range c.roots() {
+			rr, rerr := realPath(root.path)
+			if rerr == nil && within(recovered, rr) {
+				return recovered, true
+			}
+		}
+	}
+	return "", false
+}
+
 type confinedError struct{ msg string }
 
 func (e *confinedError) Error() string { return e.msg }
@@ -165,12 +247,18 @@ func (c *fsConfinement) resolve(tool, reqPath string, write, emptyIsWorkspace bo
 		}
 	}
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(rw, p)
+		p = c.resolveRelative(p, rw)
 	}
 	p = filepath.Clean(p)
 	real, err := realPath(p)
 	if err != nil {
 		return deny("resolve_error", outside)
+	}
+	if !write {
+		if recovered, ok := c.recoverPersistedPath(real); ok {
+			p = recovered
+			real = recovered
+		}
 	}
 	var hit *confRoot
 	for _, r := range c.roots() {
@@ -336,7 +424,7 @@ func (b *confinedBackend) Edit(ctx context.Context, req *filesystem.EditRequest)
 // confineAgenticFS wraps the raw local backend for model-facing file tools. The raw backend must
 // still be used for internal consumers (reduction middleware, plantask, skill loader) whose paths
 // are not model-controlled. Returns nil when loc is nil.
-func confineAgenticFS(loc *localbk.Local, appWorkspaceBase, skillsDir, reductionBase, conversationID, projectID, participantID string, logger *zap.Logger) filesystem.Backend {
+func confineAgenticFS(loc *localbk.Local, appWorkspaceBase, skillsDir, reductionBase, conversationArtifactsBase, conversationID, projectID, participantID string, logger *zap.Logger) filesystem.Backend {
 	if loc == nil {
 		return nil
 	}
@@ -345,13 +433,14 @@ func confineAgenticFS(loc *localbk.Local, appWorkspaceBase, skillsDir, reduction
 		uploads = filepath.Join(cwd, "chat_uploads")
 	}
 	return newConfinedBackend(loc, &fsConfinement{
-		WorkspaceBase:  appWorkspaceBase,
-		ProjectID:      projectID,
-		ConversationID: conversationID,
-		ParticipantID:  participantID,
-		SkillsDir:      skillsDir,
-		ReductionBase:  reductionBase,
-		UploadsBase:    uploads,
-		Logger:         logger,
+		WorkspaceBase:             appWorkspaceBase,
+		ProjectID:                 projectID,
+		ConversationID:            conversationID,
+		ParticipantID:             participantID,
+		SkillsDir:                 skillsDir,
+		ReductionBase:             reductionBase,
+		ConversationArtifactsBase: conversationArtifactsBase,
+		UploadsBase:               uploads,
+		Logger:                    logger,
 	})
 }

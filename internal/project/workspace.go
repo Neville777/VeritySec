@@ -66,6 +66,7 @@ func BuildWorkspaceBlock(absPath string) string {
 - **Do not** use the system `+"`/tmp`"+` or any other global temp directory (files from multiple projects/sessions can collide and leak into each other).
 - Download example: `+"`curl -o '%s/page.html' 'https://target/'`"+`; when running exec, you can set `+"`workdir`"+` to this directory.
 - Before reading a downloaded artifact or temporary analysis file, search **scoped to this directory** with glob/grep/read_file; do not search `+"`/tmp`"+` blindly.
+- Tool output and conversation snapshots may be persisted outside the workspace. When a `+"`<persisted-output>`"+` notice or snapshot path prints an absolute path, pass that exact path to read_file/glob/grep; do not prepend the workspace directory to an absolute path.
 - When the user asks about the "current directory", "project root directory", or the app's own files, interpret this in terms of the service process's current working directory; do not mistake an empty session working directory for the project root.`, absPath, absPath)
 }
 
@@ -89,5 +90,6 @@ func BuildParticipantWorkspaceBlock(privateAbs, sharedAbs string) string {
 - **Do not** use the system `+"`/tmp`"+` or any other global temp directory (files from multiple projects/sessions can collide and leak into each other).
 - Download example: `+"`curl -o '%s/page.html' 'https://target/'`"+`; when running exec, you can set `+"`workdir`"+` to this directory.
 - Before reading a downloaded artifact or temporary analysis file, search **scoped to your private workspace** with glob/grep/read_file; do not search `+"`/tmp`"+` blindly.
+- Tool output and conversation snapshots may be persisted outside the workspace. When a `+"`<persisted-output>`"+` notice or snapshot path prints an absolute path, pass that exact path to read_file/glob/grep; do not prepend the workspace directory to an absolute path.
 - When the user asks about the "current directory", "project root directory", or the app's own files, interpret this in terms of the service process's current working directory; do not mistake an empty session working directory for the project root.`, privateAbs, sharedAbs, privateAbs)
 }

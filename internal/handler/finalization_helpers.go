@@ -160,6 +160,9 @@ func finalizationBlockedMessage(d agentfinalizer.Decision) string {
 	if (d.CompletionReason == "workflow_rejected" || d.Status == agentfinalizer.StatusRefused) && strings.TrimSpace(d.FinalText) != "" {
 		return d.FinalText
 	}
+	if d.Status == agentfinalizer.StatusInfrastructureUnavailable && strings.TrimSpace(d.FinalText) != "" {
+		return d.FinalText
+	}
 	parts := []string{"The task has not yet met the final reply conditions; no success conclusion is generated for now."}
 	if d.CompletionReason != "" {
 		parts = append(parts, "reason: "+d.CompletionReason)

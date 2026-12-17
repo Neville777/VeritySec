@@ -28,6 +28,10 @@ BROKER="${BROKER:-0}"
 BROKER_DIR="${BROKER_DIR:-$ROOT/.broker}"
 SOCK_ARGS=(--group-add "$(stat -c %g "$DOCKER_SOCK")" -v "$DOCKER_SOCK:/var/run/docker.sock")
 CONFIG_SRC="$ROOT/config.yaml"
+# The app persists settings (including the storage cleanup policy) by writing
+# config.yaml, so the direct-mode mount must stay read-write. The broker-derived
+# copy is regenerated from config.yaml on every start, so it stays read-only.
+CONFIG_MOUNT="${CONFIG_SRC}:/app/config.yaml:rw"
 BROKER_ARGS=()
 if [ "$BROKER" = "1" ]; then
   # No docker.sock, no docker group: the app can only ask the broker to run allowlisted sandbox containers.
@@ -43,6 +47,7 @@ if [ "$BROKER" = "1" ]; then
   fi
   umask 077
   CONFIG_SRC="$BROKER_DIR/config.broker.yaml"
+  CONFIG_MOUNT="${CONFIG_SRC}:/app/config.yaml:ro"
   { cat "$ROOT/config.yaml"; printf '\n# appended by run-container.sh BROKER=1\nsandbox:\n  broker:\n    enabled: true\n    socket: /run/veritysec-broker/broker.sock\n    token_file: /run/secrets/veritysec-broker-token\n    fallback_to_direct: false\n'; } > "$CONFIG_SRC"
   BROKER_ARGS=(-v "$BROKER_DIR/run:/run/veritysec-broker:ro" -v "$BROKER_DIR/token:/run/secrets/veritysec-broker-token:ro")
 fi
@@ -56,8 +61,15 @@ fi
 # NOTE: SILK_API_KEY was set via `docker run -e` on the current container; supply it
 # through an env file (chmod 600) instead of the command line:
 #   EXTRA_ENV_FILE=/path/to/veritysec.env  (contains SILK_API_KEY=...)
+# If EXTRA_ENV_FILE is unset, $ROOT/.env.veritysec is used automatically when present.
 ENV_FILE_ARGS=()
-[ -n "${EXTRA_ENV_FILE:-}" ] && ENV_FILE_ARGS=(--env-file "$EXTRA_ENV_FILE")
+if [ -z "${EXTRA_ENV_FILE:-}" ] && [ -f "$ROOT/.env.veritysec" ]; then
+  EXTRA_ENV_FILE="$ROOT/.env.veritysec"
+fi
+if [ -n "${EXTRA_ENV_FILE:-}" ]; then
+  [ -r "$EXTRA_ENV_FILE" ] || { echo "EXTRA_ENV_FILE not readable: $EXTRA_ENV_FILE" >&2; exit 1; }
+  ENV_FILE_ARGS=(--env-file "$EXTRA_ENV_FILE")
+fi
 
 exec docker run -d \
   --name "$NAME" \
@@ -67,6 +79,7 @@ exec docker run -d \
   ${BROKER_ARGS[@]+"${BROKER_ARGS[@]}"} \
   -p "${BIND}:${PORT}:8765" \
   -e TLS_ENABLED=false -e GIN_MODE=release -e HOST=0.0.0.0 -e PORT=8765 \
+  -e "VERITYSEC_HOST_PATH_MAP=/app/data=$ROOT/data /app/tmp=$ROOT/tmp" \
   "${ENV_FILE_ARGS[@]}" \
   -v "$ROOT/agents:/app/agents" \
   -v "$ROOT/chat_uploads:/app/chat_uploads" \
@@ -74,5 +87,5 @@ exec docker run -d \
   -v "$ROOT/data:/app/data" \
   -v "$ROOT/log:/app/log" \
   -v "$ROOT/skills:/app/skills" \
-  -v "$CONFIG_SRC:/app/config.yaml:ro" \
+  -v "$CONFIG_MOUNT" \
   "$IMAGE" ./veritysec --http

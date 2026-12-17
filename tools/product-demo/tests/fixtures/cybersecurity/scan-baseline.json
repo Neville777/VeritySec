@@ -1,0 +1,66 @@
+{
+  "scan_id": "scan_2026_q3",
+  "scan_type": "tcp_syn",
+  "scanner": "nmap",
+  "scanner_version": "7.94",
+  "target_scope": {
+    "networks": ["192.168.1.0/24"],
+    "port_range": "1-65535",
+    "exclusions": []
+  },
+  "performed_at": "2026-09-15T08:00:00Z",
+  "completed_at": "2026-09-15T08:14:32Z",
+  "hosts": [
+    {
+      "address": "192.168.1.10",
+      "hostname": "web-server-01",
+      "status": "up",
+      "ports": [
+        { "port": 80, "protocol": "tcp", "state": "open", "service": { "name": "http", "product": "nginx", "version": "1.24.0" } },
+        { "port": 443, "protocol": "tcp", "state": "open", "service": { "name": "https", "product": "nginx", "version": "1.24.0" } }
+      ]
+    },
+    {
+      "address": "192.168.1.20",
+      "hostname": "app-server-01",
+      "status": "up",
+      "ports": [
+        { "port": 22, "protocol": "tcp", "state": "open", "service": { "name": "ssh", "product": "OpenSSH", "version": "9.3" } },
+        { "port": 8080, "protocol": "tcp", "state": "open", "service": { "name": "http", "product": "tomcat", "version": "10.1.4" } },
+        { "port": 8443, "protocol": "tcp", "state": "open", "service": { "name": "https", "product": "tomcat", "version": "10.1.4" } }
+      ]
+    },
+    {
+      "address": "192.168.1.30",
+      "hostname": "db-server-01",
+      "status": "up",
+      "ports": [
+        { "port": 22, "protocol": "tcp", "state": "open", "service": { "name": "ssh", "product": "OpenSSH", "version": "9.3" } },
+        { "port": 3306, "protocol": "tcp", "state": "open", "service": { "name": "mysql", "product": "MySQL", "version": "8.0.33" } }
+      ]
+    },
+    {
+      "address": "192.168.1.40",
+      "hostname": "cache-server-01",
+      "status": "up",
+      "ports": [
+        { "port": 22, "protocol": "tcp", "state": "open", "service": { "name": "ssh", "product": "OpenSSH", "version": "9.3" } },
+        { "port": 6379, "protocol": "tcp", "state": "open", "service": { "name": "redis", "product": "Redis", "version": "7.2.1" } }
+      ]
+    },
+    {
+      "address": "192.168.1.50",
+      "hostname": "monitoring-01",
+      "status": "up",
+      "ports": [
+        { "port": 22, "protocol": "tcp", "state": "open", "service": { "name": "ssh", "product": "OpenSSH", "version": "9.3" } },
+        { "port": 9090, "protocol": "tcp", "state": "open", "service": { "name": "prometheus", "product": "Prometheus", "version": "2.47.0" } }
+      ]
+    }
+  ],
+  "summary": {
+    "hosts_up": 5,
+    "hosts_down": 251,
+    "total_open_ports": 11
+  }
+}

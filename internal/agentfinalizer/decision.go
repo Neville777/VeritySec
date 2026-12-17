@@ -15,17 +15,23 @@ const (
 	StatusFailed       = "failed"
 	StatusCancelled    = "cancelled"
 	StatusAwaitingHITL = "awaiting_hitl"
+	// StatusInfrastructureUnavailable means the run was stopped by the execution-runtime circuit breaker.
+	StatusInfrastructureUnavailable = "infrastructure_unavailable"
+	// StatusIterationLimitReached means the run hit its hard iteration ceiling and returned a partial report.
+	StatusIterationLimitReached = "iteration_limit_reached"
 	// StatusRefused: the provider refused the turn on policy grounds (typed refusal). It is never a verified answer.
 	StatusRefused = "refused"
 
-	ReasonVerified        = "verified"
-	ReasonPendingTools    = "pending_tool_executions"
-	ReasonEmptyResponse   = "empty_response"
-	ReasonAwaitingHITL    = "awaiting_hitl"
-	ReasonFailed          = "failed"
-	ReasonCancelled       = "cancelled"
-	ReasonMissingEvidence = "missing_execution_evidence"
-	ReasonAnnouncedWork   = "announced_work_not_done"
+	ReasonVerified                  = "verified"
+	ReasonPendingTools              = "pending_tool_executions"
+	ReasonEmptyResponse             = "empty_response"
+	ReasonAwaitingHITL              = "awaiting_hitl"
+	ReasonFailed                    = "failed"
+	ReasonCancelled                 = "cancelled"
+	ReasonMissingEvidence           = "missing_execution_evidence"
+	ReasonAnnouncedWork             = "announced_work_not_done"
+	ReasonInfrastructureUnavailable = "infrastructure_unavailable"
+	ReasonIterationLimitReached     = "iteration_limit_reached"
 	// ReasonProviderPolicyRefusal: the provider ended the turn with a policy refusal.
 	ReasonProviderPolicyRefusal = "provider_policy_refusal"
 )
@@ -91,6 +97,10 @@ func (d Decision) CompletionStatus() string {
 		return CompletionRefused
 	case StatusFailed:
 		return CompletionFailed
+	case StatusInfrastructureUnavailable:
+		return CompletionFailed
+	case StatusIterationLimitReached:
+		return CompletionIncomplete
 	case StatusCancelled:
 		return CompletionCancelled
 	}
@@ -119,6 +129,25 @@ func FromRunResult(db *database.DB, result *multiagent.RunResult, in Input) Deci
 		}
 		if len(in.MCPExecutionIDs) == 0 {
 			in.MCPExecutionIDs = result.MCPExecutionIDs
+		}
+		// Carry only terminal runtime outcomes through finalization. Finalization writes
+		// completed/in_progress back into result.Status, so those values must not be
+		// mistaken for run outcomes on a subsequent finalization pass.
+		if result.Status == multiagent.RunStatusInfrastructureUnavailable {
+			if strings.TrimSpace(in.Status) == "" {
+				in.Status = StatusInfrastructureUnavailable
+			}
+			if strings.TrimSpace(in.CompletionReason) == "" {
+				in.CompletionReason = ReasonInfrastructureUnavailable
+			}
+		}
+		if result.Status == multiagent.RunStatusIterationLimitReached {
+			if strings.TrimSpace(in.Status) == "" {
+				in.Status = StatusIterationLimitReached
+			}
+			if strings.TrimSpace(in.CompletionReason) == "" {
+				in.CompletionReason = ReasonIterationLimitReached
+			}
 		}
 	}
 	d := Decide(db, in)
@@ -173,11 +202,29 @@ func Decide(db *database.DB, in Input) Decision {
 		d.MissingChecks = append(d.MissingChecks, "workflow is awaiting HITL approval")
 		return d
 	}
+	if status == StatusInfrastructureUnavailable || reason == ReasonInfrastructureUnavailable {
+		d.Status = StatusInfrastructureUnavailable
+		d.CompletionReason = ReasonInfrastructureUnavailable
+		d.Finalizable = false
+		d.Finalized = false
+		d.EvidenceVerified = false
+		d.MissingChecks = append(d.MissingChecks, "tool infrastructure is unavailable; the run was stopped without retrying")
+		return d
+	}
 	if isEmptyCandidate(text) {
 		d.Status = StatusBlocked
 		d.CompletionReason = ReasonEmptyResponse
 		d.EvidenceVerified = false
 		d.MissingChecks = append(d.MissingChecks, "assistant final text is empty or only an empty-response placeholder")
+		return d
+	}
+	if status == StatusIterationLimitReached || reason == ReasonIterationLimitReached {
+		d.Status = StatusIterationLimitReached
+		d.CompletionReason = ReasonIterationLimitReached
+		d.Finalizable = true
+		d.Finalized = true
+		d.EvidenceVerified = false
+		d.MissingChecks = append(d.MissingChecks, "iteration limit reached; partial report returned")
 		return d
 	}
 	switch status {

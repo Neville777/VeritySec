@@ -49,7 +49,7 @@ func (s *EinoStreamingShell) ExecuteStreaming(ctx context.Context, input *filesy
 		return nil, fmt.Errorf("command is required")
 	}
 	if hostExecRefusedInDocker.Load() {
-		return nil, fmt.Errorf("not available while container_runtime is docker: execute")
+		return nil, fmt.Errorf("%s\nnot available while container_runtime is docker: execute", InfrastructureFailureMarker)
 	}
 
 	sr, w := schema.Pipe[*filesystem.ExecuteResponse](100)

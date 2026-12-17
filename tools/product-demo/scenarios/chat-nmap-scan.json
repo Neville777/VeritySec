@@ -1,0 +1,176 @@
+{
+  "id": "chat-nmap-scan",
+  "title": "VeritySec AI Chat — Live Nmap Scan",
+  "objective": "Demonstrate the AI chat running a real nmap scan with visible reasoning",
+  "audience": "Security professionals evaluating AI-assisted assessment tools",
+  "engagement_id": "194bde36-6991-4509-869a-5874e80759ff",
+  "viewport": { "width": 1920, "height": 1080 },
+  "colorScheme": "dark",
+  "tracking": {
+    "redact": ["neville-software-developer"],
+    "elements": {
+      "chat-input": "#chat-input",
+      "chat-messages": ".chat-messages-container",
+      "chat-content-area": ".chat-container .chat-main, .chat-container .chat-content",
+      "last-ai-message": ".chat-messages-container .message-row.assistant:last-child",
+      "last-ai-bubble": ".chat-messages-container .message-row.assistant:last-child .message-bubble",
+      "results-table": ".chat-messages-container table",
+      "progress-container": ".message-progress-container:last-child",
+      "reasoning-panel": ".reasoning-container",
+      "main-sidebar": "#main-sidebar",
+      "conversation-sidebar": "#conversation-sidebar"
+    },
+    "captureInterval": 1500
+  },
+  "scenes": [
+    {
+      "id": "login",
+      "actions": [
+        { "type": "login" },
+        { "type": "pause", "duration": 2000 }
+      ]
+    },
+    {
+      "id": "open-chat",
+      "actions": [
+        { "type": "switchPage", "page": "chat", "wait": 2500 },
+        { "type": "eval", "code": "(() => { const s = document.getElementById('main-sidebar'); if (s && !s.classList.contains('collapsed')) { s.classList.add('collapsed'); localStorage.setItem('sidebarCollapsed', 'true'); } })()", "wait": 500 },
+        { "type": "eval", "code": "(() => { const s = document.getElementById('conversation-sidebar'); if (s && !s.classList.contains('collapsed')) { s.classList.add('collapsed'); localStorage.setItem('conversationSidebarCollapsed', 'true'); } })()", "wait": 1000 }
+      ]
+    },
+    {
+      "id": "type-prompt",
+      "actions": [
+        { "type": "click", "selector": "#chat-input", "wait": 500 },
+        { "type": "typeText", "selector": "#chat-input", "text": "Run an nmap service version scan against localhost and show me what services are running", "delay": 35 },
+        { "type": "pause", "duration": 1500 }
+      ]
+    },
+    {
+      "id": "send-message",
+      "actions": [
+        { "type": "click", "selector": "#chat-send-btn", "wait": 2000 },
+        {
+          "type": "eval",
+          "code": "(() => { const c = document.querySelector('.chat-messages-container') || document.querySelector('.chat-scroll-container') || document.querySelector('#chat-messages'); if (!c) return; window.__demoAutoScroll = new MutationObserver(() => { c.scrollTop = c.scrollHeight; }); window.__demoAutoScroll.observe(c, { childList: true, subtree: true, characterData: true }); c.scrollTop = c.scrollHeight; })()",
+          "wait": 1000
+        }
+      ]
+    },
+    {
+      "id": "open-reasoning",
+      "actions": [
+        { "type": "click", "selector": "#conversation-reasoning-toggle", "wait": 2000 },
+        { "type": "pause", "duration": 5000 }
+      ]
+    },
+    {
+      "id": "wait-for-scan",
+      "actions": [
+        { "type": "waitForText", "text": "open TCP ports", "timeout": 240000 },
+        { "type": "pause", "duration": 3000 }
+      ]
+    },
+    {
+      "id": "close-reasoning",
+      "actions": [
+        { "type": "click", "selector": "#conversation-reasoning-toggle", "wait": 1000 },
+        { "type": "pause", "duration": 1000 }
+      ]
+    },
+    {
+      "id": "stop-autoscroll",
+      "actions": [
+        {
+          "type": "eval",
+          "code": "if (window.__demoAutoScroll) { window.__demoAutoScroll.disconnect(); delete window.__demoAutoScroll; }",
+          "wait": 500
+        }
+      ]
+    },
+    {
+      "id": "scroll-to-results",
+      "actions": [
+        {
+          "type": "eval",
+          "code": "(() => { const c = document.querySelector('.chat-messages-container') || document.querySelector('.chat-scroll-container') || document.querySelector('#chat-messages'); if (c) c.scrollTop = c.scrollHeight; })()",
+          "wait": 2000
+        },
+        { "type": "pause", "duration": 3000 }
+      ]
+    },
+    {
+      "id": "scroll-up-to-table",
+      "actions": [
+        {
+          "type": "eval",
+          "code": "(() => { const tbl = document.querySelector('.chat-messages-container table, .chat-scroll-container table, #chat-messages table'); if (tbl) tbl.scrollIntoView({ behavior: 'smooth', block: 'start' }); })()",
+          "wait": 2000
+        },
+        { "type": "pause", "duration": 4000 }
+      ]
+    },
+    {
+      "id": "scroll-down-past-table",
+      "actions": [
+        {
+          "type": "eval",
+          "code": "(() => { const c = document.querySelector('.chat-messages-container') || document.querySelector('.chat-scroll-container') || document.querySelector('#chat-messages'); if (c) c.scrollBy({ top: 600, behavior: 'smooth' }); })()",
+          "wait": 2000
+        },
+        { "type": "pause", "duration": 3000 }
+      ]
+    },
+    {
+      "id": "scroll-to-top",
+      "actions": [
+        {
+          "type": "eval",
+          "code": "(() => { var c = document.querySelector('.chat-messages-container') || document.querySelector('.chat-scroll-container'); if (c) c.scrollTop = 0; })()",
+          "wait": 1500
+        },
+        { "type": "pause", "duration": 2000 }
+      ]
+    },
+    {
+      "id": "open-environment",
+      "actions": [
+        {
+          "type": "eval",
+          "code": "(() => { var p = document.getElementById('environment-panel'); if (p) { p.style.display = 'flex'; p.classList.add('is-open'); var shell = document.querySelector('.chat-container'); if (shell) shell.classList.add('environment-open'); } if (typeof refreshEnvironmentPanel === 'function') refreshEnvironmentPanel(); else if (typeof toggleEnvironmentPanel === 'function') toggleEnvironmentPanel(true); })()",
+          "wait": 3000
+        },
+        { "type": "pause", "duration": 6000 }
+      ]
+    },
+    {
+      "id": "close-environment",
+      "actions": [
+        {
+          "type": "eval",
+          "code": "toggleEnvironmentPanel(false)",
+          "wait": 1500
+        }
+      ]
+    },
+    {
+      "id": "expand-worklog",
+      "actions": [
+        { "type": "click", "selector": ".progress-toggle, .work-log-toggle, [data-action='toggle-worklog']", "wait": 1500 },
+        { "type": "pause", "duration": 3000 }
+      ]
+    },
+    {
+      "id": "final-view",
+      "actions": [
+        {
+          "type": "eval",
+          "code": "(() => { const c = document.querySelector('.chat-messages-container') || document.querySelector('.chat-scroll-container') || document.querySelector('#chat-messages'); if (c) c.scrollTop = c.scrollHeight; })()",
+          "wait": 2000
+        },
+        { "type": "pause", "duration": 4000 }
+      ],
+      "hold": 2000
+    }
+  ]
+}

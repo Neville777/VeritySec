@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClaimCheck</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+:root {
+  --bg: #fafaf9;
+  --fg: #1c1917;
+  --muted: #78716c;
+  --surface: #ffffff;
+  --border: #e7e5e4;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #dbeafe;
+  --supported: #16a34a;
+  --supported-bg: #f0fdf4;
+  --unsupported: #dc2626;
+  --unsupported-bg: #fef2f2;
+  --indeterminate: #d97706;
+  --indeterminate-bg: #fffbeb;
+  --code-bg: #f5f5f4;
+  --input-bg: #ffffff;
+  --shadow: 0 1px 3px rgba(0,0,0,0.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0c0a09; --fg: #e7e5e4; --muted: #a8a29e;
+    --surface: #1c1917; --border: #292524;
+    --accent: #60a5fa; --accent-hover: #93bbfd; --accent-soft: #1e3a5f;
+    --supported: #4ade80; --supported-bg: #052e16;
+    --unsupported: #f87171; --unsupported-bg: #450a0a;
+    --indeterminate: #fbbf24; --indeterminate-bg: #422006;
+    --code-bg: #1c1917; --input-bg: #292524;
+    --shadow: 0 1px 3px rgba(0,0,0,0.3);
+    color-scheme: dark;
+  }
+}
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font-family: 'Inter', system-ui, sans-serif; font-size: 14px; line-height: 1.6;
+}
+h1,h2,h3 { font-family: 'Space Grotesk', system-ui, sans-serif; margin: 0; }
+
+.app { display: flex; flex-direction: column; min-height: 100vh; }
+.header {
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 1rem;
+}
+.header h1 { font-size: 1.1rem; font-weight: 700; }
+.header .status { margin-left: auto; font-size: 0.75rem; display: flex; align-items: center; gap: 0.4rem; }
+.header .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.header .dot.ok { background: var(--supported); }
+
+.main { flex: 1; display: flex; gap: 0; }
+@media (max-width: 800px) { .main { flex-direction: column; } }
+
+.panel { flex: 1; padding: 1.5rem; overflow-y: auto; min-width: 0; }
+.panel--input { max-width: 480px; border-right: 1px solid var(--border); }
+@media (max-width: 800px) { .panel--input { max-width: none; border-right: none; border-bottom: 1px solid var(--border); } }
+
+.section { margin-bottom: 1.5rem; }
+.section-title { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; margin-bottom: 0.5rem; }
+
+label { display: block; font-size: 0.8rem; font-weight: 500; margin-bottom: 0.25rem; }
+input, textarea, select {
+  width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--input-bg); color: var(--fg);
+  font-family: inherit; font-size: 0.875rem; transition: border-color 0.15s;
+}
+input:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); }
+textarea { resize: vertical; min-height: 80px; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.8rem; }
+
+.field { margin-bottom: 0.75rem; }
+.field-row { display: flex; gap: 0.75rem; }
+.field-row .field { flex: 1; min-width: 0; }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  padding: 0.5rem 1.25rem; border: none; border-radius: 6px;
+  font-family: inherit; font-size: 0.875rem; font-weight: 600;
+  cursor: pointer; transition: background 0.15s;
+}
+.btn--primary { background: var(--accent); color: #fff; }
+.btn--primary:hover { background: var(--accent-hover); }
+.btn--primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn--outline { background: transparent; border: 1px solid var(--border); color: var(--fg); }
+.btn--outline:hover { background: var(--surface); }
+.btn--sm { padding: 0.3rem 0.75rem; font-size: 0.75rem; }
+
+.verdict-badge {
+  display: inline-block; padding: 0.2em 0.75em; border-radius: 100px;
+  font-weight: 700; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em;
+}
+.verdict-badge--supported { background: var(--supported-bg); color: var(--supported); }
+.verdict-badge--unsupported { background: var(--unsupported-bg); color: var(--unsupported); }
+.verdict-badge--indeterminate { background: var(--indeterminate-bg); color: var(--indeterminate); }
+
+.result-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 1.25rem; margin-bottom: 1rem; box-shadow: var(--shadow);
+}
+.result-card h3 { font-size: 0.95rem; margin-bottom: 0.5rem; display: flex; align-items: center; gap: 0.5rem; }
+.result-meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 0.75rem; }
+.result-reason { font-size: 0.875rem; margin-bottom: 0.75rem; padding: 0.75rem; background: var(--code-bg); border-radius: 6px; }
+.result-explain { font-size: 0.8rem; white-space: pre-wrap; font-family: 'SF Mono', 'Fira Code', monospace; padding: 0.75rem; background: var(--code-bg); border-radius: 6px; max-height: 300px; overflow-y: auto; }
+
+.evidence-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.evidence-table th { text-align: left; padding: 0.4rem; border-bottom: 2px solid var(--border); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.evidence-table td { padding: 0.4rem; border-bottom: 1px solid var(--border); }
+.evidence-table .issue { color: var(--unsupported); }
+.evidence-table .ok { color: var(--supported); }
+
+.empty-state { text-align: center; padding: 3rem 1rem; color: var(--muted); }
+.empty-state h3 { font-size: 1rem; margin-bottom: 0.5rem; color: var(--fg); }
+
+.tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); margin-bottom: 1rem; }
+.tab {
+  padding: 0.5rem 1rem; font-size: 0.8rem; font-weight: 500; cursor: pointer;
+  border: none; background: none; color: var(--muted); border-bottom: 2px solid transparent;
+  font-family: inherit;
+}
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+.templates { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+
+.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(255,255,255,0.3); border-top-color: #fff; border-radius: 50%; animation: spin 0.6s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.toast {
+  position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%);
+  background: var(--fg); color: var(--bg); padding: 0.5rem 1.25rem;
+  border-radius: 8px; font-size: 0.8rem; font-weight: 500;
+  opacity: 0; transition: opacity 0.3s; pointer-events: none; z-index: 100;
+}
+.toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="header">
+    <h1>ClaimCheck</h1>
+    <div class="status">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">Connecting...</span>
+    </div>
+  </header>
+
+  <div class="main">
+    <div class="panel panel--input">
+      <div class="section">
+        <div class="section-title">Quick start</div>
+        <div class="templates">
+          <button class="btn btn--outline btn--sm" onclick="loadTemplate('supported')">Supported example</button>
+          <button class="btn btn--outline btn--sm" onclick="loadTemplate('unsupported')">Unsupported example</button>
+          <button class="btn btn--outline btn--sm" onclick="loadTemplate('indeterminate')">Indeterminate example</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Claim</div>
+        <div class="field">
+          <label for="claimId">Claim ID</label>
+          <input type="text" id="claimId" placeholder="claim_001">
+        </div>
+        <div class="field">
+          <label for="claimText">Statement</label>
+          <input type="text" id="claimText" placeholder="Open services decreased by 18%">
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="claimMetric">Metric</label>
+            <select id="claimMetric">
+              <option value="open_tcp_ports">open_tcp_ports</option>
+              <option value="open_services">open_services</option>
+              <option value="exposed_hosts">exposed_hosts</option>
+              <option value="vulnerability_count">vulnerability_count</option>
+              <option value="substantive_evidence_count">substantive_evidence_count</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="claimAggregation">Aggregation</label>
+            <select id="claimAggregation">
+              <option value="all_required">all_required</option>
+              <option value="any_sufficient">any_sufficient</option>
+              <option value="majority">majority</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Assessment</div>
+        <div class="field-row">
+          <div class="field">
+            <label for="assessOutcome">Outcome</label>
+            <select id="assessOutcome">
+              <option value="supported">supported</option>
+              <option value="unsupported">unsupported</option>
+              <option value="indeterminate">indeterminate</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="assessReasonCode">Reason code</label>
+            <input type="text" id="assessReasonCode" placeholder="metric_change_confirmed">
+          </div>
+        </div>
+        <div class="field">
+          <label for="assessReason">Reason</label>
+          <input type="text" id="assessReason" placeholder="Actual change -18.2% is within tolerance">
+        </div>
+        <div class="field">
+          <label for="assessDetails">Details (JSON)</label>
+          <textarea id="assessDetails" rows="4" placeholder='{"baseline_value": 33, "current_value": 27}'></textarea>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Evidence items</div>
+        <div class="field">
+          <label for="evidenceItems">Evidence JSON array</label>
+          <textarea id="evidenceItems" rows="5" placeholder='[{"evidence_id": "ev_1", "source_recording_id": "nmap_scan", "captured_at": "2026-12-16T00:00:00Z", "sufficiency": "sufficient"}]'></textarea>
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 0.75rem;">
+        <button class="btn btn--primary" id="submitBtn" onclick="submitClaim()">
+          Adjudicate
+        </button>
+        <button class="btn btn--outline" onclick="inspectEvidence()">
+          Inspect evidence
+        </button>
+      </div>
+    </div>
+
+    <div class="panel panel--results">
+      <div class="tabs">
+        <button class="tab active" data-tab="results" onclick="switchTab('results')">Results</button>
+        <button class="tab" data-tab="history" onclick="switchTab('history')">History</button>
+      </div>
+
+      <div id="tab-results">
+        <div class="empty-state" id="emptyState">
+          <h3>No results yet</h3>
+          <p>Submit a claim to see the adjudication outcome, explanation, and evidence provenance.</p>
+        </div>
+        <div id="resultsContainer"></div>
+      </div>
+
+      <div id="tab-history" hidden>
+        <div id="historyContainer">
+          <div class="empty-state">
+            <h3>No history</h3>
+            <p>Adjudication results will appear here as you submit claims.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const API = '';
+let history = [];
+
+async function checkHealth() {
+  try {
+    const r = await fetch(API + '/v1/health');
+    const d = await r.json();
+    document.getElementById('statusDot').className = 'dot ok';
+    document.getElementById('statusText').textContent = 'API v' + d.version;
+  } catch {
+    document.getElementById('statusDot').className = 'dot';
+    document.getElementById('statusText').textContent = 'Disconnected';
+  }
+}
+checkHealth();
+setInterval(checkHealth, 30000);
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  document.getElementById('tab-results').hidden = name !== 'results';
+  document.getElementById('tab-history').hidden = name !== 'history';
+}
+
+function verdictClass(outcome) {
+  if (outcome === 'supported') return 'verdict-badge--supported';
+  if (outcome === 'unsupported') return 'verdict-badge--unsupported';
+  return 'verdict-badge--indeterminate';
+}
+
+const TEMPLATES = {
+  supported: {
+    claimId: 'claim_port_reduction',
+    claimText: 'Open TCP ports decreased by 18% after remediation',
+    assessOutcome: 'supported',
+    assessReasonCode: 'metric_change_confirmed',
+    assessReason: 'Actual change -18.2% is within ±1% tolerance of claimed -18%',
+    assessDetails: JSON.stringify({ metric: 'open_tcp_ports', baseline_value: 33, current_value: 27, actual_change_percent: -18.18, expected_change_percent: -18, within_tolerance: true }, null, 2),
+    evidenceItems: JSON.stringify([
+      { evidence_id: 'ev_baseline_scan', source_recording_id: 'nmap_baseline_2026Q3', captured_at: '2026-09-01T10:00:00Z', sufficiency: 'sufficient', role: 'primary' },
+      { evidence_id: 'ev_current_scan', source_recording_id: 'nmap_current_2026Q4', captured_at: '2026-12-01T10:00:00Z', sufficiency: 'sufficient', role: 'primary' }
+    ], null, 2),
+  },
+  unsupported: {
+    claimId: 'claim_vuln_reduction',
+    claimText: 'Vulnerabilities reduced by 50% in Q4',
+    assessOutcome: 'unsupported',
+    assessReasonCode: 'metric_change_mismatch',
+    assessReason: 'Actual change +10% contradicts claimed -50%',
+    assessDetails: JSON.stringify({ metric: 'vulnerability_count', baseline_value: 20, current_value: 22, actual_change_percent: 10, expected_change_percent: -50, within_tolerance: false }, null, 2),
+    evidenceItems: JSON.stringify([
+      { evidence_id: 'ev_vuln_baseline', source_recording_id: 'nikto_scan_q3', captured_at: '2026-09-15T14:00:00Z', sufficiency: 'sufficient', role: 'primary' },
+      { evidence_id: 'ev_vuln_current', source_recording_id: 'nikto_scan_q4', captured_at: '2026-12-15T14:00:00Z', sufficiency: 'sufficient', role: 'primary' }
+    ], null, 2),
+  },
+  indeterminate: {
+    claimId: 'claim_attack_surface',
+    claimText: 'Attack surface expanded by 25%',
+    assessOutcome: 'indeterminate',
+    assessReasonCode: 'measurement_not_established',
+    assessReason: 'Scan data incomplete — cannot measure attack surface',
+    assessDetails: JSON.stringify({ metric: 'exposed_hosts', reason: 'Partial scan data, coverage unknown' }, null, 2),
+    evidenceItems: JSON.stringify([
+      { evidence_id: 'ev_partial_scan', source_recording_id: 'partial_nmap', captured_at: '2026-12-10T08:00:00Z', sufficiency: 'insufficient', role: 'primary' }
+    ], null, 2),
+  },
+};
+
+function loadTemplate(name) {
+  const t = TEMPLATES[name];
+  document.getElementById('claimId').value = t.claimId;
+  document.getElementById('claimText').value = t.claimText;
+  document.getElementById('assessOutcome').value = t.assessOutcome;
+  document.getElementById('assessReasonCode').value = t.assessReasonCode;
+  document.getElementById('assessReason').value = t.assessReason;
+  document.getElementById('assessDetails').value = t.assessDetails;
+  document.getElementById('evidenceItems').value = t.evidenceItems;
+  showToast('Loaded ' + name + ' template');
+}
+
+function buildClaim() {
+  return {
+    claim_id: document.getElementById('claimId').value || 'claim_' + Date.now(),
+    type: 'metric_comparison',
+    text: document.getElementById('claimText').value || 'Unnamed claim',
+    validity: {
+      scope: 'current_state',
+      freshness_required: false,
+      temporal_comparison: { concurrency_tolerance_seconds: 86400 },
+    },
+    adjudication: { evidence_aggregation: document.getElementById('claimAggregation').value },
+  };
+}
+
+function buildAssessment(claimId) {
+  let details = {};
+  try { details = JSON.parse(document.getElementById('assessDetails').value || '{}'); } catch {}
+  let evidence = [];
+  try { evidence = JSON.parse(document.getElementById('evidenceItems').value || '[]'); } catch {}
+  return {
+    assessment_id: 'asmt_' + claimId + '_' + Date.now(),
+    claim_id: claimId,
+    source_id: 'browser_client',
+    outcome: document.getElementById('assessOutcome').value,
+    assessor_type: 'deterministic',
+    evidence_freshness: 'fresh',
+    evidence_completeness: 'full',
+    reason_code: document.getElementById('assessReasonCode').value || 'manual_assessment',
+    reason: document.getElementById('assessReason').value || 'Submitted via browser interface',
+    captured_at: new Date().toISOString(),
+    active: true,
+    evidence: evidence.map(e => ({
+      evidence_id: e.evidence_id || 'ev_' + Math.random().toString(36).slice(2, 8),
+      source_recording_id: e.source_recording_id || 'unknown',
+      captured_at: e.captured_at || new Date().toISOString(),
+      sufficiency: e.sufficiency || 'sufficient',
+      role: e.role || 'primary',
+    })),
+    details,
+  };
+}
+
+async function submitClaim() {
+  const btn = document.getElementById('submitBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Adjudicating...';
+
+  try {
+    const claim = buildClaim();
+    const assessment = buildAssessment(claim.claim_id);
+
+    const adjRes = await fetch(API + '/v1/adjudicate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ claims: [claim], assessments: [assessment] }),
+    });
+    const adjData = await adjRes.json();
+    if (adjData.error) throw new Error(adjData.error);
+
+    let explainText = '';
+    if (adjData.results && adjData.results[0]) {
+      try {
+        const expRes = await fetch(API + '/v1/explain', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ adjudication: adjData.results[0] }),
+        });
+        const expData = await expRes.json();
+        explainText = expData.text || '';
+      } catch {}
+    }
+
+    renderResult(adjData, explainText, claim, assessment);
+    history.unshift({ timestamp: new Date().toISOString(), claim, result: adjData, explanation: explainText });
+    renderHistory();
+  } catch (err) {
+    showToast('Error: ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = 'Adjudicate';
+  }
+}
+
+async function inspectEvidence() {
+  let evidence = [];
+  try { evidence = JSON.parse(document.getElementById('evidenceItems').value || '[]'); } catch {
+    showToast('Invalid evidence JSON');
+    return;
+  }
+  try {
+    const res = await fetch(API + '/v1/inspect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ evidence }),
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    renderInspection(data);
+  } catch (err) {
+    showToast('Error: ' + err.message);
+  }
+}
+
+function renderResult(adjData, explainText, claim, assessment) {
+  document.getElementById('emptyState').hidden = true;
+  const container = document.getElementById('resultsContainer');
+  const r = adjData.results[0];
+  const html = `
+    <div class="result-card" data-testid="result-card">
+      <h3>
+        <span class="verdict-badge ${verdictClass(r.outcome)}" data-testid="verdict">${r.outcome}</span>
+        ${escHtml(claim.text)}
+      </h3>
+      <div class="result-meta">
+        Claim <code>${escHtml(r.claim_id)}</code> &middot;
+        ${r.reason_code || ''} &middot;
+        ${new Date().toLocaleTimeString()}
+      </div>
+      <div class="result-reason" data-testid="reason">${escHtml(r.reason || 'No reason provided')}</div>
+      ${explainText ? `
+        <details>
+          <summary style="cursor:pointer; font-size:0.8rem; font-weight:600; margin-bottom:0.5rem;">Explanation &amp; provenance</summary>
+          <div class="result-explain" data-testid="explanation">${escHtml(explainText)}</div>
+        </details>
+      ` : ''}
+      ${r.adjudication ? `
+        <details>
+          <summary style="cursor:pointer; font-size:0.8rem; font-weight:600; margin-bottom:0.5rem;">Audit trail</summary>
+          <div class="result-explain" data-testid="audit-trail">${escHtml(JSON.stringify(r.adjudication, null, 2))}</div>
+        </details>
+      ` : ''}
+    </div>
+  `;
+  container.insertAdjacentHTML('afterbegin', html);
+}
+
+function renderInspection(data) {
+  document.getElementById('emptyState').hidden = true;
+  const container = document.getElementById('resultsContainer');
+  const rows = data.items.map(item => `
+    <tr>
+      <td><code>${escHtml(item.evidence_id)}</code></td>
+      <td class="${item.valid ? 'ok' : 'issue'}">${item.valid ? 'Valid' : 'Invalid'}</td>
+      <td>${item.issues.map(i => `<span class="${i.severity === 'error' ? 'issue' : ''}">${escHtml(i.message)}</span>`).join('<br>') || 'None'}</td>
+    </tr>
+  `).join('');
+  const html = `
+    <div class="result-card" data-testid="inspection-card">
+      <h3>Evidence inspection</h3>
+      <div class="result-meta">${data.summary.total} items: ${data.summary.valid} valid, ${data.summary.errors} errors, ${data.summary.warnings} warnings</div>
+      <div style="overflow-x: auto;">
+        <table class="evidence-table">
+          <thead><tr><th>Evidence ID</th><th>Status</th><th>Issues</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+  container.insertAdjacentHTML('afterbegin', html);
+}
+
+function renderHistory() {
+  const container = document.getElementById('historyContainer');
+  if (history.length === 0) {
+    container.innerHTML = '<div class="empty-state"><h3>No history</h3><p>Adjudication results will appear here.</p></div>';
+    return;
+  }
+  container.innerHTML = history.map((h, i) => {
+    const r = h.result.results[0];
+    return `
+      <div class="result-card" style="padding: 0.75rem 1rem;">
+        <div style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem;">
+          <span class="verdict-badge ${verdictClass(r.outcome)}" style="font-size: 0.7rem;">${r.outcome}</span>
+          <span style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escHtml(h.claim.text)}</span>
+          <span style="color: var(--muted); font-size: 0.75rem; white-space: nowrap;">${new Date(h.timestamp).toLocaleTimeString()}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function escHtml(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+</script>
+</body>
+</html>

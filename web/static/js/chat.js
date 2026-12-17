@@ -7071,11 +7071,11 @@ function setAttackChainLoading(conversationId, loading) {
     }
 }
 
-// Add attack chain button (moved to the menu; this function is kept for compatibility but no longer shows the top button)
+// Show the conversation header bar when a conversation is active (contains environment button).
 function addAttackChainButton(conversationId) {
     const conversationHeader = document.getElementById('conversation-header');
     if (conversationHeader) {
-        conversationHeader.style.display = 'none';
+        conversationHeader.style.display = conversationId ? '' : 'none';
     }
 }
 
@@ -10784,6 +10784,153 @@ function showAttackChainFromContext() {
 
     closeContextMenu();
     showAttackChain(convId);
+}
+
+// Start a learning session from an existing conversation
+function startLearningFromChat() {
+    const convId = contextMenuConversationId;
+    if (!convId) return;
+    closeContextMenu();
+
+    function escapeHtml(s) {
+        const d = document.createElement('div');
+        d.textContent = s || '';
+        return d.innerHTML;
+    }
+
+    function academyApi(method, path, body) {
+        const stored = localStorage.getItem('veritysec-auth');
+        const token = stored ? (JSON.parse(stored).token || null) : null;
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers['Authorization'] = 'Bearer ' + token;
+        const opts = { method: method, headers: headers };
+        if (body) opts.body = JSON.stringify(body);
+        return fetch('/api/academy' + path, opts).then(function (r) {
+            if (!r.ok) return r.json().then(function (e) { throw new Error(e.error || r.statusText); });
+            return r.json();
+        });
+    }
+
+    // Fetch exercise tree: paths → courses → lessons → exercises
+    academyApi('GET', '/paths').then(function (d) {
+        const paths = d.learning_paths || [];
+        if (!paths.length) {
+            if (window.showNotification) window.showNotification('No learning paths available. Create one in the Academy first.', 'error');
+            return;
+        }
+
+        // Build a simple selection modal
+        let overlay = document.createElement('div');
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10000;display:flex;align-items:center;justify-content:center;';
+        let modal = document.createElement('div');
+        modal.style.cssText = 'background:var(--card-bg,#fff);border-radius:12px;padding:24px;max-width:500px;width:90%;max-height:80vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.3);';
+        modal.innerHTML = '<h3 style="margin:0 0 16px;font-size:18px;">Start Learning Session</h3>' +
+            '<p style="font-size:13px;color:var(--text-muted,#666);margin:0 0 16px;">Select an exercise to link to this conversation.</p>' +
+            '<div id="learning-picker-content" style="font-size:14px;">Loading...</div>' +
+            '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;">' +
+            '<button onclick="this.closest(\'div[style*=fixed]\').remove()" style="padding:8px 16px;border-radius:6px;border:1px solid var(--border-color,#ddd);background:transparent;cursor:pointer;">Cancel</button>' +
+            '</div>';
+        overlay.appendChild(modal);
+        overlay.onclick = function (e) { if (e.target === overlay) overlay.remove(); };
+        document.body.appendChild(overlay);
+
+        // Render path list
+        let picker = modal.querySelector('#learning-picker-content');
+
+        function renderPaths() {
+            let html = '';
+            paths.forEach(function (p) {
+                html += '<div style="padding:10px 12px;border:1px solid var(--border-color,#ddd);border-radius:8px;margin-bottom:8px;cursor:pointer;transition:border-color .15s;" ' +
+                    'onmouseenter="this.style.borderColor=\'var(--accent-color,#10b981)\'" onmouseleave="this.style.borderColor=\'var(--border-color,#ddd)\'" ' +
+                    'data-path-id="' + p.id + '">' +
+                    '<div style="font-weight:600;">' + escapeHtml(p.title) + '</div>' +
+                    '<div style="font-size:12px;color:var(--text-muted,#888);">' + escapeHtml(p.description || '') + '</div></div>';
+            });
+            picker.innerHTML = html;
+            picker.querySelectorAll('[data-path-id]').forEach(function (el) {
+                el.onclick = function () { loadCourses(el.dataset.pathId); };
+            });
+        }
+
+        function loadCourses(pathId) {
+            picker.innerHTML = '<div style="color:var(--text-muted);padding:8px;">Loading courses...</div>';
+            academyApi('GET', '/paths/' + pathId + '/courses').then(function (d) {
+                const courses = d.courses || [];
+                if (!courses.length) { picker.innerHTML = '<div style="padding:8px;">No courses in this path.</div>'; return; }
+                let html = '<div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;cursor:pointer;" onclick="this.parentElement.__goBack()">&larr; Back to paths</div>';
+                courses.forEach(function (c) {
+                    html += '<div style="padding:8px 12px;border:1px solid var(--border-color,#ddd);border-radius:6px;margin-bottom:6px;cursor:pointer;" data-course-id="' + c.id + '">' +
+                        '<div style="font-weight:500;">' + escapeHtml(c.title) + '</div></div>';
+                });
+                picker.innerHTML = html;
+                picker.__goBack = renderPaths;
+                picker.querySelectorAll('[data-course-id]').forEach(function (el) {
+                    el.onclick = function () { loadLessons(el.dataset.courseId, pathId); };
+                });
+            });
+        }
+
+        function loadLessons(courseId, pathId) {
+            picker.innerHTML = '<div style="color:var(--text-muted);padding:8px;">Loading lessons...</div>';
+            academyApi('GET', '/courses/' + courseId + '/lessons').then(function (d) {
+                const lessons = d.lessons || [];
+                if (!lessons.length) { picker.innerHTML = '<div style="padding:8px;">No lessons in this course.</div>'; return; }
+                let html = '<div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;cursor:pointer;" onclick="this.parentElement.__goBack()">&larr; Back to courses</div>';
+                lessons.forEach(function (l) {
+                    html += '<div style="padding:8px 12px;border:1px solid var(--border-color,#ddd);border-radius:6px;margin-bottom:6px;cursor:pointer;" data-lesson-id="' + l.id + '">' +
+                        '<div style="font-weight:500;">' + escapeHtml(l.title) + '</div></div>';
+                });
+                picker.innerHTML = html;
+                picker.__goBack = function () { loadCourses(pathId); };
+                picker.querySelectorAll('[data-lesson-id]').forEach(function (el) {
+                    el.onclick = function () { loadExercises(el.dataset.lessonId, courseId, pathId); };
+                });
+            });
+        }
+
+        function loadExercises(lessonId, courseId, pathId) {
+            picker.innerHTML = '<div style="color:var(--text-muted);padding:8px;">Loading exercises...</div>';
+            academyApi('GET', '/lessons/' + lessonId + '/exercises').then(function (d) {
+                const exercises = d.exercises || [];
+                if (!exercises.length) { picker.innerHTML = '<div style="padding:8px;">No exercises in this lesson.</div>'; return; }
+                let html = '<div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;cursor:pointer;" onclick="this.parentElement.__goBack()">&larr; Back to lessons</div>';
+                exercises.forEach(function (ex) {
+                    html += '<div style="padding:10px 12px;border:1px solid var(--border-color,#ddd);border-radius:6px;margin-bottom:6px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;" data-exercise-id="' + ex.id + '">' +
+                        '<div><div style="font-weight:500;">' + escapeHtml(ex.title) + '</div>' +
+                        '<div style="font-size:12px;color:var(--text-muted);">' + escapeHtml(ex.exercise_type || '') + (ex.points ? ' &middot; ' + ex.points + ' pts' : '') + '</div></div>' +
+                        '<div style="font-size:12px;padding:2px 8px;border-radius:4px;background:var(--accent-color,#10b981);color:#fff;">Select</div></div>';
+                });
+                picker.innerHTML = html;
+                picker.__goBack = function () { loadLessons(courseId, pathId); };
+                picker.querySelectorAll('[data-exercise-id]').forEach(function (el) {
+                    el.onclick = function () { selectExercise(el.dataset.exerciseId); };
+                });
+            });
+        }
+
+        function selectExercise(exerciseId) {
+            picker.innerHTML = '<div style="color:var(--text-muted);padding:8px;">Creating learning session...</div>';
+            academyApi('POST', '/exercises/' + exerciseId + '/attempts', {}).then(function (r) {
+                const attempt = r.attempt;
+                return academyApi('POST', '/attempts/' + attempt.id + '/conversation', { conversation_id: convId }).then(function () {
+                    overlay.remove();
+                    if (window.showNotification) window.showNotification('Learning session started: ' + (r.exercise ? r.exercise.title : 'Exercise'), 'success');
+                });
+            }).catch(function (e) {
+                var msg = e.message || '';
+                if (msg.indexOf('already linked') !== -1) {
+                    msg = 'You have an in-progress attempt for this exercise in another conversation. Abandon it first or continue there.';
+                } else if (msg.indexOf('already has an active') !== -1) {
+                    msg = 'This conversation already has an active exercise. Complete or abandon it first.';
+                }
+                picker.innerHTML = '<div style="color:var(--danger-color,red);padding:8px;">' + escapeHtml(msg) + '</div>';
+            });
+        }
+
+        renderPaths();
+    }).catch(function (e) {
+        if (window.showNotification) window.showNotification('Failed to load learning paths: ' + e.message, 'error');
+    });
 }
 
 function formatConversationDateForMarkdown(value) {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestOptionalWebToolsGatedByEnabledFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := mcp.NewServer(zap.NewNop())
-	registerWebTools(srv, store)
+	registerWebTools(srv, store, nil)
 	names := toolNames(srv)
 	if names["web_firecrawl_scrape"] || names["web_playwright_fetch"] {
 		t.Fatal("optional tools must be absent by default")
@@ -35,14 +36,14 @@ func TestOptionalWebToolsGatedByEnabledFlag(t *testing.T) {
 	key := "fc-test-key"
 	_ = store.Update("firecrawl", nil, &yes, nil) // enabled but no key
 	srv = mcp.NewServer(zap.NewNop())
-	registerWebTools(srv, store)
+	registerWebTools(srv, store, nil)
 	if toolNames(srv)["web_firecrawl_scrape"] {
 		t.Fatal("firecrawl must not register without a key")
 	}
 	_ = store.Update("firecrawl", &key, nil, nil)
 	_ = store.Update("playwright", nil, &yes, nil)
 	srv = mcp.NewServer(zap.NewNop())
-	registerWebTools(srv, store)
+	registerWebTools(srv, store, nil)
 	names = toolNames(srv)
 	if !names["web_firecrawl_scrape"] || !names["web_playwright_fetch"] {
 		t.Fatalf("expected both tools once enabled and configured: %v", names)
@@ -66,5 +67,24 @@ func TestScopeGuardSeesURLArgumentOfNewTools(t *testing.T) {
 		if scope.NonNetworkTools[tool] {
 			t.Errorf("%s must not be exempt from scope checks", tool)
 		}
+	}
+}
+
+func TestCaptureWebToolResultCapturesOnlySuccessfulText(t *testing.T) {
+	var capturedTool, capturedTitle, capturedText string
+	capture := func(_ context.Context, toolName, title string, data []byte) {
+		capturedTool, capturedTitle, capturedText = toolName, title, string(data)
+	}
+	captureWebToolResult(context.Background(), capture, "web_fetch", "page", &mcp.ToolResult{
+		Content: []mcp.Content{{Type: "text", Text: `{"status":200,"text":"ok"}`}},
+	})
+	if capturedTool != "web_fetch" || capturedTitle != "page" || capturedText == "" {
+		t.Fatalf("successful text result was not captured: %q %q %q", capturedTool, capturedTitle, capturedText)
+	}
+
+	capturedText = ""
+	captureWebToolResult(context.Background(), capture, "web_fetch", "page", &mcp.ToolResult{IsError: true, Content: []mcp.Content{{Type: "text", Text: "failed"}}})
+	if capturedText != "" {
+		t.Fatal("error result must not be captured")
 	}
 }

@@ -1,0 +1,15 @@
+{
+  "claim_id": "test_claim_001",
+  "type": "video.event_present",
+  "text": "nmap scan completed with open port findings",
+  "proposition": {
+    "event": "nmap_scan_complete",
+    "expected_in": "action_log"
+  },
+  "validity": {
+    "scope": "production_artifact",
+    "freshness_required": true,
+    "max_evidence_age_seconds": 3600,
+    "temporal_alignment_required": true
+  }
+}

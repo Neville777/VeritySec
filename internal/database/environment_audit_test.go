@@ -205,3 +205,58 @@ func TestProjectlessEngagementEvidenceHasNoEnvironment(t *testing.T) {
 		t.Fatalf("projectless evidence unexpectedly has environment %q", stored.EnvironmentID)
 	}
 }
+
+func TestLinkProjectToEnvironmentPreservesArtifacts(t *testing.T) {
+	db := newEnvTestDB(t)
+	conv, err := db.CreateConversation("unbound investigation", ConversationCreateMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := db.ResolveEnvironmentForConversation(conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := db.CreateProject(&Project{Name: "Techno Brain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BeginEnvironmentArtifact(&EnvironmentArtifact{ID: "art-link-1", EnvironmentID: env.ID, ConversationID: conv.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.LinkProjectToEnvironment(env.ID, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.LinkProjectToEnvironment(env.ID, project.ID); err != nil {
+		t.Fatalf("link must be idempotent: %v", err)
+	}
+	updated, err := db.GetEnvironment(env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ProjectID != project.ID {
+		t.Fatalf("environment project = %q, want %q", updated.ProjectID, project.ID)
+	}
+	art, err := db.GetEnvironmentArtifact(env.ID, "art-link-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if art.ProjectID != project.ID {
+		t.Fatalf("artifact project = %q, want %q", art.ProjectID, project.ID)
+	}
+
+	otherProject, err := db.CreateProject(&Project{Name: "Other project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherEnv, err := db.CreateEnvironment("", "Other environment", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.LinkProjectToEnvironment(otherEnv.ID, otherProject.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.LinkProjectToEnvironment(env.ID, otherProject.ID); err == nil {
+		t.Fatal("project linked to two environments")
+	}
+}

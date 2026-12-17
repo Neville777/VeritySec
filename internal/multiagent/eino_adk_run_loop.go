@@ -138,6 +138,16 @@ type einoADKRunLoopArgs struct {
 	// once the run's cumulative provider-reported tokens exceed the budget, and this loop ends the run with status token_budget_exhausted.
 	TokenGuard *runTokenGuard
 
+	// InfrastructureGuard (optional) stops the run when tools repeatedly fail because
+	// their execution runtime (for example Docker) is unavailable. It is checked before
+	// transient-run recovery so the runtime failure cannot trigger another restart loop.
+	InfrastructureGuard *runInfrastructureGuard
+
+	// MaxIterations is the agent's hard iteration ceiling. It is carried here only
+	// so an iteration-limit termination can be reported as a partial RunResult
+	// instead of a raw runner error.
+	MaxIterations int
+
 	// EmptyResponseMessage is the placeholder used when no assistant body was captured (multi-agent and single-agent wording differ).
 	EmptyResponseMessage string
 
@@ -306,6 +316,12 @@ func runEinoADKAgentLoop(ctx context.Context, args *einoADKRunLoopArgs, baseMsgs
 			if used, budget, tripped := args.TokenGuard.Tripped(); tripped {
 				return session.FinishTokenBudgetExhausted(used, budget), nil
 			}
+			if args.InfrastructureGuard.Tripped() {
+				return session.FinishInfrastructureUnavailable(args.InfrastructureGuard.Snapshot()), nil
+			}
+			if isEinoIterationLimitError(ev.Err) {
+				return session.FinishIterationLimitReached(args.MaxIterations), nil
+			}
 			handled := session.HandleRunError(ev.Err)
 			if handled.Result != nil || handled.Err != nil {
 				return handled.Result, handled.Err
@@ -332,6 +348,12 @@ func runEinoADKAgentLoop(ctx context.Context, args *einoADKRunLoopArgs, baseMsgs
 				if used, budget, tripped := args.TokenGuard.Tripped(); tripped {
 					return session.FinishTokenBudgetExhausted(used, budget), nil
 				}
+				if args.InfrastructureGuard.Tripped() {
+					return session.FinishInfrastructureUnavailable(args.InfrastructureGuard.Snapshot()), nil
+				}
+				if isEinoIterationLimitError(streamRecvErr) {
+					return session.FinishIterationLimitReached(args.MaxIterations), nil
+				}
 				handled := session.HandleStreamError(streamRecvErr, ev.AgentName)
 				if handled.Result != nil || handled.Err != nil {
 					return handled.Result, handled.Err
@@ -353,6 +375,9 @@ func runEinoADKAgentLoop(ctx context.Context, args *einoADKRunLoopArgs, baseMsgs
 		session.ConfirmRecovery()
 	}
 
+	if args.InfrastructureGuard.Tripped() {
+		return session.FinishInfrastructureUnavailable(args.InfrastructureGuard.Snapshot()), nil
+	}
 	return session.BuildFinalResult(), nil
 }
 

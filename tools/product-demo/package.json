@@ -1,0 +1,40 @@
+{
+  "name": "@veritysec/claimcheck",
+  "version": "1.0.0",
+  "description": "Evidence-driven claim verification engine with CLI, HTTP API, and MCP server",
+  "type": "module",
+  "main": "lib/engine.mjs",
+  "bin": {
+    "claimcheck": "bin/claimcheck.mjs"
+  },
+  "exports": {
+    ".": "./lib/engine.mjs",
+    "./schemas": "./lib/schemas.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/claim-adjudicator.test.mjs tests/claim-validator.test.mjs tests/engine-integration.test.mjs",
+    "test:engine": "node --test tests/engine-integration.test.mjs",
+    "test:adjudicator": "node --test tests/claim-adjudicator.test.mjs",
+    "api": "node api/server.mjs",
+    "mcp": "node mcp/server.mjs"
+  },
+  "keywords": [
+    "claim",
+    "verification",
+    "evidence",
+    "adjudication",
+    "mcp"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@remotion/cli": "^4.0.242",
+    "@remotion/renderer": "^4.0.242",
+    "playwright": "^1.52.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.242"
+  }
+}

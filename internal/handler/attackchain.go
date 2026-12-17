@@ -19,6 +19,7 @@ type AttackChainHandler struct {
 	db           *database.DB
 	logger       *zap.Logger
 	openAIConfig *config.OpenAIConfig
+	config       *config.Config
 	mu           sync.RWMutex // protects concurrent access to openAIConfig
 	// used to prevent concurrent generation for the same conversation
 	generatingLocks sync.Map // map[string]*sync.Mutex
@@ -51,6 +52,28 @@ func (h *AttackChainHandler) getOpenAIConfig() *config.OpenAIConfig {
 	return h.openAIConfig
 }
 
+// SetConfig wires the live configuration used to resolve the conversation's
+// serving channel instead of always falling back to the default channel.
+func (h *AttackChainHandler) SetConfig(cfg *config.Config) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.config = cfg
+}
+
+func (h *AttackChainHandler) openAIConfigForConversation(conversationID string) *config.OpenAIConfig {
+	h.mu.RLock()
+	cfg := h.config
+	fallback := h.openAIConfig
+	h.mu.RUnlock()
+	if cfg == nil {
+		return fallback
+	}
+	if oa, _, ok := resolveAIChannelConfig(cfg, h.db, conversationID, ""); ok {
+		return &oa
+	}
+	return &config.OpenAIConfig{}
+}
+
 // GetAttackChain gets the attack chain (generated on demand)
 // GET /api/attack-chain/:conversationId
 func (h *AttackChainHandler) GetAttackChain(c *gin.Context) {
@@ -69,7 +92,7 @@ func (h *AttackChainHandler) GetAttackChain(c *gin.Context) {
 	}
 
 	// First try loading from the database (if already generated)
-	openAIConfig := h.getOpenAIConfig()
+	openAIConfig := h.openAIConfigForConversation(conversationID)
 	builder := attackchain.NewBuilder(h.db, openAIConfig, h.logger)
 	chain, err := builder.LoadCachedChainIfPresent(conversationID)
 	if err == nil && chain != nil {
@@ -159,7 +182,7 @@ func (h *AttackChainHandler) RegenerateAttackChain(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	openAIConfig := h.getOpenAIConfig()
+	openAIConfig := h.openAIConfigForConversation(conversationID)
 	builder := attackchain.NewBuilder(h.db, openAIConfig, h.logger)
 	chain, err := builder.BuildChainFromConversation(ctx, conversationID)
 	if err != nil {

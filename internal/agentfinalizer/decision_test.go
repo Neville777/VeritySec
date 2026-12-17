@@ -175,16 +175,54 @@ func TestDecideRefusalIsTerminalAndNeverVerified(t *testing.T) {
 	}
 }
 
-func TestCompletionStatusMapping(t *testing.T) {
-	cases := map[string]Decision{
-		CompletionCompleted:  {Status: StatusCompleted, Finalizable: true},
-		CompletionIncomplete: {Status: StatusInProgress},
-		CompletionFailed:     {Status: StatusFailed},
-		CompletionCancelled:  {Status: StatusCancelled},
+func TestDecideInfrastructureUnavailableIsTerminalAndNeverFinalizes(t *testing.T) {
+	d := Decide(nil, Input{
+		Response: "Run stopped — tool infrastructure is unavailable.",
+		Status:   StatusInfrastructureUnavailable,
+	})
+	if d.Status != StatusInfrastructureUnavailable || d.CompletionReason != ReasonInfrastructureUnavailable {
+		t.Fatalf("status/reason = %q/%q", d.Status, d.CompletionReason)
 	}
-	for want, d := range cases {
-		if got := d.CompletionStatus(); got != want {
-			t.Errorf("%+v -> %q, want %q", d, got, want)
+	if d.Finalizable || d.Finalized || d.EvidenceVerified {
+		t.Fatalf("infrastructure failure must be terminal and unverified: %+v", d)
+	}
+	if d.CompletionStatus() != CompletionFailed {
+		t.Fatalf("completionStatus = %q, want %q", d.CompletionStatus(), CompletionFailed)
+	}
+	if d.FinalText == "" || len(d.MissingChecks) == 0 {
+		t.Fatalf("expected explanation and missing check: %+v", d)
+	}
+}
+
+func TestFromRunResultPreservesInfrastructureUnavailableStatus(t *testing.T) {
+	result := &multiagent.RunResult{
+		Response:         "Run stopped after 3 infrastructure failures.",
+		Status:           multiagent.RunStatusInfrastructureUnavailable,
+		CompletionReason: multiagent.RunStatusInfrastructureUnavailable,
+	}
+	d := FromRunResult(nil, result, Input{})
+	if d.Status != StatusInfrastructureUnavailable || d.Finalizable || d.Finalized {
+		t.Fatalf("decision = %+v, want terminal infrastructure_unavailable", d)
+	}
+	if result.Status != multiagent.RunStatusInfrastructureUnavailable {
+		t.Fatalf("result.Status = %q, want infrastructure_unavailable", result.Status)
+	}
+}
+
+func TestCompletionStatusMapping(t *testing.T) {
+	cases := []struct {
+		want string
+		d    Decision
+	}{
+		{CompletionCompleted, Decision{Status: StatusCompleted, Finalizable: true}},
+		{CompletionIncomplete, Decision{Status: StatusInProgress}},
+		{CompletionFailed, Decision{Status: StatusFailed}},
+		{CompletionFailed, Decision{Status: StatusInfrastructureUnavailable}},
+		{CompletionCancelled, Decision{Status: StatusCancelled}},
+	}
+	for _, c := range cases {
+		if got := c.d.CompletionStatus(); got != c.want {
+			t.Errorf("%+v -> %q, want %q", c.d, got, c.want)
 		}
 	}
 	if (Decision{Status: StatusBlocked}).CompletionStatus() != CompletionIncomplete {

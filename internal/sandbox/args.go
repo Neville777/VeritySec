@@ -55,6 +55,10 @@ type Options struct {
 	// Name and Labels are used by the broker to track and cancel containers. Empty on the direct path.
 	Name   string
 	Labels map[string]string
+	// PathMaps translate app-view mount sources (e.g. /app/data/...) to the host daemon's
+	// paths (<repo>/data/...) when the app runs inside a container that talks to the host
+	// docker socket. Container-side targets are unchanged. Empty = no translation.
+	PathMaps []PathMap
 }
 
 // toolsMount is where ToolsDir appears inside the container.
@@ -180,7 +184,9 @@ func validateSharedDir(dir, root string) error {
 }
 
 // defaultPath mirrors the image's PATH without the installable tools dir.
-const defaultPath = "/usr/local/sbin:/usr/local/bin:/opt/tools/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+// /opt/tools/venv/bin comes before /usr/bin so bare `python3` resolves to the
+// tools venv (which carries httpx and the pip-installed scanner tools).
+const defaultPath = "/usr/local/sbin:/usr/local/bin:/opt/tools/bin:/opt/tools/venv/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 func validateToolsDir(dir string) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
@@ -195,6 +201,32 @@ func validateToolsDir(dir string) error {
 	}
 	if !st.IsDir() {
 		return errors.New("sandbox: ToolsDir is not a directory")
+	}
+	return nil
+}
+
+// translateMountSource applies the longest matching PathMap to a mount source path.
+// It is a no-op when no map matches or PathMaps is empty.
+func translateMountSource(path string, maps []PathMap) string {
+	best := -1
+	for i, m := range maps {
+		if inside(path, m.App) && (best < 0 || len(m.App) > len(maps[best].App)) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return path
+	}
+	return filepath.Join(maps[best].Host, strings.TrimPrefix(path, maps[best].App))
+}
+
+func validatePathMaps(maps []PathMap) error {
+	for _, m := range maps {
+		for _, p := range []string{m.App, m.Host} {
+			if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" || strings.ContainsAny(p, ":\x00") {
+				return fmt.Errorf("sandbox: PathMap %q must be a clean absolute non-root path", p)
+			}
+		}
 	}
 	return nil
 }
@@ -230,6 +262,9 @@ func BuildRunArgs(o Options) ([]string, error) {
 	}
 	if o.PidsLimit < 1 || o.PidsLimit > 4096 {
 		return nil, errors.New("sandbox: PidsLimit must be 1..4096")
+	}
+	if err := validatePathMaps(o.PathMaps); err != nil {
+		return nil, err
 	}
 	if err := validateWorkDir(o.WorkDir); err != nil {
 		return nil, err
@@ -324,17 +359,17 @@ func BuildRunArgs(o Options) ([]string, error) {
 		"--memory", o.Memory,
 		"--pids-limit", fmt.Sprint(o.PidsLimit),
 		"--network", netArg,
-		"--volume", filepath.Clean(o.WorkDir)+":/work:rw",
+		"--volume", translateMountSource(filepath.Clean(o.WorkDir), o.PathMaps)+":/work:rw",
 	)
 	if o.SharedDir != "" {
-		args = append(args, "--volume", o.SharedDir+":"+sharedTarget+":rw")
+		args = append(args, "--volume", translateMountSource(filepath.Clean(o.SharedDir), o.PathMaps)+":"+sharedTarget+":rw")
 	}
 	if o.ReadOnlyDir != "" {
-		args = append(args, "--volume", o.ReadOnlyDir+":"+roTarget+":ro")
+		args = append(args, "--volume", translateMountSource(filepath.Clean(o.ReadOnlyDir), o.PathMaps)+":"+roTarget+":ro")
 	}
 	if o.ToolsDir != "" {
 		args = append(args,
-			"--volume", filepath.Clean(o.ToolsDir)+":"+toolsMount+":rw",
+			"--volume", translateMountSource(filepath.Clean(o.ToolsDir), o.PathMaps)+":"+toolsMount+":rw",
 			"--env", "PATH="+toolsMount+"/bin:"+defaultPath,
 			"--env", "PIPX_HOME="+toolsMount+"/pipx",
 			"--env", "PIPX_BIN_DIR="+toolsMount+"/bin",
@@ -365,7 +400,7 @@ func BuildRunArgs(o Options) ([]string, error) {
 		if strings.ContainsAny(envFile, "\r\n\x00") {
 			return nil, fmt.Errorf("sandbox: env file path contains a newline or NUL")
 		}
-		args = append(args, "--env-file", envFile)
+		args = append(args, "--env-file", translateMountSource(envFile, o.PathMaps))
 	}
 	args = append(args,
 		"--workdir", workdirArg,

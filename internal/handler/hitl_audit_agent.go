@@ -21,6 +21,10 @@ import (
 // auditAgentReview has the LLM act as the approver when reviewer=audit_agent.
 // Allowlisted tools are already skipped in the shouldInterrupt stage; anything reaching here must be adjudicated.
 func (h *AgentHandler) auditAgentReview(ctx context.Context, hitlMode, toolName string, payload map[string]interface{}) hitlDecision {
+	return h.auditAgentReviewForConversation(ctx, "", hitlMode, toolName, payload)
+}
+
+func (h *AgentHandler) auditAgentReviewForConversation(ctx context.Context, conversationID, hitlMode, toolName string, payload map[string]interface{}) hitlDecision {
 	if h == nil {
 		return hitlDecision{Decision: "reject", Comment: "audit agent: handler unavailable"}
 	}
@@ -32,7 +36,7 @@ func (h *AgentHandler) auditAgentReview(ctx context.Context, hitlMode, toolName 
 	if h.config != nil {
 		prompt = h.config.Hitl.EffectiveAuditAgentPromptForMode(mode)
 	}
-	llmCfg := h.auditLLMConfig()
+	llmCfg := h.auditLLMConfigForConversation(conversationID)
 	if strings.TrimSpace(llmCfg.APIKey) == "" || strings.TrimSpace(llmCfg.Model) == "" {
 		return hitlDecision{Decision: "reject", Comment: "audit agent: LLM not configured"}
 	}
@@ -109,8 +113,18 @@ func (h *AgentHandler) auditAgentReview(ctx context.Context, hitlMode, toolName 
 }
 
 func (h *AgentHandler) auditLLMConfig() config.OpenAIConfig {
+	return h.auditLLMConfigForConversation("")
+}
+
+func (h *AgentHandler) auditLLMConfigForConversation(conversationID string) config.OpenAIConfig {
 	if h != nil && h.config != nil {
-		return h.config.Hitl.AuditModelEffective(h.config.OpenAI)
+		main := h.config.OpenAI
+		if oa, _, ok := resolveAIChannelConfig(h.config, h.db, conversationID, ""); ok {
+			main = oa
+		} else if strings.TrimSpace(conversationID) != "" {
+			main = config.OpenAIConfig{}
+		}
+		return h.config.Hitl.AuditModelEffective(main)
 	}
 	return config.OpenAIConfig{}
 }

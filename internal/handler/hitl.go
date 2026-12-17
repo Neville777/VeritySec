@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"veritysec/internal/events"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"veritysec/internal/events"
 
 	"veritysec/internal/database"
 	"veritysec/internal/multiagent"
@@ -643,7 +643,7 @@ func (h *AgentHandler) waitHITLApproval(runCtx context.Context, cancelRun contex
 		expiresAt := approvalStartedAt.Add(cfg.Timeout)
 		approvalExpiresAt = &expiresAt
 	}
-	auditBackend, auditModel := h.hitlAuditEngineInfo()
+	auditBackend, auditModel := h.hitlAuditEngineInfoForConversation(conversationID)
 	payload["hitlApproval"] = map[string]interface{}{
 		"createdAt":      approvalStartedAt,
 		"timeoutSeconds": timeoutSeconds,
@@ -680,7 +680,7 @@ func (h *AgentHandler) waitHITLApproval(runCtx context.Context, cancelRun contex
 			"status":         "audit_running",
 			"payload":        payload,
 		})
-		ad := h.auditAgentReview(runCtx, cfg.Mode, toolName, payload)
+		ad := h.auditAgentReviewForConversation(runCtx, conversationID, cfg.Mode, toolName, payload)
 		now := time.Now()
 		_, _ = h.db.Exec(`UPDATE hitl_interrupts SET status='decided', decision=?, decision_comment=?, decided_at=?, decided_by='audit_agent' WHERE id=?`,
 			ad.Decision, ad.Comment, now, p.InterruptID)

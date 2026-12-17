@@ -201,7 +201,7 @@ func (h *InvestigationHandler) Assess(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 	defer cancel()
-	assessment, err := h.controller.Evaluator.EvaluateProgress(ctx, state)
+	assessment, err := h.controllerForConversation(inv.ConversationID).Evaluator.EvaluateProgress(ctx, state)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -225,13 +225,33 @@ type InvestigationHandler struct {
 	db         *database.DB
 	controller *adaptive.DefaultController
 	dispatcher investigation.ToolDispatcher // nil when no MCP server is wired in
+	config     *config.Config
+	logger     *zap.Logger
 }
 
 func NewInvestigationHandler(db *database.DB, cfg *config.OpenAIConfig, logger *zap.Logger) *InvestigationHandler {
 	return &InvestigationHandler{
 		db:         db,
 		controller: adaptive.NewController(cfg, logger),
+		logger:     logger,
 	}
+}
+
+// SetConfig wires the live configuration used to resolve each investigation
+// conversation's serving channel for planner and evaluator model calls.
+func (h *InvestigationHandler) SetConfig(cfg *config.Config) {
+	h.config = cfg
+}
+
+func (h *InvestigationHandler) controllerForConversation(conversationID string) *adaptive.DefaultController {
+	if h.config != nil {
+		oa, _, ok := resolveAIChannelConfig(h.config, h.db, conversationID, "")
+		if !ok {
+			oa = config.OpenAIConfig{}
+		}
+		return adaptive.NewController(&oa, h.logger)
+	}
+	return h.controller
 }
 
 // SetDispatcher wires the MCP tool dispatcher so the handler can execute plan steps.
@@ -255,13 +275,14 @@ func (h *InvestigationHandler) Plan(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "investigation is not active"})
 		return
 	}
-	if h.controller.Planner == nil {
+	ctrl := h.controllerForConversation(inv.ConversationID)
+	if ctrl.Planner == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "no planner is configured (requires a model channel)"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 	defer cancel()
-	plan, err := h.controller.Planner.GeneratePlan(ctx, state)
+	plan, err := ctrl.Planner.GeneratePlan(ctx, state)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -562,7 +583,7 @@ func (h *InvestigationHandler) Next(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
-	decision, err := h.controller.Next(ctx, state)
+	decision, err := h.controllerForConversation(inv.ConversationID).Next(ctx, state)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

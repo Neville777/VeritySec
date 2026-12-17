@@ -293,7 +293,7 @@ func (m *einoAgenticFilesystemToolMiddleware) boundToolResult(toolName, toolCall
 		// read_file is a retrieval tool: the target already exists on disk, so bound it in place
 		// instead of spilling it into a new pointer (which made every re-read create another pointer).
 		return boundReadFileToolResult(readFilePathArg(m.binder.Arguments(toolCallID)), result, m.toolMaxBytes,
-			tooloutput.ParticipantSessionRoot(m.reductionRootDir, m.projectID, m.conversationID, m.participantID))
+			tooloutput.ParticipantSessionRoots(m.reductionRootDir, m.projectID, m.conversationID, m.participantID)...)
 	}
 	if len(result) <= m.toolMaxBytes {
 		return result

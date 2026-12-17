@@ -356,13 +356,13 @@
             var items = d.progress || [];
             if (!items.length) { el.innerHTML = emptyState('&#128200;', 'No progress recorded', 'Complete exercises to track your learning.'); return; }
             var html = '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
-            html += '<thead><tr style="border-bottom:2px solid var(--border-color);text-align:left;"><th style="padding:8px;">Exercise</th><th style="padding:8px;">Status</th><th style="padding:8px;">Score</th><th style="padding:8px;">Attempts</th><th style="padding:8px;">Updated</th></tr></thead><tbody>';
+            html += '<thead><tr style="border-bottom:2px solid var(--border-color);text-align:left;"><th style="padding:8px;">Exercise</th><th style="padding:8px;">Status</th><th style="padding:8px;">Best Score</th><th style="padding:8px;">Attempts</th><th style="padding:8px;">Updated</th></tr></thead><tbody>';
             items.forEach(function (p) {
                 html += '<tr style="border-bottom:1px solid var(--border-color);">';
                 html += '<td style="padding:8px;">' + esc(p.exercise_title || p.exercise_id) + '</td>';
                 html += '<td style="padding:8px;">' + statusBadge(p.status) + '</td>';
-                html += '<td style="padding:8px;">' + (p.score != null ? p.score + '%' : '-') + '</td>';
-                html += '<td style="padding:8px;">' + (p.attempts || 0) + '</td>';
+                html += '<td style="padding:8px;">' + (p.best_score != null && p.best_score > 0 ? p.best_score + '%' : (p.score != null ? p.score + '%' : '-')) + '</td>';
+                html += '<td style="padding:8px;">' + (p.total_attempts || p.attempts || 0) + '</td>';
                 html += '<td style="padding:8px;color:var(--text-muted);">' + esc((p.updated_at || '').substring(0, 10)) + '</td></tr>';
             });
             html += '</tbody></table>';
@@ -657,6 +657,8 @@
         }).catch(function (e) { notify(e.message, 'error'); });
     }
 
+    var currentAttempt = null;
+
     function openExercise(id, lessonId, courseId, pathId) {
         showDetail('<div style="color:var(--text-muted);padding:20px;">Loading exercise...</div>');
         Promise.all([api('GET', '/exercises/' + id), api('GET', '/exercises/' + id + '/progress')]).then(function (r) {
@@ -665,7 +667,7 @@
             var hints = jsonParse(ex.hints_json, []);
             var tools = jsonParse(ex.expected_tools_json, []);
             var instructions = jsonParse(ex.instructions_json, []);
-            var status = prog.status || 'in_progress';
+            var status = prog.status || 'not_started';
             var statusColor = { completed: '#22c55e', passed: '#22c55e', in_progress: '#f59e0b', failed: '#ef4444' }[status] || '#94a3b8';
 
             var html = backBtn('Back to lesson', "academyOpenLesson('" + lessonId + "','" + courseId + "','" + pathId + "')");
@@ -673,7 +675,7 @@
             // Header
             html += '<div style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:12px;padding:24px;margin-bottom:16px;">';
             html += '<div style="display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap;">';
-            html += '<div style="flex:1;">';
+            html += '<div style="flex:1;min-width:0;">';
             html += '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-muted);margin-bottom:6px;">Exercise</div>';
             html += '<h2 style="margin:0 0 6px;font-size:20px;">' + esc(ex.title) + '</h2>';
             if (ex.description) html += '<p style="font-size:14px;color:var(--text-secondary);margin:0 0 10px;">' + esc(ex.description) + '</p>';
@@ -681,11 +683,12 @@
             if (ex.exercise_type) html += '<span style="font-size:12px;padding:2px 8px;border-radius:4px;background:var(--border-color);color:var(--text-secondary);">' + esc(ex.exercise_type) + '</span>';
             if (ex.points) html += '<span style="font-size:13px;font-weight:600;color:var(--accent-color);">&#9733; ' + ex.points + ' pts</span>';
             if (ex.max_attempts) html += '<span style="font-size:12px;color:var(--text-muted);">max ' + ex.max_attempts + ' attempts</span>';
-            if (prog.attempts) html += '<span style="font-size:12px;color:var(--text-muted);">attempt ' + prog.attempts + '</span>';
+            if (prog.total_attempts) html += '<span style="font-size:12px;color:var(--text-muted);">attempts: ' + prog.total_attempts + '</span>';
+            if (prog.best_score) html += '<span style="font-size:12px;color:var(--text-muted);">best: ' + prog.best_score + '%</span>';
             html += '</div></div>';
             // Status badge
             html += '<div style="text-align:center;min-width:80px;">';
-            html += '<div style="font-size:28px;margin-bottom:4px;">' + ({ completed: '✅', passed: '✅', in_progress: '⚡', failed: '❌' }[status] || '⚡') + '</div>';
+            html += '<div style="font-size:28px;margin-bottom:4px;">' + ({ completed: '&#10004;', passed: '&#10004;', in_progress: '&#9889;', failed: '&#10060;' }[status] || '&#9889;') + '</div>';
             html += '<div style="font-size:11px;font-weight:600;color:' + statusColor + ';text-transform:uppercase;">' + status.replace('_', ' ') + '</div>';
             html += '</div></div></div>';
 
@@ -732,7 +735,8 @@
             // Action buttons
             html += '<div style="display:flex;gap:10px;flex-wrap:wrap;">';
             if (status !== 'completed' && status !== 'passed') {
-                html += btn('&#128221; Submit Answer', "academySubmitExercise('" + id + "')", 'btn-primary');
+                html += btn('&#9889; Start Attempt', "academyStartAttempt('" + id + "','" + lessonId + "','" + courseId + "','" + pathId + "')", 'btn-primary');
+                html += btn('&#128221; Submit Answer', "academySubmitExercise('" + id + "')", 'btn-secondary');
             } else {
                 html += '<div style="padding:8px 16px;border-radius:6px;background:#22c55e22;color:#22c55e;font-weight:600;font-size:14px;">&#10003; Exercise Complete</div>';
             }
@@ -743,15 +747,41 @@
         }).catch(function (e) { showDetail('<div style="color:var(--danger-color);padding:20px;">Failed: ' + esc(e.message) + '</div>'); });
     }
 
+    function startAttempt(exerciseId, lessonId, courseId, pathId) {
+        api('POST', '/exercises/' + exerciseId + '/attempts', {}).then(function (r) {
+            currentAttempt = r.attempt;
+            notify('Attempt #' + currentAttempt.attempt_number + ' started', 'success');
+            openExercise(exerciseId, lessonId, courseId, pathId);
+        }).catch(function (e) { notify('Start attempt failed: ' + e.message, 'error'); });
+    }
+
     function submitExercise(id) {
         formModal('Submit Exercise', [
             { name: 'answer', label: 'Your Answer / Flag', type: 'textarea', placeholder: 'Paste your answer, flag, or evidence here...' },
             { name: 'notes', label: 'Notes (optional)', type: 'textarea', placeholder: 'What approach did you use?' }
         ], function (d) {
-            api('POST', '/exercises/' + id + '/submit', d).then(function (r) {
-                var result = r.result || r;
-                if (result.passed || result.status === 'completed') notify('Exercise passed! ' + (result.score ? result.score + '%' : ''), 'success');
-                else notify('Not quite — try again. ' + (result.feedback || ''), 'error');
+            var submitFn;
+            if (currentAttempt && currentAttempt.id) {
+                submitFn = api('POST', '/attempts/' + currentAttempt.id + '/submit', d);
+            } else {
+                // Create attempt then submit
+                submitFn = api('POST', '/exercises/' + id + '/attempts', {}).then(function (r) {
+                    currentAttempt = r.attempt;
+                    return api('POST', '/attempts/' + currentAttempt.id + '/submit', d);
+                });
+            }
+            submitFn.then(function (r) {
+                var attempt = r.attempt || {};
+                var evaluation = {};
+                try { evaluation = JSON.parse(attempt.evaluation_json || '{}'); } catch (e) { evaluation = {}; }
+                currentAttempt = null;
+                if (attempt.status === 'passed') {
+                    var msg = 'Exercise passed! Score: ' + attempt.score + '%';
+                    if (r.level_up) msg += ' — Level up: ' + r.level_up.new_level + '!';
+                    notify(msg, 'success');
+                } else {
+                    notify('Not quite — ' + (attempt.feedback || evaluation.feedback || 'try again.'), 'error');
+                }
             }).catch(function (e) { notify('Submit failed: ' + e.message, 'error'); });
         });
     }
@@ -777,12 +807,24 @@
         fetch('/api/conversations', { method: 'POST', headers: headers, body: JSON.stringify({ title: 'Learn: ' + title }) })
             .then(function (r) { return r.json(); })
             .then(function (conv) {
-                if (typeof window.switchPage === 'function') window.switchPage('chat');
-                if (typeof window.loadConversation === 'function') window.loadConversation(conv.id);
-                setTimeout(function () {
-                    var input = document.getElementById('chat-input');
-                    if (input) { input.value = promptText; if (typeof adjustTextareaHeight === 'function') adjustTextareaHeight(input); }
-                }, 300);
+                function enterChat() {
+                    if (typeof window.switchPage === 'function') window.switchPage('chat');
+                    if (typeof window.loadConversation === 'function') window.loadConversation(conv.id);
+                    setTimeout(function () {
+                        var input = document.getElementById('chat-input');
+                        if (input) { input.value = promptText; if (typeof adjustTextareaHeight === 'function') adjustTextareaHeight(input); }
+                    }, 300);
+                }
+                if (currentAttempt && currentAttempt.id && conv.id) {
+                    api('POST', '/attempts/' + currentAttempt.id + '/conversation', { conversation_id: conv.id })
+                        .then(enterChat)
+                        .catch(function (e) {
+                            notify('Failed to link learning session: ' + e.message, 'error');
+                            enterChat();
+                        });
+                } else {
+                    enterChat();
+                }
             }).catch(function (e) { notify('Failed to start chat: ' + e.message, 'error'); });
     }
 
@@ -842,6 +884,7 @@
     window.academyDeleteLesson = deleteLesson;
     window.academyCreateExercise = createExercise;
     window.academyStartExercise = startExercise;
+    window.academyStartAttempt = startAttempt;
     window.academySubmitExercise = submitExercise;
     window.academyCreateLab = createLab;
     window.academyEditLab = editLab;

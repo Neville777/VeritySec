@@ -470,7 +470,7 @@ func (h *AgentHandler) EinoSingleAgentLoopStream(c *gin.Context) {
 	}
 	h.persistFinalizationDecision(conversationID, assistantMessageID, "eino_single", cumulativeMCPExecutionIDs, multiagent.AggregatedReasoningFromTraceJSON(result.LastAgentTraceInput), decision)
 
-	if result.Status == multiagent.RunStatusTokenBudgetExhausted {
+	if result.Status == multiagent.RunStatusTokenBudgetExhausted || result.Status == multiagent.RunStatusInfrastructureUnavailable || result.Status == multiagent.RunStatusIterationLimitReached {
 		h.releaseWorkItemsOnRunEnd(conversationID, assistantMessageID, result.Status, cumulativeMCPExecutionIDs)
 	}
 

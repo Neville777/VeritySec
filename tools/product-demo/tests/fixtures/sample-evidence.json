@@ -1,0 +1,31 @@
+[
+  {
+    "evidence_id": "ev_log_001",
+    "source_recording_id": "rec_001",
+    "captured_at": "2026-12-16T06:00:00Z",
+    "recording_offset": 42.5,
+    "sufficiency": "sufficient",
+    "role": "primary"
+  },
+  {
+    "evidence_id": "ev_screenshot_001",
+    "source_recording_id": "rec_001",
+    "captured_at": "2026-12-16T06:00:15Z",
+    "recording_offset": 57.0,
+    "sufficiency": "sufficient",
+    "role": "supporting"
+  },
+  {
+    "evidence_id": "ev_missing_ts",
+    "source_recording_id": "rec_001",
+    "sufficiency": "unknown",
+    "role": "contextual"
+  },
+  {
+    "evidence_id": "ev_bad_offset",
+    "source_recording_id": "rec_001",
+    "captured_at": "2026-12-16T06:00:30Z",
+    "recording_offset": -5,
+    "sufficiency": "sufficient"
+  }
+]

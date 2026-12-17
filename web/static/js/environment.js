@@ -51,8 +51,8 @@
         ['environment-btn', 'environment-fab'].forEach(function (id) {
             var button = byId(id);
             if (!button) return;
-            button.disabled = id === 'environment-btn' && !cid;
-            if (id === 'environment-fab') button.style.display = cid ? 'inline-flex' : 'none';
+            button.disabled = false;
+            if (id === 'environment-fab') button.style.display = 'inline-flex';
         });
         var btn = byId('environment-btn');
         if (btn) btn.setAttribute('aria-expanded', panel() && panel().classList.contains('is-open') ? 'true' : 'false');
