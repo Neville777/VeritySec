@@ -537,7 +537,7 @@
             title: function (f) { return f.summary || f.fact_key || 'Fact'; },
             meta: function (f) { return [{ text: f.category || 'fact' }, { text: f.confidence ? 'confidence ' + f.confidence : '' }, { text: shorten(f.fact_key, 16) }]; },
             tone: function () { return 'ok'; },
-            empty: 'No validated facts yet. Facts are the environment's structured understanding of the system.'
+            empty: 'No validated facts yet. Facts are the environment\'s structured understanding of the system.'
         });
     }
 
