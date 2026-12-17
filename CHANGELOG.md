@@ -18,6 +18,8 @@
 - Added the `tools/product-demo` ClaimCheck prototype: a deterministic claim/evidence validation
   and adjudication engine with CLI, authenticated HTTP API, MCP server, cybersecurity and
   VeritySec adapters, plus integration and adversarial test suites.
+- Added a Docker/tool-sandbox troubleshooting runbook covering Python venv/PATH failures, missing
+  scanner binaries, host path translation, config persistence, disk cleanup, and broker-mode limits.
 
 - AI channel `api_key`, `base_url`, and `model` accept `${ENV_VAR}` / `${ENV_VAR:-default}` placeholders, resolved when a channel is turned into a runtime model config, so an environment-held secret is never written back into `config.yaml` by saving settings. Vision and HITL audit credentials, connection tests, and model-list probes expand the same syntax.
 

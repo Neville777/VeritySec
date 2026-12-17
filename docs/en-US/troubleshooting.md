@@ -83,6 +83,14 @@ Tool fails:
 - HITL rejected or pending;
 - timeout or no-output timeout.
 
+Docker tool sandbox:
+
+- `ModuleNotFoundError` or `http-framework-test` failures usually mean a stale image or the wrong Python environment; rebuild `veritysec-tools:latest` and verify `python3` reports `/opt/tools/venv`.
+- `install_tool` permission errors under `/opt/tools/local/pipx`, or missing files under `data/sandbox-runs`, usually mean app-side and host-daemon paths diverged; use `scripts/run-container.sh` or set `VERITYSEC_HOST_PATH_MAP`.
+- Repeated image rebuilds can fill the Docker disk; inspect `docker system df` and use `scripts/clean-docker-space.sh` (or `--all` for the full build cache).
+- With `BROKER=1`, tool execution uses the broker, but managed containers, tool installs, and egress probes still have their own Docker call sites; see `docs/security/docker-callsites.md`.
+- Full checks and recovery steps are in [Tool sandbox troubleshooting](../../docker/tools/README.md#troubleshooting).
+
 Knowledge base empty:
 
 - `knowledge.enabled` false;

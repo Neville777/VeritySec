@@ -12,7 +12,8 @@ Add the heavy extras (Ghidra/`analyzeHeadless` and metasploit/`msfvenom`, roughl
 
 The build needs network access and takes 10-20 minutes the first time; later builds reuse the
 `gobuild` and `fetch` stages. Every optional tool group is wrapped in `|| echo "WARN: ... skipped"`,
-so one unavailable upstream package cannot fail the whole image. Check what landed with:
+so one unavailable upstream package cannot fail the whole image. A successful build therefore does
+not prove every best-effort tool landed; check what is actually present with:
 
     docker run --rm --entrypoint /bin/sh veritysec-tools:latest -c \
       'for c in nmap sqlmap ffuf nuclei arjun wpscan feroxbuster trivy r2 msfvenom; do \
@@ -25,9 +26,9 @@ so one unavailable upstream package cannot fail the whole image. Check what land
   gdb, binutils (`strings`/`objdump`), xxd, checksec, curl, wget, jq, git, file
 - Go: katana, subfinder, dalfox, gau, waybackurls, nuclei, amass, fscan, terrascan, jaeles,
   kube-bench
-- pip venv (`/opt/tools/bin`): arjun, bloodhound-python, enum4linux-ng, netexec, ropper,
-  ROPgadget, volatility3, scout, checkov, prowler, pacu, cloudmapper, graphqlmap, jwt_tool,
-  kube-hunter
+- pip venv (`/opt/tools/venv`, with command shims in `/opt/tools/bin`): arjun, bloodhound-python,
+  enum4linux-ng, netexec, ropper, ROPgadget, volatility3, scout, checkov, prowler, pacu,
+  cloudmapper, graphqlmap, jwt_tool, kube-hunter
 - gems: wpscan, zsteg, one_gadget; npm: `spectral`
 - prebuilt releases: feroxbuster, rustscan, x8, pwninit, linpeas.sh
 - source builds: nikto, radare2 (`r2`, followed by `ldconfig` so the shared libs resolve),
@@ -73,6 +74,35 @@ tools. Installs run as the app's UID so the files stay owned by the user.
   tells the model this, so it calls the tool recipes instead of burning turns on `exec`/`execute`.
 - Tools that write outside `/work` and `/tmp` fail because the root filesystem is read-only.
 - The image is not rebuilt by `run.sh`; rebuild it after changing this Dockerfile.
+- Docker caches unchanged layers, including downloads that use `@latest` and the baked nuclei
+  templates. Use `--no-cache` when you intentionally need to refresh those layers.
+
+## Troubleshooting
+
+Start by checking the image itself, then the app container's Docker boundary:
+
+```bash
+docker system df
+docker run --rm --entrypoint /bin/sh veritysec-tools:latest -c \
+  'for c in nmap sqlmap ffuf nuclei arjun netexec trivy r2 rustscan terrascan volatility3; do \
+     printf "%-16s " "$c"; command -v "$c" || echo MISS; done'
+docker run --rm --entrypoint python3 veritysec-tools:latest -c \
+  'import sys, httpx, h2, requests, bs4, lxml, yaml, chardet; print(sys.prefix)'
+```
+
+The Python command must print `/opt/tools/venv`. `/opt/tools/bin` is the shim directory; the real
+Python environment is `/opt/tools/venv`.
+
+| Symptom | Cause | Fix / check |
+|---|---|---|
+| Python tool fails with `ModuleNotFoundError`, or `http-framework-test` cannot import `httpx`/`h2` | Stale image or venv without system site packages / wrong `python3` on `PATH` | Rebuild `veritysec-tools:latest`. The Dockerfile creates `/opt/tools/venv` with `--system-site-packages`, puts it on `PATH`, and makes `/opt/tools/bin/python3` use it. Verify `sys.prefix` with the command above. |
+| `install_tool` gets permission denied under `/opt/tools/local/pipx`, or files written to `/work` are missing from `data/sandbox-runs` | The app container passed `/app/data/...` to the host Docker daemon without translating it to the host repo path | Start the app with `scripts/run-container.sh`, or set `VERITYSEC_HOST_PATH_MAP="/app/data=<repo>/data /app/tmp=<repo>/tmp"` for a manual direct-mode run. Confirm by inspecting `docker inspect <app-container> --format '{{range .Config.Env}}{{println .}}{{end}}'` for `VERITYSEC_HOST_PATH_MAP`. Broker mode uses the equivalent `PATH_MAPS` mapping in `scripts/run-broker.sh`. |
+| Settings or Storage cleanup policy revert after restarting the app container | `config.yaml` was mounted read-only in direct mode | `scripts/run-container.sh` now mounts `config.yaml:/app/config.yaml:rw`. In `BROKER=1` mode the derived `config.broker.yaml` is intentionally read-only and regenerated from `config.yaml` at startup. |
+| `trivy`, `rustscan`, `terrascan`, `r2`, or `volatility3` is missing | Upstream archive layout/path changed or the build-time extraction was wrong | Rebuild and rerun the inventory command above. The current build extracts Trivy from `/usr/bin/trivy` in its `.deb`, unwraps RustScan's nested `.tar.gz.zip`, keeps Terrascan's tar binary, runs `ldconfig` after Radare2, and aliases Volatility's `vol` console script to `volatility3`. |
+| Docker disk usage grows after repeated image rebuilds | Old dangling images and build cache | Check `docker system df`, then run `./scripts/clean-docker-space.sh` (safe default) or `./scripts/clean-docker-space.sh --all` to drop the full build cache. |
+| `BROKER=1` gives `cannot connect to the Docker daemon` for installs, egress probes, or managed containers | Broker v1 covers tool execution only; remaining call sites still need `docker.sock` | Use direct mode or run the broker and review `docs/security/docker-callsites.md` before relying on those paths. |
+| A tool fails because it cannot write outside `/work` or `/tmp` | The sandbox root filesystem is read-only by design | Write results under `/work` (captured into `data/sandbox-runs`) or `/tmp`. |
+| Bridge mode cannot reach `127.0.0.1`, the host IP, or private ranges | The isolated bridge network deliberately drops those ranges | Use `tool_execution.network: host` when host/private-network reachability is authorized and required. |
 
 ## Isolated bridge network (optional)
 
